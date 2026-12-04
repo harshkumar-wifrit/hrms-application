@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Shifts & policies · HRMS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /(dashboard)/attendance/settings. Tabs: Shifts · Leave types & policies · Holidays.
+     Changing a shift rule offers "apply from date" + optional reprocess of past days (raw punches kept for this). -->
+<body data-nav="policies" data-module="attendance" data-roles="tenant_admin hr" data-title="Shifts & policies" data-crumb="Attendance & Leave">
+<div id="page" hidden>
+  <div class="page-header"><div><h1>Shifts & policies</h1><p>Rules used to turn punches into attendance, and to manage leave.</p></div></div>
+
+  <div data-tabs>
+    <div class="tabs-list" role="tablist">
+      <button role="tab" data-tab="shifts" aria-selected="true"><i data-lucide="clock"></i> Shifts</button>
+      <button role="tab" data-tab="leave"><i data-lucide="plane"></i> Leave types</button>
+      <button role="tab" data-tab="hol"><i data-lucide="calendar-heart"></i> Holidays</button>
+    </div>
+
+    <div data-panel="shifts" class="stack-lg">
+      <div class="row-between"><p class="muted small">3 shifts · the default shift is used for new employees.</p><button class="btn" data-open="sheet-shift"><i data-lucide="plus"></i> New shift</button></div>
+      <div class="grid cols-3">
+        <div class="card"><div class="card-header"><div><div class="row"><div class="card-title">General</div><span class="badge badge-secondary">Default</span></div><div class="card-desc">142 employees</div></div><button class="btn btn-ghost btn-icon btn-sm" data-open="sheet-shift" aria-label="Edit General"><i data-lucide="pencil"></i></button></div>
+          <div class="card-content"><dl class="desc" style="grid-template-columns:130px 1fr"><dt>Timing</dt><dd class="num">09:30 – 18:30</dd><dt>Grace</dt><dd>15 min</dd><dt>Half day below</dt><dd>4 h 30 m</dd><dt>Weekly off</dt><dd>Sun</dd></dl></div></div>
+        <div class="card"><div class="card-header"><div><div class="card-title">Morning A</div><div class="card-desc">64 employees</div></div><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit Morning A"><i data-lucide="pencil"></i></button></div>
+          <div class="card-content"><dl class="desc" style="grid-template-columns:130px 1fr"><dt>Timing</dt><dd class="num">06:00 – 14:00</dd><dt>Grace</dt><dd>10 min</dd><dt>Half day below</dt><dd>4 h</dd><dt>Weekly off</dt><dd>Sun</dd></dl></div></div>
+        <div class="card"><div class="card-header"><div><div class="row"><div class="card-title">Night C</div><span class="badge badge-info"><i data-lucide="moon"></i> Crosses midnight</span></div><div class="card-desc">42 employees</div></div><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit Night C"><i data-lucide="pencil"></i></button></div>
+          <div class="card-content"><dl class="desc" style="grid-template-columns:130px 1fr"><dt>Timing</dt><dd class="num">22:00 – 06:00 <span class="xs muted">+1</span></dd><dt>Grace</dt><dd>10 min</dd><dt>Half day below</dt><dd>4 h</dd><dt>Weekly off</dt><dd>Sat</dd></dl></div></div>
+      </div>
+    </div>
+
+    <div data-panel="leave" class="card flush">
+      <div class="table-toolbar"><div class="grow small muted">Balances accrue on the 1st of each month (background job).</div><button class="btn btn-sm"><i data-lucide="plus"></i> New leave type</button></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Leave type</th><th>Accrual</th><th class="right">Max balance</th><th>Carry forward</th><th>Half day</th><th>Needs document</th><th></th></tr></thead>
+        <tbody>
+          <tr><td><b>Casual</b> <span class="mono muted">CL</span></td><td>8 / year, credited 1 Jan</td><td class="right num">8</td><td>No — lapses 31 Dec</td><td><i data-lucide="check"></i></td><td class="muted">—</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button></td></tr>
+          <tr><td><b>Sick</b> <span class="mono muted">SL</span></td><td>7 / year, credited 1 Jan</td><td class="right num">7</td><td>No</td><td><i data-lucide="check"></i></td><td>If &gt; 2 days</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button></td></tr>
+          <tr><td><b>Earned</b> <span class="mono muted">EL</span></td><td>1.5 / month</td><td class="right num">45</td><td>Yes, up to 30</td><td class="muted">—</td><td class="muted">—</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button></td></tr>
+          <tr><td><b>Loss of pay</b> <span class="mono muted">LOP</span></td><td>Unlimited, unpaid</td><td class="right muted">—</td><td class="muted">—</td><td><i data-lucide="check"></i></td><td class="muted">—</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button></td></tr>
+        </tbody></table></div>
+    </div>
+
+    <div data-panel="hol" class="card flush">
+      <div class="table-toolbar"><select class="select" style="width:110px" aria-label="Year"><option>2026</option><option>2027</option></select>
+        <select class="select" style="width:170px" aria-label="Location"><option>All locations</option><option>Bhiwandi plant</option><option>Mumbai office</option></select>
+        <div class="grow"></div><button class="btn btn-outline btn-sm"><i data-lucide="copy"></i> Copy from 2025</button><button class="btn btn-sm"><i data-lucide="plus"></i> Add holiday</button></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Date</th><th>Holiday</th><th>Location</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="num">Thu 17 Sep</td><td>Ganesh Chaturthi</td><td>All</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Delete"><i data-lucide="trash-2"></i></button></td></tr>
+          <tr><td class="num">Fri 2 Oct</td><td>Gandhi Jayanti</td><td>All</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Delete"><i data-lucide="trash-2"></i></button></td></tr>
+          <tr><td class="num">Tue 20 Oct</td><td>Dussehra</td><td>All</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Delete"><i data-lucide="trash-2"></i></button></td></tr>
+          <tr><td class="num">Mon 9 Nov</td><td>Diwali (Laxmi Puja)</td><td>All</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Delete"><i data-lucide="trash-2"></i></button></td></tr>
+          <tr><td class="num">Tue 10 Nov</td><td>Diwali (Padwa)</td><td>Bhiwandi plant</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Delete"><i data-lucide="trash-2"></i></button></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+
+  <dialog class="sheet" id="sheet-shift">
+    <form data-toast="Shift saved" data-toast-desc="Applies from 1 Oct 2026." style="display:contents">
+      <div class="dialog-header row-between" style="padding-bottom:1rem;border-bottom:1px solid var(--border)">
+        <div><h2>Edit shift</h2><p>General · 142 employees</p></div>
+        <button type="button" class="btn btn-ghost btn-icon" data-close aria-label="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div class="dialog-body stack-lg">
+        <div class="field"><label class="label" for="s-n">Name</label><input class="input" id="s-n" value="General" /></div>
+        <div class="form-grid">
+          <div class="field"><label class="label" for="s-s">Start</label><input class="input" id="s-s" type="time" value="09:30" /></div>
+          <div class="field"><label class="label" for="s-e">End</label><input class="input" id="s-e" type="time" value="18:30" /></div>
+          <div class="field"><label class="label" for="s-g">Grace (min)</label><input class="input" id="s-g" type="number" value="15" /></div>
+          <div class="field"><label class="label" for="s-h">Half day below (h)</label><input class="input" id="s-h" type="number" step="0.5" value="4.5" /></div>
+        </div>
+        <label class="row-between"><span><span class="label">Crosses midnight</span><br /><span class="hint">Punches after 00:00 count for the previous day.</span></span><span class="switch"><input type="checkbox" /><span></span></span></label>
+        <div class="field"><span class="label">Weekly off</span>
+          <div class="segmented" data-segmented style="width:max-content"><button type="button" aria-pressed="false">M</button><button type="button" aria-pressed="false">T</button><button type="button" aria-pressed="false">W</button><button type="button" aria-pressed="false">T</button><button type="button" aria-pressed="false">F</button><button type="button" aria-pressed="false">S</button><button type="button" aria-pressed="true">S</button></div></div>
+        <hr class="sep" />
+        <div class="field"><label class="label" for="s-f">Apply from</label><input class="input" id="s-f" type="date" value="2026-10-01" /></div>
+        <label class="row" style="align-items:flex-start"><input type="checkbox" class="checkbox" style="margin-top:3px" /><span><span class="label">Also reprocess past days from this date</span><br /><span class="hint">Rebuilds attendance from raw punches. HR corrections are kept.</span></span></label>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Save shift</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

@@ -1,0 +1,1642 @@
+// The route manifest. Every route in API_MOUNTS must have exactly one entry here, or the isolation
+// sweep fails naming it (src/integration/isolation.int.test.ts). Adding a route to the API means adding
+// a case here — that is the point: it forces the question "what happens when tenant A sends tenant B's id?"
+//
+// Cases are written from tenant A's point of view. `ctx.b` is a second tenant with a row in every model.
+import { randomUUID } from "node:crypto";
+import type { ModuleCode } from "@hrms/shared";
+import type { Permission } from "../lib/access/rbac.js";
+import type { SeededRows, TestSession, TestTenant, TestUser } from "./factories.js";
+import type { Prisma } from "../generated/prisma/client.js";
+import { sealTotpSecret } from "../lib/mfa/secret-store.js";
+import { newTotpSecret } from "../lib/mfa/totp.js";
+import { GENERIC_SOURCE, publishChain, registerGenericApprovalSource } from "./approvals.js";
+import { ownerPrisma } from "./owner-prisma.js";
+import { tenantTransaction } from "../lib/tenant-scope.js";
+import { inTenant } from "./tenant-context.js";
+import { isApprovalSourceRegistered, registerApprovalOutcome } from "../lib/approvals/registry.js";
+
+// An approval decided by the sweep runs its source type's outcome handlers, so the suite's `generic` type must exist.
+registerGenericApprovalSource();
+
+// Spec 39: a chain allows one draft per tenant and request type, and the sweep runs its variants concurrently. The publish
+// case therefore takes a request type of its own per call from this pool, so no two variants share a draft.
+const PUBLISH_POOL = ["generic_publish_a", "generic_publish_b", "generic_publish_c", "generic_publish_d", "generic_publish_e", "generic_publish_f"];
+const noopOutcome = async (): Promise<void> => undefined;
+for (const type of PUBLISH_POOL) {
+  if (!isApprovalSourceRegistered(type)) {
+    registerApprovalOutcome(type, { onApproved: noopOutcome, onRejected: noopOutcome, onSentBack: noopOutcome, onWithdrawn: noopOutcome });
+  }
+}
+let nextPublishType = 0;
+
+export type IsolationContext = {
+  a: { tenant: TestTenant; admin: TestUser; session: TestSession; rows: SeededRows };
+  b: { tenant: TestTenant; rows: SeededRows };
+  /** New rows owned by tenant A, for requests that mutate or delete them. */
+  fresh: {
+    department: () => Promise<Prisma.DepartmentModel>;
+    designation: () => Promise<Prisma.DesignationModel>;
+    legalEntity: () => Promise<Prisma.LegalEntityModel>;
+    branch: () => Promise<Prisma.BranchModel>;
+    costCentre: () => Promise<Prisma.CostCentreModel>;
+    employee: () => Promise<Prisma.EmployeeModel>;
+    user: (role: "hr" | "manager" | "employee") => Promise<Prisma.UserModel>;
+    /** A login of tenant A that was invited and has not chosen a password yet, so its invite can be resent. */
+    invitedUser: () => Promise<Prisma.UserModel>;
+    /** A custom role of tenant A's that its admin does not hold, so its grants can be edited. */
+    role: () => Promise<Prisma.RoleDefinitionModel>;
+    /** A user of tenant A holding one role, with that assignment. */
+    userRole: () => Promise<{ user: Prisma.UserModel; userRole: Prisma.UserRoleModel }>;
+    /** An unread notification for tenant A's admin (the session the sweep acts as). */
+    notification: () => Promise<Prisma.NotificationModel>;
+    /** A `failed` email delivery of tenant A's, which the delivery log can retry. */
+    failedDelivery: () => Promise<Prisma.NotificationDeliveryModel>;
+    /** A draft policy version (employee ID format) on a new branch of tenant A's, so it can be edited, discarded or published. */
+    policyDraft: () => Promise<Prisma.PolicyVersionModel>;
+  };
+  unique: (prefix: string) => string;
+};
+
+export type Probe = { path: string; body?: unknown };
+export type OwnProbe = Probe & { status: number };
+type Maybe<T> = T | Promise<T>;
+
+export type TenantRouteCase = {
+  kind: "tenant";
+  /**
+   * The permission the route's guard requires — also what the permission-matrix test calls. A list means
+   * "any of" (spec 26a: `GET /api/settings/users` opens on `settings:manage` OR `role:assign`).
+   */
+  permission: Permission | Permission[];
+  /** Absent for routes that belong to no module (Settings). */
+  module?: ModuleCode;
+  /** Uses tenant B's id in the path. Expect 404 — never 403, never B's data. */
+  foreign?: (ctx: IsolationContext) => Maybe<Probe>;
+  /** Carries B's ids in the body (managerId, departmentId, …). Expect a 4xx and no change to B. */
+  foreignRefs?: (ctx: IsolationContext) => Maybe<Probe[]>;
+  /** A normal request on A's own data. Run with tenantId smuggled in header, query and body too. */
+  own: (ctx: IsolationContext) => Maybe<OwnProbe>;
+};
+
+/** A tenant route that needs no permission. Everything is as strict as a `TenantRouteCase`: tenant B's ids are 404, tenantId is never read from the request. */
+export type OwnDataRouteCase = Omit<TenantRouteCase, "kind" | "permission" | "module"> & { kind: "tenant-session" };
+
+export type RouteCase =
+  | TenantRouteCase
+  /** withPlatformAdmin: anonymous → 401, every tenant role → 403. */
+  | { kind: "platform" }
+  /** No session needed (login, refresh, logout). */
+  | { kind: "public" }
+  /** Any signed-in user, returns only the caller's own session. */
+  | { kind: "session" }
+  /** withTenantSession (spec 30): a live tenant session and no permission — the route only ever returns the caller's own data. */
+  | OwnDataRouteCase;
+
+/** A valid employee-ID-format version body, company-wide unless `overrides` narrows it. Far in the future, clear of the seeded closed period. */
+const policyBody = (_ctx: IsolationContext, overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  scopeType: "none",
+  effectiveFrom: "2030-01-01",
+  config: { schemaVersion: 1, prefix: "ISO", separator: "-", padLength: 4, startAt: 1 },
+  changeReason: "Isolation sweep",
+  ...overrides,
+});
+
+const policyEditBody = (): Record<string, unknown> => ({
+  effectiveFrom: "2030-02-01",
+  config: { schemaVersion: 1, prefix: "EDT", separator: "-", padLength: 5, startAt: 1 },
+  changeReason: "Isolation sweep edit",
+});
+
+export const employeeBody = (
+  employee: Pick<Prisma.EmployeeModel, "code" | "name" | "email" | "legalEntityId">,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> => ({
+  code: employee.code,
+  name: employee.name,
+  email: employee.email,
+  legalEntityId: employee.legalEntityId,
+  joinedAt: "2024-01-15",
+  status: "active",
+  ...overrides,
+});
+
+/** A job change effective in June 2025, clear of the seeded closed period (January 2025). */
+const eventBody = (type: string, changes: Record<string, string>): Record<string, unknown> => ({
+  type,
+  effectiveDate: "2025-06-01",
+  reason: "Isolation sweep",
+  changes,
+});
+
+const dottedBody = (managerEmployeeId: string): Record<string, unknown> => ({
+  managerEmployeeId,
+  effectiveFrom: "2025-06-01",
+  reason: "Isolation sweep",
+});
+
+const bankEditBody = (holderName = "Edited Holder"): Record<string, unknown> => ({
+  bankName: "HDFC Bank",
+  holderName,
+  effectiveFrom: "2025-01-01",
+});
+
+/** A 12-digit UAN no other test is likely to use — the same number twice in one tenant is refused by design. */
+const freshUan = (): string => `1${String(Math.floor(Math.random() * 1e11)).padStart(11, "0")}`;
+
+/**
+ * One section route of the employee record (spec 34): `METHOD /employees/:id/<section>`. Tenant B's employee is a 404,
+ * and a fresh employee of tenant A takes the save.
+ */
+const recordSection = (
+  method: "PUT" | "POST",
+  section: string,
+  permission: Permission,
+  body: (ctx: IsolationContext) => Record<string, unknown>,
+  status = 200,
+): Record<string, RouteCase> => ({
+  [`${method} ${CORE_HR}/employees/:id/${section}`]: {
+    kind: "tenant",
+    permission,
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${CORE_HR}/employees/${ctx.b.rows.employee.id}/${section}`, body: body(ctx) }),
+    own: async (ctx) => {
+      const mine = await ctx.fresh.employee();
+      return { path: `${CORE_HR}/employees/${mine.id}/${section}`, body: body(ctx), status };
+    },
+  },
+});
+
+type OrgUnitKey = "legalEntity" | "branch" | "costCentre";
+
+/**
+ * The five routes every org-structure unit (legal entity, branch, cost centre) has: list, create, edit,
+ * deactivate, reactivate. `create` builds the POST body, `edit` the PATCH body — both from tenant A's point of view.
+ */
+const orgUnit = (
+  key: OrgUnitKey,
+  base: string,
+  module: ModuleCode,
+  bodies: {
+    create: (ctx: IsolationContext) => Record<string, unknown>;
+    edit: (ctx: IsolationContext) => Record<string, unknown>;
+    foreignCreate?: (ctx: IsolationContext) => Record<string, unknown>[];
+  },
+): Record<string, RouteCase> => {
+  const tenantCase = { kind: "tenant" as const, permission: "org:manage" as const, module };
+  const foreignId = (ctx: IsolationContext): string => ctx.b.rows[key].id;
+  const freshId = async (ctx: IsolationContext): Promise<string> => (await ctx.fresh[key]()).id;
+
+  return {
+    [`GET ${base}`]: { ...tenantCase, own: () => ({ path: base, status: 200 }) },
+    [`POST ${base}`]: {
+      ...tenantCase,
+      ...(bodies.foreignCreate
+        ? { foreignRefs: (ctx: IsolationContext) => bodies.foreignCreate!(ctx).map((body) => ({ path: base, body })) }
+        : {}),
+      own: (ctx) => ({ path: base, body: bodies.create(ctx), status: 201 }),
+    },
+    [`PATCH ${base}/:id`]: {
+      ...tenantCase,
+      foreign: (ctx) => ({ path: `${base}/${foreignId(ctx)}`, body: bodies.edit(ctx) }),
+      own: async (ctx) => ({ path: `${base}/${await freshId(ctx)}`, body: bodies.edit(ctx), status: 200 }),
+    },
+    [`POST ${base}/:id/deactivate`]: {
+      ...tenantCase,
+      foreign: (ctx) => ({ path: `${base}/${foreignId(ctx)}/deactivate` }),
+      own: async (ctx) => ({ path: `${base}/${await freshId(ctx)}/deactivate`, status: 200 }),
+    },
+    [`POST ${base}/:id/reactivate`]: {
+      ...tenantCase,
+      foreign: (ctx) => ({ path: `${base}/${foreignId(ctx)}/reactivate` }),
+      own: async (ctx) => ({ path: `${base}/${await freshId(ctx)}/reactivate`, status: 200 }),
+    },
+  };
+};
+
+const org = (kind: "department" | "designation", base: string, module: ModuleCode): Record<string, RouteCase> => ({
+  [`GET ${base}`]: {
+    kind: "tenant",
+    permission: "org:manage",
+    module,
+    own: () => ({ path: base, status: 200 }),
+  },
+  [`POST ${base}`]: {
+    kind: "tenant",
+    permission: "org:manage",
+    module,
+    own: (ctx) => ({ path: base, body: { name: ctx.unique(kind) }, status: 201 }),
+  },
+  [`PATCH ${base}/:id`]: {
+    kind: "tenant",
+    permission: "org:manage",
+    module,
+    foreign: (ctx) => ({ path: `${base}/${ctx.b.rows[kind].id}`, body: { name: ctx.unique("renamed") } }),
+    own: async (ctx) => ({
+      path: `${base}/${(await ctx.fresh[kind]()).id}`,
+      body: { name: ctx.unique("renamed") },
+      status: 200,
+    }),
+  },
+  [`DELETE ${base}/:id`]: {
+    kind: "tenant",
+    permission: "org:manage",
+    module,
+    foreign: (ctx) => ({ path: `${base}/${ctx.b.rows[kind].id}` }),
+    own: async (ctx) => ({ path: `${base}/${(await ctx.fresh[kind]()).id}`, status: 200 }),
+  },
+});
+
+const CORE_HR = "/api/core-hr";
+const SETTINGS = "/api/settings";
+const DOCUMENTS = "/api/documents";
+const APPROVALS = "/api/approvals";
+
+/** A valid document type body (spec 36); a create adds `code`, an edit `status`. */
+const documentTypeBody = (extra: Record<string, unknown>): Record<string, unknown> => ({
+  name: "Isolation sweep type",
+  isMandatory: false,
+  requiresExpiry: false,
+  reminderLeadDays: [30],
+  sensitiveGroup: null,
+  employeeCanView: true,
+  employeeCanUpload: true,
+  ...extra,
+});
+
+const uploadBody = (employeeId: string, typeId: string): Record<string, unknown> => ({
+  employeeId,
+  typeId,
+  filename: "passport.pdf",
+  contentType: "application/pdf",
+  sizeBytes: 2048,
+  expiresOn: null,
+});
+
+/** A document of tenant A's seeded type on A's seeded employee, in the given state. */
+const freshDocument = (ctx: IsolationContext, data: { status: "pending_scan" | "clean"; uploadedBy: string }) =>
+  ownerPrisma.document.create({
+    data: {
+      tenantId: ctx.a.tenant.id,
+      employeeId: ctx.a.rows.employee.id,
+      typeId: ctx.a.rows.documentType.id,
+      filename: "sweep.pdf",
+      contentType: "application/pdf",
+      sizeBytes: 1024,
+      storageKey: `tenants/${ctx.a.tenant.id}/employees/${ctx.a.rows.employee.id}/${randomUUID()}`,
+      ...data,
+    },
+  });
+/**
+ * An open `generic` request of tenant A's (spec 37), one pending step. By default the seeded employee asks and A's admin
+ * (who holds `approval:act` at `all`) is the approver; `asRequester` turns that round, for a withdrawal.
+ */
+const freshApproval = async (ctx: IsolationContext, options: { asRequester?: boolean } = {}) => {
+  const { admin, rows, tenant } = ctx.a;
+  const requester = options.asRequester ? { userId: admin.id, employeeId: admin.employeeId! } : { userId: rows.user.id, employeeId: rows.employee.id };
+  const approver = options.asRequester ? { userId: rows.user.id, employeeId: rows.employee.id } : { userId: admin.id, employeeId: admin.employeeId };
+  const request = await ownerPrisma.approvalRequest.create({
+    data: {
+      tenantId: tenant.id,
+      requestType: GENERIC_SOURCE,
+      sourceType: GENERIC_SOURCE,
+      sourceId: randomUUID(),
+      requesterEmployeeId: requester.employeeId,
+      requesterUserId: requester.userId,
+      chainId: rows.approvalChain.id,
+      chainVersion: 1,
+      chainSnapshot: [{ kind: "reporting_manager" }],
+      payload: {},
+    },
+  });
+  await ownerPrisma.approvalStep.create({
+    data: {
+      tenantId: tenant.id,
+      requestId: request.id,
+      round: 1,
+      index: 0,
+      kind: "reporting_manager",
+      status: "pending",
+      resolvedApproverUserId: approver.userId,
+      resolvedApproverEmployeeId: approver.employeeId,
+      activatedAt: new Date(),
+    },
+  });
+  return request;
+};
+
+
+// ── Spec 46 fixtures ──────────────────────────────────────────────────────────────────────────────
+/** A template of tenant A's on a designation of its own (one live template per match), with a draft that has one item. */
+const freshOnboardingTemplate = async (ctx: IsolationContext) => {
+  const designation = await ctx.fresh.designation();
+  const template = await ownerPrisma.onboardingTemplate.create({
+    data: { tenantId: ctx.a.tenant.id, name: ctx.unique("Sweep template"), matchType: "designation", matchId: designation.id, createdBy: ctx.a.admin.id },
+  });
+  await ownerPrisma.onboardingTemplateVersion.create({
+    data: {
+      tenantId: ctx.a.tenant.id,
+      templateId: template.id,
+      version: 1,
+      status: "draft",
+      items: [{ key: "sweep", title: "Sweep item", description: null, owner: { type: "manager" }, dueOffsetDays: 0, reminderLeadDays: 0 }],
+      createdBy: ctx.a.admin.id,
+    },
+  });
+  return template;
+};
+
+/** A fresh employee of tenant A's with a pending joining and one submitted joining-form item (`personal`). */
+const freshJoining = async (ctx: IsolationContext) => {
+  const employee = await ctx.fresh.employee();
+  const joining = await ownerPrisma.employeeJoining.create({ data: { tenantId: ctx.a.tenant.id, employeeId: employee.id, createdBy: "system" } });
+  await ownerPrisma.joiningFormItem.create({
+    data: { tenantId: ctx.a.tenant.id, joiningId: joining.id, employeeId: employee.id, itemKey: "personal", status: "submitted", submittedAt: new Date() },
+  });
+  return employee;
+};
+
+/** An open task of tenant A's owned by A's admin (the session the sweep acts as). */
+const freshTask = async (ctx: IsolationContext) =>
+  ownerPrisma.task.create({
+    data: {
+      tenantId: ctx.a.tenant.id,
+      sourceType: "onboarding",
+      sourceId: randomUUID(),
+      itemKey: "sweep",
+      subjectEmployeeId: ctx.a.rows.employee.id,
+      title: "Sweep task",
+      ownerType: "user",
+      ownerUserIds: [ctx.a.admin.id],
+      createdBy: "system",
+    },
+  });
+
+const ONBOARDING = "/api/onboarding";
+
+/** Every role-administration write needs a reason (spec 26). */
+const REASON = "Integration test";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const isoDay = (offsetDays: number): string => new Date(Date.now() + offsetDays * DAY_MS).toISOString().slice(0, 10);
+
+/** A valid delegation body: starts two days out, so it is never in the past in any time zone, and runs two days. */
+const delegationBody = (delegateUserId: string): Record<string, unknown> => ({
+  delegateUserId,
+  fromDate: isoDay(2),
+  toDate: isoDay(3),
+  reason: REASON,
+});
+
+/** An active delegation from the session admin of tenant A to A's seeded user, for a revoke. */
+const freshDelegation = (ctx: IsolationContext) =>
+  ownerPrisma.delegation.create({
+    data: {
+      tenantId: ctx.a.tenant.id,
+      delegatorUserId: ctx.a.admin.id,
+      delegateUserId: ctx.a.rows.user.id,
+      kind: "approvals",
+      fromDate: new Date(`${isoDay(2)}T00:00:00.000Z`),
+      toDate: new Date(`${isoDay(3)}T00:00:00.000Z`),
+      reason: `Sweep ${ctx.unique("delegation")}`,
+      createdBy: ctx.a.admin.id,
+    },
+  });
+
+const freshImportBatch = (tenantId: string, uploadedBy: string) =>
+  ownerPrisma.importBatch.create({
+    data: {
+      tenantId,
+      uploadedBy,
+      kind: "employees",
+      status: "validated",
+      fileName: "isolation.csv",
+      fileHash: randomUUID(),
+    },
+  });
+
+const importBatchPath = async (ctx: IsolationContext, suffix = ""): Promise<string> => {
+  const batch = await freshImportBatch(ctx.a.tenant.id, ctx.a.admin.id);
+  return `${CORE_HR}/imports/${batch.id}${suffix}`;
+};
+
+export const ROUTE_CASES: Record<string, RouteCase> = {
+  "GET /api/resignations/mine": { kind: "tenant-session", own: () => ({ path: "/api/resignations/mine", status: 200 }) },
+  "GET /api/resignations/preview": { kind: "tenant-session", own: () => ({ path: "/api/resignations/preview", status: 409 }) },
+  "POST /api/resignations/mine": { kind: "tenant", permission: "resignation:submit",
+    own: () => ({ path: "/api/resignations/mine", body: { category: "career", reason: "Test" }, status: 409 }) },
+  "GET /api/resignations/mine/:id": { kind: "tenant-session",
+    foreign: (ctx) => ({ path: `/api/resignations/mine/${ctx.b.rows.employee.id}` }),
+    own: (ctx) => ({ path: `/api/resignations/mine/${ctx.a.rows.employee.id}`, status: 404 }) },
+  "POST /api/resignations/mine/:id/withdraw": { kind: "tenant-session",
+    foreign: (ctx) => ({ path: `/api/resignations/mine/${ctx.b.rows.employee.id}/withdraw` }),
+    own: (ctx) => ({ path: `/api/resignations/mine/${ctx.a.rows.employee.id}/withdraw`, status: 404 }) },
+  "POST /api/resignations/mine/:id/resubmit": { kind: "tenant-session",
+    foreign: (ctx) => ({ path: `/api/resignations/mine/${ctx.b.rows.employee.id}/resubmit` }),
+    own: (ctx) => ({ path: `/api/resignations/mine/${ctx.a.rows.employee.id}/resubmit`, status: 404 }) },
+  "GET /api/resignations/approval/:requestId": { kind: "tenant-session",
+    foreign: (ctx) => ({ path: `/api/resignations/approval/${ctx.b.rows.employee.id}` }),
+    own: (ctx) => ({ path: `/api/resignations/approval/${ctx.a.rows.employee.id}`, status: 404 }) },
+  "GET /api/resignations/managed": { kind: "tenant", module: "core_hr", permission: "resignation:manage",
+    own: () => ({ path: "/api/resignations/managed", status: 200 }) },
+  "GET /api/resignations/managed/:id": { kind: "tenant", module: "core_hr", permission: "resignation:manage",
+    foreign: (ctx) => ({ path: `/api/resignations/managed/${ctx.b.rows.employee.id}` }),
+    own: (ctx) => ({ path: `/api/resignations/managed/${ctx.a.rows.employee.id}`, status: 404 }) },
+  "POST /api/resignations/managed/:id/acceptance": { kind: "tenant", module: "core_hr", permission: "resignation:manage",
+    foreign: (ctx) => ({ path: `/api/resignations/managed/${ctx.b.rows.employee.id}/acceptance`, body: { agreedLastWorkingDay: "2030-01-01", finalDecision: "none" } }),
+    own: (ctx) => ({ path: `/api/resignations/managed/${ctx.a.rows.employee.id}/acceptance`, body: { agreedLastWorkingDay: "2030-01-01", finalDecision: "none" }, status: 404 }) },
+  "GET /api/resignations/employees/:id/notice-override": { kind: "tenant", module: "core_hr", permission: "employee:write",
+    foreign: (ctx) => ({ path: `/api/resignations/employees/${ctx.b.rows.employee.id}/notice-override` }),
+    own: (ctx) => ({ path: `/api/resignations/employees/${ctx.a.rows.employee.id}/notice-override`, status: 200 }) },
+  "PUT /api/resignations/employees/:id/notice-override": { kind: "tenant", module: "core_hr", permission: "employee:write",
+    foreign: (ctx) => ({ path: `/api/resignations/employees/${ctx.b.rows.employee.id}/notice-override`, body: { duration: null } }),
+    own: (ctx) => ({ path: `/api/resignations/employees/${ctx.a.rows.employee.id}/notice-override`, body: { duration: null }, status: 200 }) },
+  // ── auth ────────────────────────────────────────────────────────────────────────────────────
+  "POST /api/auth/login": { kind: "public" },
+  "POST /api/auth/refresh": { kind: "public" },
+  "POST /api/auth/logout": { kind: "public" },
+  "GET /api/auth/me": { kind: "session" },
+  "POST /api/auth/forgot-password": { kind: "public" },
+  "POST /api/auth/reset-password": { kind: "public" },
+  "POST /api/auth/accept-invite": { kind: "public" },
+  "POST /api/auth/change-password": { kind: "session" },
+  "GET /api/auth/sessions": { kind: "session" },
+  "DELETE /api/auth/sessions": { kind: "session" },
+  "DELETE /api/auth/sessions/:id": { kind: "session" },
+  // Second factor (spec 32). Verify reads the mfa_challenge cookie, not a session; the rest are the caller's own.
+  "POST /api/auth/mfa/verify": { kind: "public" },
+  "GET /api/auth/mfa": { kind: "session" },
+  "POST /api/auth/mfa/setup": { kind: "session" },
+  "POST /api/auth/mfa/confirm": { kind: "session" },
+  "POST /api/auth/mfa/disable": { kind: "session" },
+  "POST /api/auth/mfa/recovery-codes": { kind: "session" },
+
+  // ── platform console (withPlatformAdmin) ────────────────────────────────────────────────────
+  "GET /api/tenants": { kind: "platform" },
+  "POST /api/tenants": { kind: "platform" },
+  "GET /api/tenants/:id": { kind: "platform" },
+  "PATCH /api/tenants/:id/modules/:moduleCode/toggle": { kind: "platform" },
+  "PATCH /api/tenants/:id/modules/:moduleCode": { kind: "platform" },
+  "GET /api/platform-admins": { kind: "platform" },
+  "POST /api/platform-admins/:id/mfa/reset": { kind: "platform" },
+  "GET /api/devices": { kind: "platform" },
+  "GET /api/devices/unknown": { kind: "platform" },
+  "POST /api/devices": { kind: "platform" },
+  "PATCH /api/devices/:id": { kind: "platform" },
+  "GET /api/jobs/summary": { kind: "platform" },
+  "GET /api/jobs/dead": { kind: "platform" },
+  "POST /api/jobs/:id/replay": { kind: "platform" },
+  "POST /api/jobs/:id/discard": { kind: "platform" },
+
+  // ── core HR: departments and designations ───────────────────────────────────────────────────
+  ...org("department", `${CORE_HR}/departments`, "core_hr"),
+  ...org("designation", `${CORE_HR}/designations`, "core_hr"),
+
+  // ── core HR: legal entities, branches, cost centres (spec 24) ───────────────────────────────
+  ...orgUnit("legalEntity", `${CORE_HR}/legal-entities`, "core_hr", {
+    create: (ctx) => ({ name: ctx.unique("entity"), fiscalYearStartMonth: 4 }),
+    edit: (ctx) => ({ name: ctx.unique("entity-edit"), fiscalYearStartMonth: 1 }),
+  }),
+  ...orgUnit("branch", `${CORE_HR}/branches`, "core_hr", {
+    create: (ctx) => ({ legalEntityId: ctx.a.tenant.legalEntityId, name: ctx.unique("branch") }),
+    edit: (ctx) => ({ name: ctx.unique("branch-edit") }),
+    // Creating a branch under tenant B's legal entity must be refused.
+    foreignCreate: (ctx) => [{ legalEntityId: ctx.b.rows.legalEntity.id, name: ctx.unique("branch") }],
+  }),
+  ...orgUnit("costCentre", `${CORE_HR}/cost-centres`, "core_hr", {
+    create: (ctx) => ({ code: ctx.unique("cc"), name: "Operations" }),
+    edit: (ctx) => ({ code: ctx.unique("cc-edit"), name: "Operations edited" }),
+  }),
+
+  // ── core HR: employees ──────────────────────────────────────────────────────────────────────
+  [`GET ${CORE_HR}/employees/options`]: {
+    kind: "tenant",
+    permission: "employee:read",
+    module: "core_hr",
+    own: () => ({ path: `${CORE_HR}/employees/options`, status: 200 }),
+  },
+  [`GET ${CORE_HR}/employees/managers`]: {
+    kind: "tenant",
+    permission: "employee:write",
+    module: "core_hr",
+    own: () => ({ path: `${CORE_HR}/employees/managers?q=a`, status: 200 }),
+  },
+  [`GET ${CORE_HR}/employees`]: {
+    kind: "tenant",
+    permission: "employee:read",
+    module: "core_hr",
+    own: () => ({ path: `${CORE_HR}/employees?pageSize=100&status=all`, status: 200 }),
+  },
+  [`GET ${CORE_HR}/employees/export`]: {
+    kind: "tenant",
+    permission: "employee:export",
+    module: "core_hr",
+    own: () => ({ path: `${CORE_HR}/employees/export?status=all`, status: 200 }),
+  },
+  [`POST ${CORE_HR}/imports`]: {
+    kind: "tenant",
+    permission: "employee:import",
+    module: "core_hr",
+    own: () => ({ path: `${CORE_HR}/imports?kind=employees`, body: {}, status: 400 }),
+  },
+  [`GET ${CORE_HR}/imports/templates/:kind`]: {
+    kind: "tenant",
+    permission: "employee:import",
+    module: "core_hr",
+    own: () => ({ path: `${CORE_HR}/imports/templates/employees`, status: 200 }),
+  },
+  [`GET ${CORE_HR}/imports/:id/preview`]: {
+    kind: "tenant",
+    permission: "employee:import",
+    module: "core_hr",
+    foreign: async (ctx) => {
+      const batch = await freshImportBatch(ctx.b.tenant.id, ctx.b.rows.user.id);
+      return { path: `${CORE_HR}/imports/${batch.id}/preview` };
+    },
+    own: async (ctx) => ({ path: await importBatchPath(ctx), status: 200 }),
+  },
+  [`GET ${CORE_HR}/imports/:id`]: {
+    kind: "tenant",
+    permission: "employee:import",
+    module: "core_hr",
+    foreign: async (ctx) => {
+      const batch = await freshImportBatch(ctx.b.tenant.id, ctx.b.rows.user.id);
+      return { path: `${CORE_HR}/imports/${batch.id}` };
+    },
+    own: async (ctx) => ({ path: await importBatchPath(ctx), status: 200 }),
+  },
+  [`POST ${CORE_HR}/imports/:id/commit`]: {
+    kind: "tenant",
+    permission: "employee:import",
+    module: "core_hr",
+    foreign: async (ctx) => {
+      const batch = await freshImportBatch(ctx.b.tenant.id, ctx.b.rows.user.id);
+      return { path: `${CORE_HR}/imports/${batch.id}/commit`, body: { mode: "all_or_nothing" } };
+    },
+    own: async (ctx) => ({ path: await importBatchPath(ctx, "/commit"), body: { mode: "all_or_nothing" }, status: 202 }),
+  },
+  [`GET ${CORE_HR}/imports/:id/results`]: {
+    kind: "tenant",
+    permission: "employee:import",
+    module: "core_hr",
+    foreign: async (ctx) => {
+      const batch = await freshImportBatch(ctx.b.tenant.id, ctx.b.rows.user.id);
+      return { path: `${CORE_HR}/imports/${batch.id}/results` };
+    },
+    own: async (ctx) => ({ path: await importBatchPath(ctx, "/results"), status: 200 }),
+  },
+  [`GET ${CORE_HR}/imports/:id/errors.csv`]: {
+    kind: "tenant",
+    permission: "employee:import",
+    module: "core_hr",
+    foreign: async (ctx) => {
+      const batch = await freshImportBatch(ctx.b.tenant.id, ctx.b.rows.user.id);
+      return { path: `${CORE_HR}/imports/${batch.id}/errors.csv` };
+    },
+    own: async (ctx) => ({ path: await importBatchPath(ctx, "/errors.csv"), status: 200 }),
+  },
+  [`GET ${CORE_HR}/imports/:id/reconciliation.csv`]: {
+    kind: "tenant",
+    permission: "employee:import",
+    module: "core_hr",
+    foreign: async (ctx) => {
+      const batch = await freshImportBatch(ctx.b.tenant.id, ctx.b.rows.user.id);
+      return { path: `${CORE_HR}/imports/${batch.id}/reconciliation.csv` };
+    },
+    own: async (ctx) => ({ path: await importBatchPath(ctx, "/reconciliation.csv"), status: 200 }),
+  },
+  [`DELETE ${CORE_HR}/imports/:id`]: {
+    kind: "tenant",
+    permission: "employee:import",
+    module: "core_hr",
+    foreign: async (ctx) => {
+      const batch = await freshImportBatch(ctx.b.tenant.id, ctx.b.rows.user.id);
+      return { path: `${CORE_HR}/imports/${batch.id}` };
+    },
+    own: async (ctx) => ({ path: await importBatchPath(ctx), status: 200 }),
+  },
+  [`GET ${CORE_HR}/employees/:id`]: {
+    kind: "tenant",
+    permission: "employee:read",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${CORE_HR}/employees/${ctx.b.rows.employee.id}` }),
+    own: (ctx) => ({ path: `${CORE_HR}/employees/${ctx.a.rows.employee.id}`, status: 200 }),
+  },
+  [`GET ${CORE_HR}/employees/:id/audit`]: {
+    kind: "tenant",
+    permission: "employee:read",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${CORE_HR}/employees/${ctx.b.rows.employee.id}/audit` }),
+    own: (ctx) => ({ path: `${CORE_HR}/employees/${ctx.a.rows.employee.id}/audit`, status: 200 }),
+  },
+  [`POST ${CORE_HR}/employees`]: {
+    kind: "tenant",
+    permission: "employee:write",
+    module: "core_hr",
+    foreignRefs: (ctx) => {
+      const base = (field: string, value: string): Probe => ({
+        path: `${CORE_HR}/employees`,
+        body: employeeBody(
+          { code: ctx.unique("ref"), name: "Ref Test", email: null, legalEntityId: ctx.a.tenant.legalEntityId },
+          { [field]: value },
+        ),
+      });
+      return [
+        base("managerId", ctx.b.rows.employee.id),
+        base("departmentId", ctx.b.rows.department.id),
+        base("designationId", ctx.b.rows.designation.id),
+        base("legalEntityId", ctx.b.rows.legalEntity.id),
+        base("branchId", ctx.b.rows.branch.id),
+        base("costCentreId", ctx.b.rows.costCentre.id),
+      ];
+    },
+    own: (ctx) => ({
+      path: `${CORE_HR}/employees`,
+      body: employeeBody(
+        { code: ctx.unique("new"), name: "New Hire", email: null, legalEntityId: ctx.a.tenant.legalEntityId },
+        { managerId: ctx.a.rows.employee.id },
+      ),
+      status: 201,
+    }),
+  },
+  [`POST ${CORE_HR}/employees/onboarding`]: {
+    kind: "tenant",
+    permission: "employee:write",
+    module: "core_hr",
+    foreignRefs: (ctx) => {
+      const base = (field: string, value: string): Probe => ({
+        path: `${CORE_HR}/employees/onboarding`,
+        body: {
+          employee: employeeBody({ code: ctx.unique("ref"), name: "Ref Test", email: null, legalEntityId: ctx.a.tenant.legalEntityId }, { [field]: value }),
+        },
+      });
+      return [
+        base("managerId", ctx.b.rows.employee.id),
+        base("departmentId", ctx.b.rows.department.id),
+        base("designationId", ctx.b.rows.designation.id),
+        base("legalEntityId", ctx.b.rows.legalEntity.id),
+        base("branchId", ctx.b.rows.branch.id),
+        base("costCentreId", ctx.b.rows.costCentre.id),
+      ];
+    },
+    own: (ctx) => ({
+      path: `${CORE_HR}/employees/onboarding`,
+      body: {
+        employee: employeeBody({ code: ctx.unique("onb"), name: "Onboarded Hire", email: null, legalEntityId: ctx.a.tenant.legalEntityId }, { managerId: ctx.a.rows.employee.id }),
+      },
+      status: 201,
+    }),
+  },
+  [`PATCH ${CORE_HR}/employees/:id`]: {
+    kind: "tenant",
+    permission: "employee:write",
+    module: "core_hr",
+    foreign: (ctx) => ({
+      path: `${CORE_HR}/employees/${ctx.b.rows.employee.id}`,
+      body: employeeBody(ctx.b.rows.employee, { name: "Hijacked" }),
+    }),
+    foreignRefs: async (ctx) => {
+      const mine = await ctx.fresh.employee();
+      const patch = (field: string, value: string): Probe => ({
+        path: `${CORE_HR}/employees/${mine.id}`,
+        body: employeeBody(mine, { [field]: value }),
+      });
+      return [
+        patch("managerId", ctx.b.rows.employee.id),
+        patch("departmentId", ctx.b.rows.department.id),
+        patch("designationId", ctx.b.rows.designation.id),
+        patch("legalEntityId", ctx.b.rows.legalEntity.id),
+        patch("branchId", ctx.b.rows.branch.id),
+        patch("costCentreId", ctx.b.rows.costCentre.id),
+      ];
+    },
+    own: async (ctx) => {
+      const mine = await ctx.fresh.employee();
+      return { path: `${CORE_HR}/employees/${mine.id}`, body: employeeBody(mine, { name: ctx.unique("Renamed") }), status: 200 };
+    },
+  },
+  // Employment history (spec 35). June 2025 is clear of the seeded closed period (January 2025).
+  [`GET ${CORE_HR}/employees/:id/history`]: {
+    kind: "tenant",
+    permission: "employee:read",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${CORE_HR}/employees/${ctx.b.rows.employee.id}/history` }),
+    own: (ctx) => ({ path: `${CORE_HR}/employees/${ctx.a.rows.employee.id}/history`, status: 200 }),
+  },
+  [`GET ${CORE_HR}/employees/:id/as-of`]: {
+    kind: "tenant",
+    permission: "employee:read",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${CORE_HR}/employees/${ctx.b.rows.employee.id}/as-of?date=2025-06-01` }),
+    own: (ctx) => ({ path: `${CORE_HR}/employees/${ctx.a.rows.employee.id}/as-of?date=2025-06-01`, status: 200 }),
+  },
+  [`POST ${CORE_HR}/employees/:id/events`]: {
+    kind: "tenant",
+    permission: "employee:write",
+    module: "core_hr",
+    foreign: (ctx) => ({
+      path: `${CORE_HR}/employees/${ctx.b.rows.employee.id}/events`,
+      body: eventBody("manager_change", { managerId: ctx.b.rows.employee.id }),
+    }),
+    foreignRefs: async (ctx) => {
+      const mine = await ctx.fresh.employee();
+      const event = (type: string, changes: Record<string, string>): Probe => ({
+        path: `${CORE_HR}/employees/${mine.id}/events`,
+        body: eventBody(type, changes),
+      });
+      return [
+        event("manager_change", { managerId: ctx.b.rows.employee.id }),
+        event("transfer", { departmentId: ctx.b.rows.department.id }),
+        event("promotion", { designationId: ctx.b.rows.designation.id }),
+        event("transfer", { legalEntityId: ctx.b.rows.legalEntity.id }),
+        event("transfer", { branchId: ctx.b.rows.branch.id }),
+      ];
+    },
+    own: async (ctx) => {
+      const mine = await ctx.fresh.employee();
+      return { path: `${CORE_HR}/employees/${mine.id}/events`, body: eventBody("manager_change", { managerId: ctx.a.rows.employee.id }), status: 201 };
+    },
+  },
+  [`POST ${CORE_HR}/employees/:id/dotted-lines`]: {
+    kind: "tenant",
+    permission: "employee:write",
+    module: "core_hr",
+    foreign: (ctx) => ({
+      path: `${CORE_HR}/employees/${ctx.b.rows.employee.id}/dotted-lines`,
+      body: dottedBody(ctx.b.rows.employee.id),
+    }),
+    foreignRefs: async (ctx) => {
+      const mine = await ctx.fresh.employee();
+      return [{ path: `${CORE_HR}/employees/${mine.id}/dotted-lines`, body: dottedBody(ctx.b.rows.employee.id) }];
+    },
+    own: async (ctx) => {
+      const mine = await ctx.fresh.employee();
+      return { path: `${CORE_HR}/employees/${mine.id}/dotted-lines`, body: dottedBody(ctx.a.rows.employee.id), status: 201 };
+    },
+  },
+  [`POST ${CORE_HR}/employees/:id/dotted-lines/:lineId/end`]: {
+    kind: "tenant",
+    permission: "employee:write",
+    module: "core_hr",
+    foreign: (ctx) => ({
+      path: `${CORE_HR}/employees/${ctx.b.rows.employee.id}/dotted-lines/${ctx.b.rows.reportingLine.id}/end`,
+      body: { effectiveTo: "2025-06-30", reason: "Isolation sweep" },
+    }),
+    // Tenant B's line under tenant A's own employee: still a 404, and B's line keeps its end.
+    foreignRefs: (ctx) => [
+      {
+        path: `${CORE_HR}/employees/${ctx.a.rows.employee.id}/dotted-lines/${ctx.b.rows.reportingLine.id}/end`,
+        body: { effectiveTo: "2025-06-30", reason: "Isolation sweep" },
+      },
+    ],
+    own: async (ctx) => {
+      const mine = await ctx.fresh.employee();
+      const line = await ownerPrisma.reportingLine.create({
+        data: { tenantId: ctx.a.tenant.id, employeeId: mine.id, managerEmployeeId: ctx.a.rows.employee.id, kind: "dotted", effectiveFrom: new Date("2025-06-01T00:00:00.000Z") },
+      });
+      return { path: `${CORE_HR}/employees/${mine.id}/dotted-lines/${line.id}/end`, body: { effectiveTo: "2025-06-30", reason: "Isolation sweep" }, status: 200 };
+    },
+  },
+  [`GET ${CORE_HR}/employees/code-preview`]: {
+    kind: "tenant",
+    permission: "employee:write",
+    module: "core_hr",
+    own: (ctx) => ({ path: `${CORE_HR}/employees/code-preview?legalEntityId=${ctx.a.tenant.legalEntityId}&joinedAt=2026-04-01`, status: 200 }),
+  },
+
+  // ── core HR: the record's sections (spec 34). The sweep's admin also holds HR Admin and Payroll Admin, so the
+  // field-protected sections are writable on its own data. ──────────────────────────────────────────
+  ...recordSection("PUT", "personal", "employee:write", (ctx) => ({ nationality: ctx.unique("Indian").slice(0, 40) })),
+  ...recordSection("PUT", "education", "employee:write", (ctx) => ({ items: [{ level: "graduate", institution: ctx.unique("College") }] })),
+  ...recordSection("PUT", "emergency-contacts", "employee:write", (ctx) => ({
+    items: [{ name: ctx.unique("Contact"), relationship: "Sibling", phone: "+91 90000 11111" }],
+  })),
+  ...recordSection("PUT", "dependents", "employee:read", (ctx) => ({ items: [{ name: ctx.unique("Child"), relationship: "Daughter" }] })),
+  ...recordSection("POST", "bank-accounts", "employee:read", () => ({
+    accountNumber: "123456789012",
+    ifsc: "HDFC0001234",
+    bankName: "HDFC Bank",
+    holderName: "Fresh Holder",
+    effectiveFrom: "2026-04-01",
+  }), 201),
+  [`PATCH ${CORE_HR}/employees/:id/bank-accounts/:accountId`]: {
+    kind: "tenant",
+    permission: "employee:read",
+    module: "core_hr",
+    // Tenant B's employee with B's account, and tenant A's employee with B's account: both 404.
+    foreign: (ctx) => ({
+      path: `${CORE_HR}/employees/${ctx.b.rows.employee.id}/bank-accounts/${ctx.b.rows.bankAccount.id}`,
+      body: bankEditBody(),
+    }),
+    foreignRefs: async (ctx) => {
+      const mine = await ctx.fresh.employee();
+      return [{ path: `${CORE_HR}/employees/${mine.id}/bank-accounts/${ctx.b.rows.bankAccount.id}`, body: bankEditBody() }];
+    },
+    own: (ctx) => ({
+      path: `${CORE_HR}/employees/${ctx.a.rows.employee.id}/bank-accounts/${ctx.a.rows.bankAccount.id}`,
+      body: bankEditBody(ctx.unique("Holder")),
+      status: 200,
+    }),
+  },
+  [`PUT ${CORE_HR}/employees/:id/statutory-ids/:type`]: {
+    kind: "tenant",
+    permission: "employee:read",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${CORE_HR}/employees/${ctx.b.rows.employee.id}/statutory-ids/uan`, body: { idNumber: freshUan() } }),
+    own: async (ctx) => {
+      const mine = await ctx.fresh.employee();
+      return { path: `${CORE_HR}/employees/${mine.id}/statutory-ids/uan`, body: { idNumber: freshUan() }, status: 200 };
+    },
+  },
+
+  // ── settings (tenant_admin only; no module) ─────────────────────────────────────────────────
+  [`GET ${SETTINGS}/company`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    own: () => ({ path: `${SETTINGS}/company`, status: 200 }),
+  },
+  [`PATCH ${SETTINGS}/company`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    own: (ctx) => ({
+      path: `${SETTINGS}/company`,
+      body: { name: ctx.a.tenant.name, timezone: "Asia/Kolkata", address: ctx.unique("addr") },
+      status: 200,
+    }),
+  },
+  [`GET ${SETTINGS}/users`]: {
+    kind: "tenant",
+    // "Any of": an Organization Admin reaches this list through `role:assign`, not `settings:manage` (spec 26a).
+    permission: ["settings:manage", "role:assign"],
+    own: () => ({ path: `${SETTINGS}/users`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/users/employee-options`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    own: () => ({ path: `${SETTINGS}/users/employee-options?q=a`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/users`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    foreignRefs: (ctx) => [
+      {
+        path: `${SETTINGS}/users`,
+        body: { name: "Linked", email: `${ctx.unique("link")}@invite.test.example`, role: "employee", employeeId: ctx.b.rows.employee.id },
+      },
+    ],
+    own: (ctx) => ({
+      path: `${SETTINGS}/users`,
+      body: { name: "Invitee", email: `${ctx.unique("invite")}@invite.test.example`, role: "employee" },
+      status: 201,
+    }),
+  },
+  [`GET ${SETTINGS}/security-policy`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    own: () => ({ path: `${SETTINGS}/security-policy`, status: 200 }),
+  },
+  [`PUT ${SETTINGS}/security-policy`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    // The tenant is the caller's, from the token: a tenantId smuggled into the body or header changes nobody else's policy.
+    own: () => ({ path: `${SETTINGS}/security-policy`, body: { lockoutMinutes: 15, idleTimeoutMinutes: 30, maxDelegationDays: 30 }, status: 200 }),
+  },
+  [`POST ${SETTINGS}/users/:id/resend-invite`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/users/${ctx.b.rows.user.id}/resend-invite` }),
+    own: async (ctx) => ({ path: `${SETTINGS}/users/${(await ctx.fresh.invitedUser()).id}/resend-invite`, status: 200 }),
+  },
+  [`DELETE ${SETTINGS}/users/:id/sessions`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/users/${ctx.b.rows.user.id}/sessions` }),
+    own: async (ctx) => ({ path: `${SETTINGS}/users/${(await ctx.fresh.user("employee")).id}/sessions`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/users/:id/roles`]: {
+    kind: "tenant",
+    permission: "role:assign",
+    foreign: (ctx) => ({
+      path: `${SETTINGS}/users/${ctx.b.rows.user.id}/roles`,
+      body: { roleId: ctx.a.tenant.roleIds.recruiter, reason: REASON },
+    }),
+    foreignRefs: async (ctx) => {
+      const mine = await ctx.fresh.user("employee");
+      return [
+        // Tenant B's role on tenant A's user, and tenant B's department as the target of A's own role.
+        { path: `${SETTINGS}/users/${mine.id}/roles`, body: { roleId: ctx.b.rows.role.id, reason: REASON } },
+        {
+          path: `${SETTINGS}/users/${mine.id}/roles`,
+          body: { roleId: ctx.a.tenant.roleIds.department_head, scopeDepartmentId: ctx.b.rows.department.id, reason: REASON },
+        },
+      ];
+    },
+    own: async (ctx) => ({
+      path: `${SETTINGS}/users/${(await ctx.fresh.user("employee")).id}/roles`,
+      body: { roleId: ctx.a.tenant.roleIds.recruiter, reason: REASON },
+      status: 201,
+    }),
+  },
+  [`POST ${SETTINGS}/users/:id/roles/:userRoleId/revoke`]: {
+    kind: "tenant",
+    permission: "role:assign",
+    foreign: (ctx) => ({
+      path: `${SETTINGS}/users/${ctx.b.rows.user.id}/roles/${ctx.b.rows.userRole.id}/revoke`,
+      body: { reason: REASON },
+    }),
+    foreignRefs: async (ctx) => {
+      const mine = await ctx.fresh.userRole();
+      // Tenant A's user with tenant B's assignment id.
+      return [{ path: `${SETTINGS}/users/${mine.user.id}/roles/${ctx.b.rows.userRole.id}/revoke`, body: { reason: REASON } }];
+    },
+    own: async (ctx) => {
+      const mine = await ctx.fresh.userRole();
+      return { path: `${SETTINGS}/users/${mine.user.id}/roles/${mine.userRole.id}/revoke`, body: { reason: REASON }, status: 200 };
+    },
+  },
+  [`PATCH ${SETTINGS}/users/:id/role`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/users/${ctx.b.rows.user.id}/role`, body: { role: "hr", reason: REASON } }),
+    own: async (ctx) => ({
+      path: `${SETTINGS}/users/${(await ctx.fresh.user("employee")).id}/role`,
+      body: { role: "manager", reason: REASON },
+      status: 200,
+    }),
+  },
+  [`POST ${SETTINGS}/users/:id/disable`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/users/${ctx.b.rows.user.id}/disable` }),
+    own: async (ctx) => ({
+      path: `${SETTINGS}/users/${(await ctx.fresh.user("employee")).id}/disable`,
+      status: 200,
+    }),
+  },
+  [`POST ${SETTINGS}/users/:id/mfa/reset`]: {
+    kind: "tenant",
+    permission: ["settings:manage", "role:manage"],
+    foreign: (ctx) => ({ path: `${SETTINGS}/users/${ctx.b.rows.user.id}/mfa/reset`, body: { reason: REASON } }),
+    // A person of tenant A's with a second factor on, so there is something to reset.
+    own: async (ctx) => {
+      const user = await ctx.fresh.user("employee");
+      await ownerPrisma.mfaFactor.create({
+        data: { userId: user.id, secret: sealTotpSecret(newTotpSecret(), user.tenantId), confirmedAt: new Date() },
+      });
+      return { path: `${SETTINGS}/users/${user.id}/mfa/reset`, body: { reason: REASON }, status: 200 };
+    },
+  },
+  [`GET ${SETTINGS}/roles`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    own: () => ({ path: `${SETTINGS}/roles`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/roles/assignment-options`]: {
+    kind: "tenant",
+    permission: "role:assign",
+    own: () => ({ path: `${SETTINGS}/roles/assignment-options`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/roles/:roleId/clone`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/roles/${ctx.b.rows.role.id}/clone`, body: { name: ctx.unique("clone"), reason: REASON } }),
+    own: async (ctx) => ({
+      path: `${SETTINGS}/roles/${(await ctx.fresh.role()).id}/clone`,
+      body: { name: ctx.unique("clone"), reason: REASON },
+      status: 201,
+    }),
+  },
+  [`PATCH ${SETTINGS}/roles/:roleId/grants`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: (ctx) => ({
+      path: `${SETTINGS}/roles/${ctx.b.rows.role.id}/grants`,
+      body: { grants: [{ permission: "employee:read", scope: "all" }], reason: REASON },
+    }),
+    own: async (ctx) => ({
+      path: `${SETTINGS}/roles/${(await ctx.fresh.role()).id}/grants`,
+      body: { grants: [{ permission: "employee:read", scope: "team" }], reason: REASON },
+      status: 200,
+    }),
+  },
+  [`PATCH ${SETTINGS}/roles/:roleId/mfa`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/roles/${ctx.b.rows.role.id}/mfa`, body: { requiresMfa: true, reason: REASON } }),
+    own: async (ctx) => ({ path: `${SETTINGS}/roles/${(await ctx.fresh.role()).id}/mfa`, body: { requiresMfa: true, reason: REASON }, status: 200 }),
+  },
+  [`POST ${SETTINGS}/roles/:roleId/deactivate`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/roles/${ctx.b.rows.role.id}/deactivate`, body: { reason: REASON } }),
+    own: async (ctx) => ({ path: `${SETTINGS}/roles/${(await ctx.fresh.role()).id}/deactivate`, body: { reason: REASON }, status: 200 }),
+  },
+  [`POST ${SETTINGS}/roles/:roleId/reactivate`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/roles/${ctx.b.rows.role.id}/reactivate`, body: { reason: REASON } }),
+    own: async (ctx) => ({ path: `${SETTINGS}/roles/${(await ctx.fresh.role()).id}/reactivate`, body: { reason: REASON }, status: 200 }),
+  },
+  [`GET ${SETTINGS}/access-review`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    own: () => ({ path: `${SETTINGS}/access-review`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/access-review/:userRoleId/confirm`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/access-review/${ctx.b.rows.userRole.id}/confirm`, body: {} }),
+    own: async (ctx) => ({ path: `${SETTINGS}/access-review/${(await ctx.fresh.userRole()).userRole.id}/confirm`, body: {}, status: 200 }),
+  },
+  [`POST ${SETTINGS}/access-review/:userRoleId/revoke`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/access-review/${ctx.b.rows.userRole.id}/revoke`, body: { reason: REASON } }),
+    own: async (ctx) => ({
+      path: `${SETTINGS}/access-review/${(await ctx.fresh.userRole()).userRole.id}/revoke`,
+      body: { reason: REASON },
+      status: 200,
+    }),
+  },
+  // ── notifications (spec 30) ─────────────────────────────────────────────────────────────────
+  "GET /api/notifications": { kind: "tenant-session", own: () => ({ path: "/api/notifications", status: 200 }) },
+  "GET /api/notifications/unread-count": { kind: "tenant-session", own: () => ({ path: "/api/notifications/unread-count", status: 200 }) },
+  "POST /api/notifications/read-all": { kind: "tenant-session", own: () => ({ path: "/api/notifications/read-all", status: 200 }) },
+  "GET /api/notifications/preferences": { kind: "tenant-session", own: () => ({ path: "/api/notifications/preferences", status: 200 }) },
+  "PATCH /api/notifications/preferences": {
+    kind: "tenant-session",
+    own: () => ({ path: "/api/notifications/preferences", body: { changes: [{ type: "NT-01", email: false }] }, status: 200 }),
+  },
+  "POST /api/notifications/:id/read": {
+    kind: "tenant-session",
+    foreign: (ctx) => ({ path: `/api/notifications/${ctx.b.rows.notification.id}/read` }),
+    own: async (ctx) => ({ path: `/api/notifications/${(await ctx.fresh.notification()).id}/read`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/notification-deliveries`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    own: () => ({ path: `${SETTINGS}/notification-deliveries`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/notification-deliveries/:id/retry`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/notification-deliveries/${ctx.b.rows.notificationDelivery.id}/retry` }),
+    own: async (ctx) => ({ path: `${SETTINGS}/notification-deliveries/${(await ctx.fresh.failedDelivery()).id}/retry`, status: 200 }),
+  },
+  // Spec 45: the company's quiet hours and digest live on the caller's own tenant row (the token's tenant, never a parameter).
+  [`GET ${SETTINGS}/notification-settings`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    own: () => ({ path: `${SETTINGS}/notification-settings`, status: 200 }),
+  },
+  [`PUT ${SETTINGS}/notification-settings`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    // A tenantId smuggled into the body or a header changes nobody else's settings.
+    own: () => ({
+      path: `${SETTINGS}/notification-settings`,
+      body: { quietHoursEnabled: false, quietFrom: "21:00", quietTo: "08:00", digestDefault: false, digestSendAt: "08:30" },
+      status: 200,
+    }),
+  },
+  [`GET ${SETTINGS}/notification-templates`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    own: () => ({ path: `${SETTINGS}/notification-templates`, status: 200 }),
+  },
+  [`PUT ${SETTINGS}/notification-templates/:type/:channel`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    own: (ctx) => ({
+      path: `${SETTINGS}/notification-templates/NT-04/email`,
+      body: { subject: `Decision ${ctx.unique("t")}`, body: "{{decidedBy}} {{decision}} your {{requestType}} request." },
+      status: 200,
+    }),
+  },
+  [`DELETE ${SETTINGS}/notification-templates/:type/:channel`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    own: () => ({ path: `${SETTINGS}/notification-templates/NT-04/email`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/subscription`]: {
+    kind: "tenant",
+    permission: "settings:manage",
+    own: () => ({ path: `${SETTINGS}/subscription`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/policies`]: {
+    kind: "tenant",
+    permission: "policy:configure",
+    own: () => ({ path: `${SETTINGS}/policies`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/policies/:type`]: {
+    kind: "tenant",
+    permission: "policy:configure",
+    own: () => ({ path: `${SETTINGS}/policies/employee_id_format`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/policies/:type/preview`]: {
+    kind: "tenant",
+    permission: "policy:configure",
+    foreignRefs: (ctx) => [
+      { path: `${SETTINGS}/policies/employee_id_format/preview`, body: policyBody(ctx, { scopeType: "entity", scopeId: ctx.b.rows.legalEntity.id }) },
+      { path: `${SETTINGS}/policies/employee_id_format/preview`, body: policyBody(ctx, { scopeType: "branch", scopeId: ctx.b.rows.branch.id }) },
+    ],
+    own: (ctx) => ({ path: `${SETTINGS}/policies/employee_id_format/preview`, body: policyBody(ctx), status: 200 }),
+  },
+  [`POST ${SETTINGS}/policies/:type/drafts`]: {
+    kind: "tenant",
+    permission: "policy:configure",
+    foreignRefs: (ctx) => [
+      { path: `${SETTINGS}/policies/employee_id_format/drafts`, body: policyBody(ctx, { scopeType: "entity", scopeId: ctx.b.rows.legalEntity.id }) },
+      { path: `${SETTINGS}/policies/employee_id_format/drafts`, body: policyBody(ctx, { scopeType: "branch", scopeId: ctx.b.rows.branch.id }) },
+    ],
+    // One draft per scope at a time, and the sweep sends this four times at once: each gets a branch of its own.
+    own: async (ctx) => {
+      const branch = await ctx.fresh.branch();
+      return {
+        path: `${SETTINGS}/policies/employee_id_format/drafts`,
+        body: policyBody(ctx, { scopeType: "branch", scopeId: branch.id, changeReason: "Isolation sweep" }),
+        status: 201,
+      };
+    },
+  },
+  [`PATCH ${SETTINGS}/policies/versions/:id`]: {
+    kind: "tenant",
+    permission: "policy:configure",
+    foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}`, body: policyEditBody() }),
+    own: async (ctx) => ({ path: `${SETTINGS}/policies/versions/${(await ctx.fresh.policyDraft()).id}`, body: policyEditBody(), status: 200 }),
+  },
+  [`DELETE ${SETTINGS}/policies/versions/:id`]: {
+    kind: "tenant",
+    permission: "policy:configure",
+    foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}` }),
+    own: async (ctx) => ({ path: `${SETTINGS}/policies/versions/${(await ctx.fresh.policyDraft()).id}`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/policies/versions/:id/publish`]: {
+    kind: "tenant",
+    permission: "policy:configure",
+    foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}/publish` }),
+    own: async (ctx) => ({ path: `${SETTINGS}/policies/versions/${(await ctx.fresh.policyDraft()).id}/publish`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/audit/options`]: {
+    kind: "tenant",
+    permission: "audit:read",
+    own: () => ({ path: `${SETTINGS}/audit/options`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/audit`]: {
+    kind: "tenant",
+    permission: "audit:read",
+    own: () => ({ path: `${SETTINGS}/audit?pageSize=100`, status: 200 }),
+  },
+  // The document store (spec 36). Tenant B's document, type and employee are all 404s; a body naming B's employee or
+  // type is refused. No bytes are needed: an upload or download link is only a signature.
+  [`GET ${DOCUMENTS}/types`]: {
+    kind: "tenant",
+    permission: "document:view",
+    module: "core_hr",
+    own: () => ({ path: `${DOCUMENTS}/types`, status: 200 }),
+  },
+  [`POST ${DOCUMENTS}/types`]: {
+    kind: "tenant",
+    permission: "document:manage",
+    module: "core_hr",
+    own: (ctx) => ({ path: `${DOCUMENTS}/types`, body: documentTypeBody({ code: ctx.unique("iso").toLowerCase().replace(/[^a-z0-9]/g, "_") }), status: 201 }),
+  },
+  [`PATCH ${DOCUMENTS}/types/:id`]: {
+    kind: "tenant",
+    permission: "document:manage",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${DOCUMENTS}/types/${ctx.b.rows.documentType.id}`, body: documentTypeBody({ status: "active" }) }),
+    own: (ctx) => ({ path: `${DOCUMENTS}/types/${ctx.a.rows.documentType.id}`, body: documentTypeBody({ status: "active" }), status: 200 }),
+  },
+  [`GET ${DOCUMENTS}/expiring`]: {
+    kind: "tenant",
+    permission: "document:view",
+    module: "core_hr",
+    own: () => ({ path: `${DOCUMENTS}/expiring?withinDays=365`, status: 200 }),
+  },
+  [`GET ${DOCUMENTS}/quarantined`]: {
+    kind: "tenant",
+    permission: "document:manage",
+    module: "core_hr",
+    own: () => ({ path: `${DOCUMENTS}/quarantined`, status: 200 }),
+  },
+  [`GET ${DOCUMENTS}/employees/:employeeId`]: {
+    kind: "tenant",
+    permission: "document:view",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${DOCUMENTS}/employees/${ctx.b.rows.employee.id}` }),
+    own: (ctx) => ({ path: `${DOCUMENTS}/employees/${ctx.a.rows.employee.id}`, status: 200 }),
+  },
+  [`POST ${DOCUMENTS}/upload-url`]: {
+    kind: "tenant",
+    permission: "document:upload",
+    module: "core_hr",
+    foreignRefs: (ctx) => [
+      { path: `${DOCUMENTS}/upload-url`, body: uploadBody(ctx.b.rows.employee.id, ctx.a.rows.documentType.id) },
+      { path: `${DOCUMENTS}/upload-url`, body: uploadBody(ctx.a.rows.employee.id, ctx.b.rows.documentType.id) },
+    ],
+    own: (ctx) => ({ path: `${DOCUMENTS}/upload-url`, body: uploadBody(ctx.a.rows.employee.id, ctx.a.rows.documentType.id), status: 201 }),
+  },
+  [`POST ${DOCUMENTS}/:id/confirm`]: {
+    kind: "tenant",
+    permission: "document:upload",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${DOCUMENTS}/${ctx.b.rows.document.id}/confirm` }),
+    // Already confirmed by the admin (the session the sweep acts as): confirming again answers with it, unchanged.
+    own: async (ctx) => {
+      const mine = await freshDocument(ctx, { status: "pending_scan", uploadedBy: ctx.a.admin.id });
+      return { path: `${DOCUMENTS}/${mine.id}/confirm`, status: 200 };
+    },
+  },
+  [`GET ${DOCUMENTS}/:id/download`]: {
+    kind: "tenant",
+    permission: "document:view",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${DOCUMENTS}/${ctx.b.rows.document.id}/download` }),
+    own: (ctx) => ({ path: `${DOCUMENTS}/${ctx.a.rows.document.id}/download`, status: 200 }),
+  },
+  [`POST ${DOCUMENTS}/:id/remove`]: {
+    kind: "tenant",
+    permission: "document:manage",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${DOCUMENTS}/${ctx.b.rows.document.id}/remove`, body: { reason: "Isolation sweep" } }),
+    own: async (ctx) => {
+      const mine = await freshDocument(ctx, { status: "clean", uploadedBy: ctx.a.admin.id });
+      return { path: `${DOCUMENTS}/${mine.id}/remove`, body: { reason: "Isolation sweep" }, status: 200 };
+    },
+  },
+  // ── approvals (spec 37) ─────────────────────────────────────────────────────────────────────
+  // Spec 38: the inbox and the three decisions open to a delegate, who may hold no approval permission, so they are
+  // own-data routes whose authority the engine settles per request.
+  [`GET ${APPROVALS}/inbox`]: { kind: "tenant-session", own: () => ({ path: `${APPROVALS}/inbox`, status: 200 }) },
+  [`GET ${APPROVALS}/mine`]: { kind: "tenant-session", own: () => ({ path: `${APPROVALS}/mine`, status: 200 }) },
+  [`POST ${APPROVALS}/bulk-approve`]: {
+    kind: "tenant-session",
+    own: async (ctx) => ({ path: `${APPROVALS}/bulk-approve`, body: { requestIds: [ctx.a.rows.approvalRequest.id, (await freshApproval(ctx)).id] }, status: 400 }),
+  },
+  // ── onboarding, tasks and the joining form (spec 46) ───────────────────────────────────────
+  [`GET ${ONBOARDING}/templates`]: { kind: "tenant", permission: "onboarding:configure", module: "core_hr", own: () => ({ path: `${ONBOARDING}/templates`, status: 200 }) },
+  [`POST ${ONBOARDING}/templates`]: {
+    kind: "tenant",
+    permission: "onboarding:configure",
+    module: "core_hr",
+    foreignRefs: (ctx) => [{ path: `${ONBOARDING}/templates`, body: { name: "Sweep", matchType: "designation", matchId: ctx.b.rows.designation.id } }],
+    own: async (ctx) => ({ path: `${ONBOARDING}/templates`, body: { name: ctx.unique("Sweep"), matchType: "designation", matchId: (await ctx.fresh.designation()).id }, status: 201 }),
+  },
+  [`POST ${ONBOARDING}/templates/preview`]: {
+    kind: "tenant",
+    permission: "onboarding:configure",
+    module: "core_hr",
+    foreignRefs: (ctx) => [{ path: `${ONBOARDING}/templates/preview`, body: { templateId: ctx.b.rows.onboardingTemplate.id, sample: { joiningDate: "2026-12-10" } } }],
+    own: () => ({ path: `${ONBOARDING}/templates/preview`, body: { sample: { joiningDate: "2026-12-10" } }, status: 200 }),
+  },
+  [`GET ${ONBOARDING}/templates/:id`]: {
+    kind: "tenant",
+    permission: "onboarding:configure",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/templates/${ctx.b.rows.onboardingTemplate.id}` }),
+    own: (ctx) => ({ path: `${ONBOARDING}/templates/${ctx.a.rows.onboardingTemplate.id}`, status: 200 }),
+  },
+  [`PUT ${ONBOARDING}/templates/:id/draft`]: {
+    kind: "tenant",
+    permission: "onboarding:configure",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/templates/${ctx.b.rows.onboardingTemplate.id}/draft`, body: { items: [] } }),
+    own: async (ctx) => ({ path: `${ONBOARDING}/templates/${(await freshOnboardingTemplate(ctx)).id}/draft`, body: { items: [] }, status: 200 }),
+  },
+  [`DELETE ${ONBOARDING}/templates/:id/draft`]: {
+    kind: "tenant",
+    permission: "onboarding:configure",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/templates/${ctx.b.rows.onboardingTemplate.id}/draft` }),
+    own: async (ctx) => ({ path: `${ONBOARDING}/templates/${(await freshOnboardingTemplate(ctx)).id}/draft`, status: 200 }),
+  },
+  [`POST ${ONBOARDING}/templates/:id/publish`]: {
+    kind: "tenant",
+    permission: "onboarding:configure",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/templates/${ctx.b.rows.onboardingTemplate.id}/publish`, body: { changeReason: "Isolation sweep" } }),
+    own: async (ctx) => ({ path: `${ONBOARDING}/templates/${(await freshOnboardingTemplate(ctx)).id}/publish`, body: { changeReason: "Isolation sweep" }, status: 200 }),
+  },
+  [`POST ${ONBOARDING}/templates/:id/archive`]: {
+    kind: "tenant",
+    permission: "onboarding:configure",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/templates/${ctx.b.rows.onboardingTemplate.id}/archive`, body: { reason: "Isolation sweep" } }),
+    own: async (ctx) => ({ path: `${ONBOARDING}/templates/${(await freshOnboardingTemplate(ctx)).id}/archive`, body: { reason: "Isolation sweep" }, status: 200 }),
+  },
+  [`PUT ${ONBOARDING}/settings`]: {
+    kind: "tenant",
+    permission: "onboarding:configure",
+    module: "core_hr",
+    own: () => ({ path: `${ONBOARDING}/settings`, body: { joiningFormDays: 30, reason: "Isolation sweep" }, status: 200 }),
+  },
+  [`GET ${ONBOARDING}/joiners`]: { kind: "tenant", permission: "onboarding:manage", module: "core_hr", own: () => ({ path: `${ONBOARDING}/joiners?status=all`, status: 200 }) },
+  [`GET ${ONBOARDING}/joiners/:employeeId`]: {
+    kind: "tenant",
+    permission: "onboarding:manage",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/joiners/${ctx.b.rows.employee.id}` }),
+    own: (ctx) => ({ path: `${ONBOARDING}/joiners/${ctx.a.rows.employee.id}`, status: 200 }),
+  },
+  [`POST ${ONBOARDING}/joiners/:employeeId/confirm`]: {
+    kind: "tenant",
+    permission: "onboarding:manage",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/joiners/${ctx.b.rows.employee.id}/confirm` }),
+    own: async (ctx) => ({ path: `${ONBOARDING}/joiners/${(await freshJoining(ctx)).id}/confirm`, status: 200 }),
+  },
+  [`POST ${ONBOARDING}/joiners/:employeeId/cancel`]: {
+    kind: "tenant",
+    permission: "onboarding:manage",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/joiners/${ctx.b.rows.employee.id}/cancel`, body: { reason: "Isolation sweep" } }),
+    own: async (ctx) => ({ path: `${ONBOARDING}/joiners/${(await freshJoining(ctx)).id}/cancel`, body: { reason: "Isolation sweep" }, status: 200 }),
+  },
+  [`POST ${ONBOARDING}/joiners/:employeeId/reschedule`]: {
+    kind: "tenant",
+    permission: "onboarding:manage",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/joiners/${ctx.b.rows.employee.id}/reschedule`, body: { joiningDate: "2099-01-15", reason: "Isolation sweep" } }),
+    own: async (ctx) => ({
+      path: `${ONBOARDING}/joiners/${(await freshJoining(ctx)).id}/reschedule`,
+      body: { joiningDate: new Date(Date.now() + 400 * 86_400_000).toISOString().slice(0, 10), reason: "Isolation sweep" },
+      status: 200,
+    }),
+  },
+  [`POST ${ONBOARDING}/joiners/:employeeId/items/:itemKey/verify`]: {
+    kind: "tenant",
+    permission: "onboarding:manage",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/joiners/${ctx.b.rows.employee.id}/items/personal/verify` }),
+    own: async (ctx) => ({ path: `${ONBOARDING}/joiners/${(await freshJoining(ctx)).id}/items/personal/verify`, status: 200 }),
+  },
+  [`POST ${ONBOARDING}/joiners/:employeeId/items/:itemKey/return`]: {
+    kind: "tenant",
+    permission: "onboarding:manage",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/joiners/${ctx.b.rows.employee.id}/items/personal/return`, body: { reason: "Isolation sweep" } }),
+    own: async (ctx) => ({ path: `${ONBOARDING}/joiners/${(await freshJoining(ctx)).id}/items/personal/return`, body: { reason: "Isolation sweep" }, status: 200 }),
+  },
+  [`PUT ${ONBOARDING}/joiners/:employeeId/probation`]: {
+    kind: "tenant",
+    permission: "onboarding:manage",
+    module: "core_hr",
+    foreign: (ctx) => ({ path: `${ONBOARDING}/joiners/${ctx.b.rows.employee.id}/probation`, body: { probationEndDate: "2027-03-31", reason: "Isolation sweep" } }),
+    own: async (ctx) => ({ path: `${ONBOARDING}/joiners/${(await freshJoining(ctx)).id}/probation`, body: { probationEndDate: "2027-03-31", reason: "Isolation sweep" }, status: 200 }),
+  },
+  "GET /api/tasks": { kind: "tenant-session", own: () => ({ path: "/api/tasks", status: 200 }) },
+  "POST /api/tasks/:id/complete": {
+    kind: "tenant-session",
+    foreign: (ctx) => ({ path: `/api/tasks/${ctx.b.rows.task.id}/complete`, body: {} }),
+    own: async (ctx) => ({ path: `/api/tasks/${(await freshTask(ctx)).id}/complete`, body: { note: "Isolation sweep" }, status: 200 }),
+  },
+  // The joining form is the caller's own (no id is ever taken from the request). A.admin has no joining, so it is a 404.
+  "GET /api/ess/joining": { kind: "tenant-session", own: () => ({ path: "/api/ess/joining", status: 404 }) },
+  "PUT /api/ess/joining/sections/:key": { kind: "tenant-session", own: () => ({ path: "/api/ess/joining/sections/contact", body: { phone: null }, status: 404 }) },
+  "POST /api/ess/joining/items/:itemKey/submit": { kind: "tenant-session", own: () => ({ path: "/api/ess/joining/items/contact/submit", status: 404 }) },
+  "POST /api/ess/joining/documents/upload-url": {
+    kind: "tenant-session",
+    foreignRefs: (ctx) => [{ path: "/api/ess/joining/documents/upload-url", body: { typeId: ctx.b.rows.documentType.id, filename: "id.pdf", contentType: "application/pdf", sizeBytes: 100 } }],
+    own: (ctx) => ({ path: "/api/ess/joining/documents/upload-url", body: { typeId: ctx.a.rows.documentType.id, filename: "id.pdf", contentType: "application/pdf", sizeBytes: 100 }, status: 404 }),
+  },
+  "POST /api/ess/joining/documents/:id/confirm": {
+    kind: "tenant-session",
+    foreign: (ctx) => ({ path: `/api/ess/joining/documents/${ctx.b.rows.document.id}/confirm` }),
+    // Another employee's document of A's own tenant is a 404 too: the route only confirms the caller's own upload.
+    own: (ctx) => ({ path: `/api/ess/joining/documents/${ctx.a.rows.document.id}/confirm`, status: 404 }),
+  },
+  "GET /api/self-service/profile-changes": { kind: "tenant-session", own: () => ({ path: "/api/self-service/profile-changes", status: 200 }) },
+  "POST /api/self-service/profile-changes": {
+    kind: "tenant-session",
+    own: (ctx) => ({ path: "/api/self-service/profile-changes", body: { kind: "legal_name", name: ctx.unique("New name") }, status: 409 }),
+  },
+  "PATCH /api/self-service/phone": {
+    kind: "tenant-session",
+    own: (ctx) => ({ path: "/api/self-service/phone", body: { phone: ctx.unique("phone") }, status: 204 }),
+  },
+  "GET /api/self-service/profile-changes/:id": {
+    kind: "tenant-session",
+    foreign: (ctx) => ({ path: `/api/self-service/profile-changes/${ctx.b.rows.profileChange.id}` }),
+    own: async (ctx) => {
+      const row = await ownerPrisma.profileChange.create({ data: { tenantId: ctx.a.tenant.id, employeeId: ctx.a.admin.employeeId!, requesterUserId: ctx.a.admin.id, kind: "legal_name", proposed: {}, summary: [], status: "approved" } });
+      return { path: `/api/self-service/profile-changes/${row.id}`, status: 200 };
+    },
+  },
+  "POST /api/self-service/profile-changes/:id/resubmit": {
+    kind: "tenant-session",
+    foreign: (ctx) => ({ path: `/api/self-service/profile-changes/${ctx.b.rows.profileChange.id}/resubmit`, body: { kind: "legal_name", name: "Changed name" } }),
+    own: (ctx) => ({ path: `/api/self-service/profile-changes/${ctx.a.rows.profileChange.id}/resubmit`, body: { kind: "legal_name", name: "Changed name" }, status: 404 }),
+  },
+  [`GET ${APPROVALS}/:id`]: {
+    kind: "tenant-session",
+    foreign: (ctx) => ({ path: `${APPROVALS}/${ctx.b.rows.approvalRequest.id}` }),
+    own: (ctx) => ({ path: `${APPROVALS}/${ctx.a.rows.approvalRequest.id}`, status: 200 }),
+  },
+  [`POST ${APPROVALS}/:id/approve`]: {
+    kind: "tenant-session",
+    foreign: (ctx) => ({ path: `${APPROVALS}/${ctx.b.rows.approvalRequest.id}/approve`, body: {} }),
+    own: async (ctx) => ({ path: `${APPROVALS}/${(await freshApproval(ctx)).id}/approve`, body: {}, status: 200 }),
+  },
+  [`POST ${APPROVALS}/:id/reject`]: {
+    kind: "tenant-session",
+    foreign: (ctx) => ({ path: `${APPROVALS}/${ctx.b.rows.approvalRequest.id}/reject`, body: { comment: "Isolation sweep" } }),
+    own: async (ctx) => ({ path: `${APPROVALS}/${(await freshApproval(ctx)).id}/reject`, body: { comment: "Isolation sweep" }, status: 200 }),
+  },
+  [`POST ${APPROVALS}/:id/send-back`]: {
+    kind: "tenant-session",
+    foreign: (ctx) => ({ path: `${APPROVALS}/${ctx.b.rows.approvalRequest.id}/send-back`, body: { comment: "Isolation sweep" } }),
+    own: async (ctx) => ({ path: `${APPROVALS}/${(await freshApproval(ctx)).id}/send-back`, body: { comment: "Isolation sweep" }, status: 200 }),
+  },
+  [`POST ${APPROVALS}/:id/withdraw`]: {
+    kind: "tenant-session",
+    foreign: (ctx) => ({ path: `${APPROVALS}/${ctx.b.rows.approvalRequest.id}/withdraw`, body: {} }),
+    own: async (ctx) => ({ path: `${APPROVALS}/${(await freshApproval(ctx, { asRequester: true })).id}/withdraw`, body: {}, status: 200 }),
+  },
+  // Spec 38: HR moves a stuck step to another approver. The target holds HR Admin's `approval:act` at `all`.
+  // Spec 39: the chain configuration routes. A request type is a name, not a record, so these carry no foreign case; the
+  // isolation they need is the permission matrix and the fixtures each case builds for its own tenant.
+  [`GET ${APPROVALS}/chains`]: {
+    kind: "tenant",
+    permission: "approval:configure",
+    own: () => ({ path: `${APPROVALS}/chains`, status: 200 }),
+  },
+  [`GET ${APPROVALS}/chains/:type`]: {
+    kind: "tenant",
+    permission: "approval:configure",
+    own: () => ({ path: `${APPROVALS}/chains/${GENERIC_SOURCE}`, status: 200 }),
+  },
+  [`POST ${APPROVALS}/chains/:type/draft`]: {
+    kind: "tenant",
+    permission: "approval:configure",
+    own: () => ({
+      path: `${APPROVALS}/chains/${GENERIC_SOURCE}/draft`,
+      body: { steps: [{ kind: "reporting_manager", level: 1 }], changeReason: REASON },
+      status: 200,
+    }),
+  },
+  [`POST ${APPROVALS}/chains/:type/preview`]: {
+    kind: "tenant",
+    permission: "approval:configure",
+    own: async (ctx) => {
+      await publishChain(ctx.a.tenant, GENERIC_SOURCE, [{ kind: "reporting_manager", level: 1 }]);
+      return {
+        path: `${APPROVALS}/chains/${GENERIC_SOURCE}/preview`,
+        body: { requesterEmployeeId: ctx.a.rows.employee.id, payload: {} },
+        status: 200,
+      };
+    },
+  },
+  [`POST ${APPROVALS}/chains/:type/publish`]: {
+    kind: "tenant",
+    permission: "approval:configure",
+    own: async (ctx) => {
+      // Spec 39: this call's own request type from the pool (see PUBLISH_POOL).
+      const type = PUBLISH_POOL[nextPublishType++ % PUBLISH_POOL.length]!;
+      // Written as the tenant (row-level security applies to the owner too, so the owner client would see no rows).
+      // One draft per type: clear the one an earlier case in this tenant may have left. Versions are unique per tenant.
+      await inTenant(ctx.a.tenant.id, () =>
+        tenantTransaction(async (tx) => {
+          // Same as the service's save: update the draft if there is one, otherwise create it.
+          const existing = await tx.approvalChain.findFirst({ where: { requestType: type, status: "draft" } });
+          if (existing) {
+            await tx.approvalChain.update({ where: { id: existing.id }, data: { steps: [{ kind: "reporting_manager", level: 1 }] } });
+          } else {
+            const latest = await tx.approvalChain.findFirst({ where: { requestType: type }, orderBy: { version: "desc" }, select: { version: true } });
+            await tx.approvalChain.create({
+              data: {
+                tenantId: ctx.a.tenant.id,
+                requestType: type,
+                version: (latest?.version ?? 0) + 1,
+                steps: [{ kind: "reporting_manager", level: 1 }],
+                status: "draft",
+                effectiveFrom: new Date("2030-01-01"),
+                changeReason: REASON,
+                createdBy: "system",
+              },
+            });
+          }
+        }),
+      );
+      return {
+        path: `${APPROVALS}/chains/${type}/publish`,
+        body: { effectiveFrom: "2030-01-01", requesterEmployeeId: ctx.a.rows.employee.id, payload: {} },
+        status: 200,
+      };
+    },
+  },
+  [`POST ${APPROVALS}/chains/:type/rollback`]: {
+    kind: "tenant",
+    permission: "approval:configure",
+    own: async (ctx) => {
+      const earlier = await publishChain(ctx.a.tenant, GENERIC_SOURCE, [{ kind: "reporting_manager", level: 1 }], { effectiveFrom: "2029-01-01" });
+      return {
+        path: `${APPROVALS}/chains/${GENERIC_SOURCE}/rollback`,
+        body: { version: earlier.version, effectiveFrom: "2031-01-01", changeReason: REASON, requesterEmployeeId: ctx.a.rows.employee.id, payload: {} },
+        status: 200,
+      };
+    },
+  },
+  [`POST ${APPROVALS}/:id/reassign`]: {
+    kind: "tenant",
+    permission: "approval:configure",
+    foreign: (ctx) => ({ path: `${APPROVALS}/${ctx.b.rows.approvalRequest.id}/reassign`, body: { toUserId: ctx.a.rows.user.id, reason: REASON } }),
+    foreignRefs: async (ctx) => [
+      { path: `${APPROVALS}/${(await freshApproval(ctx)).id}/reassign`, body: { toUserId: ctx.b.rows.user.id, reason: REASON } },
+    ],
+    own: async (ctx) => ({
+      path: `${APPROVALS}/${(await freshApproval(ctx)).id}/reassign`,
+      body: { toUserId: (await ctx.fresh.user("hr")).id, reason: REASON },
+      status: 200,
+    }),
+  },
+  // Spec 38: delegations. Giving one needs `approval:act`; listing and revoking are the caller's own.
+  [`GET ${APPROVALS}/delegations`]: { kind: "tenant-session", own: () => ({ path: `${APPROVALS}/delegations`, status: 200 }) },
+  [`POST ${APPROVALS}/delegations`]: {
+    kind: "tenant",
+    permission: "approval:act",
+    foreignRefs: (ctx) => [{ path: `${APPROVALS}/delegations`, body: delegationBody(ctx.b.rows.user.id) }],
+    own: async (ctx) => ({ path: `${APPROVALS}/delegations`, body: delegationBody((await ctx.fresh.user("employee")).id), status: 201 }),
+  },
+  [`POST ${APPROVALS}/delegations/:id/revoke`]: {
+    kind: "tenant-session",
+    foreign: (ctx) => ({ path: `${APPROVALS}/delegations/${ctx.b.rows.delegation.id}/revoke`, body: { reason: REASON } }),
+    own: async (ctx) => ({ path: `${APPROVALS}/delegations/${(await freshDelegation(ctx)).id}/revoke`, body: { reason: REASON }, status: 200 }),
+  },
+  [`GET ${SETTINGS}/audit/export`]: {
+    kind: "tenant",
+    permission: "audit:export",
+    own: () => ({ path: `${SETTINGS}/audit/export`, status: 200 }),
+  },
+};
+
+/**
+ * One representative route per permission, for the permission-matrix test. `null` means no route
+ * enforces that permission yet — the matrix cell is still pinned by rbac.test.ts, and the entry here
+ * must be filled in by the spec that adds the first route (the Record type makes a new permission
+ * a compile error until it appears here).
+ */
+export type PermissionRoute = {
+  method: "GET" | "POST";
+  path: string;
+  /** What a `self`-scoped role gets from this particular route. */
+  selfStatus: number;
+};
+
+export const PERMISSION_ROUTES: Record<Permission, PermissionRoute | null> = {
+  "resignation:submit": null,
+  "resignation:manage": { method: "GET", path: "/api/resignations/managed", selfStatus: 403 },
+  "employee:read": { method: "GET", path: `${CORE_HR}/employees?pageSize=100&status=all`, selfStatus: 403 },
+  // Spec 34: no route is guarded by it — it decides whether the personal sections are in a record's response.
+  "employee:read-personal": null,
+  "employee:write": { method: "GET", path: `${CORE_HR}/employees/managers`, selfStatus: 403 },
+  // Spec 41: the import template download and the directory export are the GET routes guarded by these two.
+  "employee:import": { method: "GET", path: `${CORE_HR}/imports/templates/employees`, selfStatus: 403 },
+  "employee:export": { method: "GET", path: `${CORE_HR}/employees/export`, selfStatus: 403 },
+  "org:manage": { method: "GET", path: `${CORE_HR}/departments`, selfStatus: 403 },
+  "attendance:read": null,
+  "attendance:correct": null,
+  "attendance:check-in": null,
+  "leave:apply": null,
+  "leave:approve": null,
+  "leave:policy": null,
+  "device:map-users": null,
+  "report:view": null,
+  "report:export": null,
+  "settings:manage": { method: "GET", path: `${SETTINGS}/company`, selfStatus: 403 },
+  "role:manage": { method: "GET", path: `${SETTINGS}/roles`, selfStatus: 403 },
+  "role:assign": { method: "GET", path: `${SETTINGS}/roles/assignment-options`, selfStatus: 403 },
+  // Spec 28: the Audit tab and its CSV export.
+  "audit:read": { method: "GET", path: `${SETTINGS}/audit/options`, selfStatus: 403 },
+  "audit:export": { method: "GET", path: `${SETTINGS}/audit/export`, selfStatus: 403 },
+  // Spec 36: the document store. Uploading has only POST routes (they need a body); documents.int.test.ts covers its grants.
+  "document:view": { method: "GET", path: `${DOCUMENTS}/expiring`, selfStatus: 403 },
+  "document:upload": null,
+  "document:manage": { method: "GET", path: `${DOCUMENTS}/quarantined`, selfStatus: 403 },
+  // Spec 38: the inbox and decisions open to delegates who hold no permission, so only giving a delegation (a POST with
+  // a body) is guarded by `approval:act`; approvals.int.test.ts covers its grants.
+  "approval:act": null,
+  // Spec 38: HR's view of every delegation of the company (a 403 without `approval:configure`). Spec 39 adds the chain routes.
+  "approval:configure": { method: "GET", path: `${APPROVALS}/delegations?scope=all`, selfStatus: 403 },
+  // Spec 33: the Policies tab.
+  "policy:configure": { method: "GET", path: `${SETTINGS}/policies`, selfStatus: 403 },
+  // Spec 46: Settings → Onboarding (templates) and Core HR → Onboarding (joinings).
+  "onboarding:configure": { method: "GET", path: "/api/onboarding/templates", selfStatus: 403 },
+  "onboarding:manage": { method: "GET", path: "/api/onboarding/joiners", selfStatus: 403 },
+  // Added by spec 27 for field-level protection: no route yet (spec 34 is the first entity to need one).
+  "field:salary:read": null,
+  "field:salary:write": null,
+  "field:bank:read": null,
+  "field:bank:write": null,
+  "field:statutory_id:read": null,
+  "field:statutory_id:write": null,
+  "field:medical:read": null,
+  "field:medical:write": null,
+  "field:disciplinary:read": null,
+  "field:disciplinary:write": null,
+  // Reserved by spec 26 for the payroll and bank-detail features: no route yet.
+  "payroll:prepare": null,
+  "payroll:approve": null,
+  "bank_change:create": null,
+  "bank_change:approve": null,
+};

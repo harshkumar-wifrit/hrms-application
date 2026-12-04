@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>My workspace · HRMS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /(dashboard)/ess. MOBILE-FIRST — single column, max-width 560px, big touch targets.
+     Every query is scoped to session.userId → employeeId (never an id from the URL).
+     Check-in card only shows when the attendance module is on and the tenant allows web check-in. -->
+<body data-nav="ess" data-module="ess" data-roles="tenant_admin hr manager employee" data-title="My workspace">
+<div id="page" hidden>
+  <div class="ess stack-lg">
+    <div class="row" style="gap:.875rem">
+      <span class="avatar avatar-lg" style="width:52px;height:52px;font-size:1rem">AM</span>
+      <div><h1 style="font-size:1.25rem">Hi, Arjun</h1><p class="muted small">Line Supervisor · Morning A (06:00–14:00)</p></div>
+    </div>
+
+    <div class="card checkin" data-module-only="attendance">
+      <p class="small muted">Friday, 25 Sep 2026</p>
+      <div class="clock mt-1" data-clock>10:42:18</div>
+      <div class="row" style="justify-content:center;margin:1rem 0 1.25rem;gap:1.5rem">
+        <div><div class="xs muted">In</div><div class="num" style="font-weight:600">05:58</div></div>
+        <div style="width:1px;height:28px;background:var(--border)"></div>
+        <div><div class="xs muted">Out</div><div class="num muted" style="font-weight:600">—</div></div>
+        <div style="width:1px;height:28px;background:var(--border)"></div>
+        <div><div class="xs muted">Worked</div><div class="num" style="font-weight:600">4h 44m</div></div>
+      </div>
+      <button class="btn" data-toast="Checked out at 10:42" data-toast-desc="Location recorded · Bhiwandi plant"><i data-lucide="log-out"></i> Check out</button>
+      <p class="xs muted mt-2 row" style="justify-content:center;gap:.25rem"><i data-lucide="fingerprint"></i> Checked in on Gate-1 device</p>
+    </div>
+
+    <div class="stack" data-module-only="attendance">
+      <div class="row-between"><h2>Leave balance</h2><button class="btn btn-sm" data-open="sheet-apply"><i data-lucide="plus"></i> Apply leave</button></div>
+      <div class="grid cols-3" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+        <div class="card"><div class="card-content" style="padding:1rem;text-align:center"><div style="font-size:1.5rem;font-weight:600" class="num">4</div><div class="xs muted">Casual</div></div></div>
+        <div class="card"><div class="card-content" style="padding:1rem;text-align:center"><div style="font-size:1.5rem;font-weight:600" class="num">6</div><div class="xs muted">Sick</div></div></div>
+        <div class="card"><div class="card-content" style="padding:1rem;text-align:center"><div style="font-size:1.5rem;font-weight:600" class="num">11.5</div><div class="xs muted">Earned</div></div></div>
+      </div>
+    </div>
+
+    <div class="card" data-module-only="attendance">
+      <div class="card-header"><div><div class="card-title">September</div><div class="card-desc">17 present · 2 late · 1 absent · 1 leave</div></div></div>
+      <div class="card-content">
+        <div class="cal">
+          <div class="dow">M</div><div class="dow">T</div><div class="dow">W</div><div class="dow">T</div><div class="dow">F</div><div class="dow">S</div><div class="dow">S</div>
+          <div class="day" style="visibility:hidden"></div><div class="day P">1</div><div class="day P">2</div><div class="day P">3</div><div class="day L">4</div><div class="day P">5</div><div class="day H" title="Weekly off">6</div>
+          <div class="day P">7</div><div class="day P">8</div><div class="day P">9</div><div class="day P">10</div><div class="day LV">11</div><div class="day P">12</div><div class="day H" title="Weekly off">13</div>
+          <div class="day P">14</div><div class="day P">15</div><div class="day P">16</div><div class="day H" title="Holiday: Ganesh Chaturthi">17</div><div class="day P">18</div><div class="day L">19</div><div class="day H" title="Weekly off">20</div>
+          <div class="day P">21</div><div class="day P">22</div><div class="day P">23</div><div class="day A">24</div><div class="day P today">25</div><div class="day">26</div><div class="day H" title="Weekly off">27</div>
+          <div class="day">28</div><div class="day">29</div><div class="day">30</div>
+        </div>
+        <div class="legend"><span><i style="background:var(--success)"></i>Present</span><span><i style="background:var(--warning)"></i>Late</span><span><i style="background:var(--destructive)"></i>Absent</span><span><i style="background:var(--info)"></i>Leave</span></div>
+        <div class="alert mt-4"><i data-lucide="circle-help"></i><div class="grow"><div class="alert-title">24 Sep marked absent?</div><div class="alert-desc">If you were at work, ask HR to correct it.</div></div><button class="btn btn-outline btn-sm" data-toast="Request sent to HR">Request fix</button></div>
+      </div>
+    </div>
+
+    <div class="card" data-module-only="attendance">
+      <div class="card-header"><div class="card-title">My requests</div></div>
+      <div class="card-content stack" style="padding-top:0">
+        <div class="row-between" style="padding:.5rem 0;border-bottom:1px solid var(--border)"><div><div style="font-weight:500">Casual · 20 Oct</div><div class="xs muted">1 day · applied 22 Sep</div></div><div class="row"><span class="badge badge-warning">Pending</span><button class="btn btn-ghost btn-sm" data-toast="Request cancelled">Cancel</button></div></div>
+        <div class="row-between" style="padding:.5rem 0;border-bottom:1px solid var(--border)"><div><div style="font-weight:500">Casual · 11 Sep</div><div class="xs muted">1 day · approved by Rahul Verma</div></div><span class="badge badge-success">Approved</span></div>
+        <div class="row-between" style="padding:.5rem 0"><div><div style="font-weight:500">Sick · 18–19 Aug</div><div class="xs muted">2 days · approved by Rahul Verma</div></div><span class="badge badge-success">Approved</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><div class="card-title">My profile</div><button class="btn btn-ghost btn-sm" data-toast="Change request sent to HR"><i data-lucide="pencil"></i> Request change</button></div>
+      <div class="card-content"><dl class="desc">
+        <dt>Employee code</dt><dd class="mono">ACM-0142</dd><dt>Department</dt><dd>Production</dd><dt>Manager</dt><dd>Rahul Verma</dd>
+        <dt>Mobile</dt><dd>+91 98200 11422</dd><dt>Emergency contact</dt><dd>Sunita Mehta · +91 98200 55210</dd>
+      </dl></div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><div class="card-title">Upcoming holidays</div></div>
+      <div class="card-content stack" style="padding-top:0">
+        <div class="row-between small"><span>Gandhi Jayanti</span><span class="muted">Fri 2 Oct</span></div>
+        <div class="row-between small"><span>Dussehra</span><span class="muted">Tue 20 Oct</span></div>
+        <div class="row-between small"><span>Diwali</span><span class="muted">Mon 9 Nov</span></div>
+      </div>
+    </div>
+  </div>
+
+  <dialog class="sheet" id="sheet-apply">
+    <form data-toast="Leave requested" data-toast-desc="Rahul Verma will be notified." style="display:contents">
+      <div class="dialog-header row-between" style="padding-bottom:1rem;border-bottom:1px solid var(--border)">
+        <div><h2>Apply for leave</h2><p>Goes to Rahul Verma for approval.</p></div>
+        <button type="button" class="btn btn-ghost btn-icon" data-close aria-label="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div class="dialog-body stack-lg">
+        <div class="field"><label class="label" for="l-t">Leave type</label><select class="select" id="l-t"><option>Casual — 4 left</option><option>Sick — 6 left</option><option>Earned — 11.5 left</option><option>Loss of pay</option></select></div>
+        <div class="form-grid">
+          <div class="field"><label class="label" for="l-f">From</label><input class="input" type="date" id="l-f" value="2026-09-29" /></div>
+          <div class="field"><label class="label" for="l-to">To</label><input class="input" type="date" id="l-to" value="2026-09-30" /></div>
+        </div>
+        <div class="segmented" data-segmented><button type="button" aria-pressed="true">Full day</button><button type="button" aria-pressed="false">First half</button><button type="button" aria-pressed="false">Second half</button></div>
+        <div class="alert"><i data-lucide="calendar-days"></i><div class="alert-desc"><b style="color:var(--foreground)">2 working days.</b> Casual balance after approval: 2.</div></div>
+        <div class="field"><label class="label" for="l-r">Reason</label><textarea class="textarea" id="l-r"></textarea></div>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Submit request</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

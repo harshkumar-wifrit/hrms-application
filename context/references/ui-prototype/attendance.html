@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Attendance · HRMS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /(dashboard)/attendance. Reads attendance_days (FINAL table). Times displayed in tenant timezone, stored UTC.
+     "Raw punches" drawer reads punch_logs (read-only, never editable). Corrections write attendance_days + audit_logs, require a reason.
+     Manager: sees team only, cannot correct. -->
+<body data-nav="attendance" data-module="attendance" data-roles="tenant_admin hr manager" data-title="Attendance" data-crumb="Attendance & Leave">
+<div id="page" hidden>
+  <div class="page-header">
+    <div><h1>Attendance register</h1><p>Times in Asia/Kolkata. Device punches appear within 10 minutes of upload.</p></div>
+    <div class="row">
+      <span class="badge badge-outline" title="Punch processor runs on upload + every 10 min"><span class="dot" style="color:var(--success)"></span> Last processed 10:38</span>
+      <button class="btn btn-outline" data-roles="tenant_admin hr" data-toast="Reprocessing queued" data-toast-desc="25 Sep will be rebuilt from raw punches."><i data-lucide="refresh-cw"></i> Reprocess day</button>
+    </div>
+  </div>
+
+  <div class="grid cols-4" style="margin-bottom:1rem">
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Present</div><div class="value">194</div></div></div>
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Late</div><div class="value" style="color:var(--warning)">18</div></div></div>
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Absent / not yet in</div><div class="value" style="color:var(--destructive)">25</div></div></div>
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">On leave</div><div class="value" style="color:var(--info)">11</div></div></div>
+  </div>
+
+  <div class="card flush">
+    <div class="table-toolbar">
+      <div class="row"><button class="btn btn-outline btn-icon btn-sm" aria-label="Previous day"><i data-lucide="chevron-left"></i></button>
+        <input class="input" type="date" value="2026-09-25" style="width:160px" aria-label="Date" />
+        <button class="btn btn-outline btn-icon btn-sm" aria-label="Next day" disabled><i data-lucide="chevron-right"></i></button></div>
+      <div class="input-icon" style="width:220px"><i data-lucide="search"></i><input class="input" placeholder="Search employee" aria-label="Search" /></div>
+      <select class="select" style="width:150px" aria-label="Status"><option>All statuses</option><option>Present</option><option>Late</option><option>Half day</option><option>Absent</option><option>On leave</option><option>Missing punch</option></select>
+      <select class="select" style="width:150px" aria-label="Shift"><option>All shifts</option><option>General</option><option>Morning A</option><option>Night C</option></select>
+      <div class="grow"></div>
+      <button class="btn btn-outline btn-sm" data-module-only="reports"><i data-lucide="download"></i> CSV</button>
+    </div>
+
+    <div data-states>
+      <div data-state="data" class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Employee</th><th>Shift</th><th>First in</th><th>Last out</th><th>Worked</th><th>Status</th><th>Source</th><th></th></tr></thead>
+          <tbody>
+            <tr><td><div class="person"><span class="avatar">AM</span><div><div class="name">Arjun Mehta</div><div class="sub mono">ACM-0142</div></div></div></td>
+              <td>Morning A</td><td class="num">05:58</td><td class="muted">—</td><td class="num muted">4:44</td><td><span class="badge badge-success">Present</span></td><td class="small">Gate-1</td>
+              <td class="right"><button class="btn btn-ghost btn-sm" data-open="sheet-punches">Punches</button></td></tr>
+            <tr><td><div class="person"><span class="avatar">KI</span><div><div class="name">Kavya Iyer</div><div class="sub mono">ACM-0087</div></div></div></td>
+              <td>General</td><td class="num">09:52</td><td class="muted">—</td><td class="num muted">0:50</td><td><span class="badge badge-warning">Late · 22 m</span></td><td class="small">Web check-in</td>
+              <td class="right"><button class="btn btn-ghost btn-sm" data-open="sheet-punches">Punches</button></td></tr>
+            <tr><td><div class="person"><span class="avatar">SK</span><div><div class="name">Sanjay Kumar</div><div class="sub mono">ACM-0201</div></div></div></td>
+              <td>Night C <span class="badge badge-outline" title="Shift crosses midnight — punches after 00:00 belong to 24 Sep">+1</span></td><td class="num">21:56 <span class="xs muted">24 Sep</span></td><td class="num">06:04</td><td class="num">8:08</td><td><span class="badge badge-success">Present</span></td><td class="small">Gate-1</td>
+              <td class="right"><button class="btn btn-ghost btn-sm" data-open="sheet-punches">Punches</button></td></tr>
+            <tr><td><div class="person"><span class="avatar">PN</span><div><div class="name">Pooja Nair</div><div class="sub mono">ACM-0248</div></div></div></td>
+              <td>Morning A</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td><span class="badge badge-danger">Absent</span></td><td class="small muted">—</td>
+              <td class="right"><button class="btn btn-outline btn-sm" data-open="dlg-correct" data-roles="tenant_admin hr"><i data-lucide="pencil"></i> Correct</button></td></tr>
+            <tr><td><div class="person"><span class="avatar">IS</span><div><div class="name">Imran Shaikh</div><div class="sub mono">ACM-0233</div></div></div></td>
+              <td>General</td><td class="num">09:24</td><td class="muted">—</td><td class="num muted">1:18</td><td><span class="badge badge-success">Present</span></td><td class="small">Web · field</td>
+              <td class="right"><button class="btn btn-ghost btn-sm" data-open="sheet-punches">Punches</button></td></tr>
+            <tr><td><div class="person"><span class="avatar">MD</span><div><div class="name">Meera Das</div><div class="sub mono">ACM-0056</div></div></div></td>
+              <td>General</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td><span class="badge badge-info">Leave · Earned</span></td><td class="small muted">Leave</td>
+              <td class="right"></td></tr>
+            <tr><td><div class="person"><span class="avatar">RB</span><div><div class="name">Ravi Bhosale</div><div class="sub mono">ACM-0177</div></div></div></td>
+              <td>Morning A</td><td class="num">06:03</td><td class="num">10:15</td><td class="num">4:12</td><td><span class="badge badge-warning">Half day</span></td><td class="small">Canteen</td>
+              <td class="right"><button class="btn btn-outline btn-sm" data-open="dlg-correct" data-roles="tenant_admin hr"><i data-lucide="pencil"></i> Correct</button></td></tr>
+          </tbody>
+        </table>
+        <div class="table-footer"><span>Showing 7 of 248</span><div class="row"><button class="btn btn-outline btn-sm btn-icon" disabled aria-label="Previous"><i data-lucide="chevron-left"></i></button><span>1 / 36</span><button class="btn btn-outline btn-sm btn-icon" aria-label="Next"><i data-lucide="chevron-right"></i></button></div></div>
+      </div>
+      <div data-state="loading" class="stack" style="padding:1.25rem"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
+      <div data-state="empty" class="empty"><div class="empty-icon"><i data-lucide="calendar-x"></i></div><h3>No attendance for this day</h3><p>No punches were received and no one checked in. If devices were offline, punches appear once they reconnect — or upload a CSV from the device.</p>
+        <a class="btn btn-outline mt-2" href="attendance-devices.html" data-roles="tenant_admin hr">Check devices</a></div>
+      <div data-state="error" class="empty"><div class="empty-icon"><i data-lucide="cloud-alert"></i></div><h3>Couldn't load attendance</h3><p>Try again in a moment.</p><button class="btn btn-outline mt-2" onclick="location.reload()">Retry</button></div>
+    </div>
+  </div>
+
+  <!-- Correction: writes attendance_days (source = 'hr_correction') + audit_logs. Never touches punch_logs. -->
+  <dialog id="dlg-correct">
+    <form data-toast="Attendance corrected" data-toast-desc="Pooja Nair · 25 Sep · recorded in audit log">
+      <div class="dialog-header"><h2>Correct attendance</h2><p>Pooja Nair · Fri 25 Sep 2026 · Morning A (06:00–14:00)</p></div>
+      <div class="dialog-body stack-lg">
+        <div class="alert alert-info"><i data-lucide="info"></i><div class="alert-desc">Raw device punches are kept as-is. This correction overrides the final record only, and can be reverted.</div></div>
+        <div class="form-grid">
+          <div class="field"><label class="label" for="c-in">First in</label><input class="input" id="c-in" type="time" value="06:00" /></div>
+          <div class="field"><label class="label" for="c-out">Last out</label><input class="input" id="c-out" type="time" value="14:00" /></div>
+          <div class="field full"><label class="label" for="c-st">Status</label><select class="select" id="c-st"><option>Present</option><option>Half day</option><option>Absent</option><option>On duty (outside)</option></select></div>
+          <div class="field full"><label class="label" for="c-r">Reason *</label><textarea class="textarea" id="c-r" required placeholder="e.g. Device offline, confirmed with supervisor"></textarea></div>
+        </div>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Save correction</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="sheet" id="sheet-punches">
+    <div class="dialog-header row-between" style="padding-bottom:1rem;border-bottom:1px solid var(--border)">
+      <div><h2>Raw punches</h2><p>Arjun Mehta · device user 1042 · 25 Sep</p></div>
+      <button class="btn btn-ghost btn-icon" data-close aria-label="Close"><i data-lucide="x"></i></button>
+    </div>
+    <div class="dialog-body stack-lg">
+      <table class="table">
+        <thead><tr><th>Device time</th><th>Device</th><th>Received</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="num">05:58:12</td><td>Gate-1</td><td class="num small muted">05:58:40</td><td><span class="badge badge-success">Used · in</span></td></tr>
+          <tr><td class="num">05:58:15</td><td>Gate-1</td><td class="num small muted">05:58:40</td><td><span class="badge badge-secondary" title="Within 2 min of previous punch">Duplicate</span></td></tr>
+          <tr><td class="num">10:32:04</td><td>Canteen</td><td class="num small muted">10:33:10</td><td><span class="badge badge-outline">Ignored · mid-shift</span></td></tr>
+        </tbody>
+      </table>
+      <p class="xs muted">Read-only. Raw punches are never edited — the processor can be re-run to rebuild attendance from them.</p>
+    </div>
+  </dialog>
+</div>
+</body>
+</html>

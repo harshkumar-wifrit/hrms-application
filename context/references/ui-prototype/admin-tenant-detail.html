@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Acme Textiles · Platform</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /admin/tenants/[id]. Module rows = tenant_modules (plan, price, billingBasis, seatLimit, startsAt, endsAt, status).
+     Toggling a module takes effect immediately for UI + API (BO-1) and writes audit_logs.
+     ⚠ Billing basis options depend on open decision D1 — keep the field, don't hardcode pricing logic. -->
+<body data-scope="platform" data-nav="tenants" data-roles="super_admin" data-title="Acme Textiles Pvt Ltd" data-crumb="Platform/Tenants">
+<div id="page" hidden>
+  <div class="page-header">
+    <div><div class="row wrap"><h1>Acme Textiles Pvt Ltd</h1><span class="badge badge-success">Active</span></div>
+      <p>Tenant ID <span class="mono">tnt_01J8Z3K4QW</span> · Asia/Kolkata · 248 employees · since 1 Apr 2026</p></div>
+    <div class="row">
+      <button class="btn btn-outline" data-toast="Invite resent to neha@acmetextiles.in"><i data-lucide="mail"></i> Resend admin invite</button>
+      <div class="dropdown"><button class="btn btn-outline btn-icon" data-dropdown-trigger aria-label="More"><i data-lucide="ellipsis"></i></button>
+        <div class="dropdown-menu"><button class="item"><i data-lucide="pencil"></i> Edit details</button><button class="item"><i data-lucide="pause"></i> Suspend tenant</button><hr /><button class="item danger" data-open="dlg-offboard"><i data-lucide="trash-2"></i> Start offboarding</button></div></div>
+    </div>
+  </div>
+
+  <div data-tabs>
+    <div class="tabs-list" role="tablist">
+      <button role="tab" data-tab="mod" aria-selected="true">Modules & subscription</button>
+      <button role="tab" data-tab="dev">Devices <span class="badge badge-secondary">3</span></button>
+      <button role="tab" data-tab="inv">Invoices</button>
+      <button role="tab" data-tab="log">Activity</button>
+    </div>
+
+    <div data-panel="mod" class="stack-lg">
+      <div class="alert alert-warning"><i data-lucide="triangle-alert"></i><div><div class="alert-title">Pricing basis not decided (D1)</div><div class="alert-desc">Flat / per employee / tiered is still open. Record the agreed amount manually; no price is calculated.</div></div></div>
+
+      <div class="card flush">
+        <div class="table-wrap"><table class="table">
+          <thead><tr><th>Enabled</th><th>Module</th><th>Plan</th><th class="right">Price (₹)</th><th>Billing basis</th><th class="right">Seats</th><th>Valid</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            <tr><td><span class="switch"><input type="checkbox" checked aria-label="Core HR enabled" data-toast="Core HR disabled for Acme Textiles" data-toast-desc="Menu and API access removed immediately." /><span></span></span></td>
+              <td><b>Core HR</b><div class="xs muted mono">core_hr</div></td><td>Standard</td><td class="right num">12,000</td><td>Per year</td><td class="right num">248 / 300</td><td class="small">1 Apr 2026 – 31 Mar 2027</td><td><span class="badge badge-success">Active</span></td><td class="right"><button class="btn btn-ghost btn-sm" data-open="sheet-sub">Edit</button></td></tr>
+            <tr><td><span class="switch"><input type="checkbox" checked aria-label="Attendance enabled" /><span></span></span></td>
+              <td><b>Attendance & Leave</b><div class="xs muted mono">attendance</div></td><td>Standard</td><td class="right num">18,000</td><td>Per year</td><td class="right num">248 / 300</td><td class="small">1 Apr 2026 – 31 Mar 2027</td><td><span class="badge badge-success">Active</span></td><td class="right"><button class="btn btn-ghost btn-sm" data-open="sheet-sub">Edit</button></td></tr>
+            <tr><td><span class="switch"><input type="checkbox" checked aria-label="ESS enabled" /><span></span></span></td>
+              <td><b>Employee Self-Service</b><div class="xs muted mono">ess</div></td><td>Standard</td><td class="right num">6,000</td><td>Per year</td><td class="right num">198 / 300</td><td class="small">1 Apr 2026 – 31 Mar 2027</td><td><span class="badge badge-success">Active</span></td><td class="right"><button class="btn btn-ghost btn-sm" data-open="sheet-sub">Edit</button></td></tr>
+            <tr><td><span class="switch"><input type="checkbox" checked aria-label="Reports enabled" /><span></span></span></td>
+              <td><b>Reports</b><div class="xs muted mono">reports</div></td><td>Trial</td><td class="right num">0</td><td>—</td><td class="right muted">—</td><td class="small">10 Sep – 9 Oct 2026</td><td><span class="badge badge-warning">Expires in 14 d</span></td><td class="right"><button class="btn btn-ghost btn-sm" data-open="sheet-sub">Extend</button></td></tr>
+          </tbody></table></div>
+        <div class="card-footer"><span class="small muted">Expiry job warns 14 and 3 days before, then locks the module.</span><button class="btn btn-outline btn-sm" data-open="sheet-sub"><i data-lucide="plus"></i> Add module</button></div>
+      </div>
+    </div>
+
+    <div data-panel="dev" class="card flush">
+      <div class="table-toolbar"><div class="grow small muted">Devices registered to this tenant. Register new SNs from Platform → Devices.</div><a class="btn btn-sm btn-outline" href="admin-devices.html">Open devices</a></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Name</th><th>Serial number</th><th>Last seen</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td>Gate-1</td><td class="mono">CQZ7224560123</td><td>1 min ago</td><td><span class="badge badge-success">Online</span></td></tr>
+          <tr><td>Canteen</td><td class="mono">CQZ7224560188</td><td>6 h ago</td><td><span class="badge badge-danger">Offline</span></td></tr>
+          <tr><td>Warehouse</td><td class="mono">BJ2C194860442</td><td>46 min ago</td><td><span class="badge badge-warning">Delayed</span></td></tr>
+        </tbody></table></div>
+    </div>
+
+    <div data-panel="inv" class="card flush">
+      <div class="table-toolbar"><div class="grow small muted">Manual invoicing in MVP. Razorpay in Phase 2.</div><a class="btn btn-sm" href="admin-invoices.html"><i data-lucide="plus"></i> New invoice</a></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Invoice</th><th>Period</th><th class="right">Amount (₹)</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">INV-2026-0004</td><td>FY 2026-27</td><td class="right num">36,000</td><td><span class="badge badge-success">Paid</span></td></tr>
+        </tbody></table></div>
+    </div>
+
+    <div data-panel="log" class="card flush"><div class="table-wrap"><table class="table">
+      <thead><tr><th>When</th><th>Who</th><th>Action</th></tr></thead>
+      <tbody>
+        <tr><td class="num">10 Sep 2026</td><td>Platform Admin</td><td>Enabled <b>Reports</b> (trial, 30 days)</td></tr>
+        <tr><td class="num">2 Apr 2026</td><td>Platform Admin</td><td>Registered device CQZ7224560188 (Canteen)</td></tr>
+        <tr><td class="num">1 Apr 2026</td><td>Platform Admin</td><td>Created tenant · enabled Core HR, Attendance, ESS</td></tr>
+      </tbody></table></div></div>
+  </div>
+
+  <dialog class="sheet" id="sheet-sub">
+    <form data-toast="Subscription updated" data-toast-desc="Recorded in audit log." style="display:contents">
+      <div class="dialog-header row-between" style="padding-bottom:1rem;border-bottom:1px solid var(--border)">
+        <div><h2>Module subscription</h2><p>Reports · Acme Textiles</p></div>
+        <button type="button" class="btn btn-ghost btn-icon" data-close aria-label="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div class="dialog-body form-grid">
+        <div class="field full"><label class="label" for="m-m">Module</label><select class="select" id="m-m"><option>Reports</option><option>Core HR</option><option>Attendance & Leave</option><option>Employee Self-Service</option></select></div>
+        <div class="field"><label class="label" for="m-p">Plan</label><select class="select" id="m-p"><option>Trial</option><option>Standard</option></select></div>
+        <div class="field"><label class="label" for="m-b">Billing basis</label><select class="select" id="m-b"><option>Per year (flat)</option><option>Per employee / month</option><option>Tiered by headcount</option></select><span class="hint">Pending decision D1.</span></div>
+        <div class="field"><label class="label" for="m-pr">Price (₹)</label><input class="input num" id="m-pr" type="number" value="8000" /></div>
+        <div class="field"><label class="label" for="m-s">Seat limit</label><input class="input num" id="m-s" type="number" placeholder="No limit" /></div>
+        <div class="field"><label class="label" for="m-f">Starts</label><input class="input" id="m-f" type="date" value="2026-10-10" /></div>
+        <div class="field"><label class="label" for="m-t">Ends</label><input class="input" id="m-t" type="date" value="2027-03-31" /></div>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Save</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-offboard" role="alertdialog">
+    <form data-toast="Offboarding started" data-toast-desc="Data export will be emailed; deletion runs after the retention window.">
+      <div class="dialog-header"><h2>Offboard Acme Textiles?</h2><p>All users lose access now. After a data export, all tenant data (employees, attendance, documents in S3) is permanently deleted after 30 days, as required by the DPDP Act.</p></div>
+      <div class="dialog-body"><div class="field"><label class="label" for="ob">Type <span class="mono">acme-textiles</span> to confirm</label><input class="input mono" id="ob" required /></div></div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-destructive">Start offboarding</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

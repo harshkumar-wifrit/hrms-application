@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bulk import · HRMS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /(dashboard)/core-hr/import. 3 steps: Upload → Review (each row Zod-validated server-side, nothing written yet) → Import.
+     Import is all-or-nothing for valid rows; invalid rows downloadable as CSV with an "error" column. One audit_log entry per batch.
+     This page shows step 2 (Review). -->
+<body data-nav="import" data-module="core_hr" data-roles="tenant_admin hr" data-title="Bulk import" data-crumb="Core HR">
+<div id="page" hidden>
+  <div class="page-header">
+    <div><h1>Import employees from CSV</h1><p>Nothing is saved until you confirm the import.</p></div>
+    <a class="btn btn-outline" href="#"><i data-lucide="file-down"></i> Download template</a>
+  </div>
+
+  <div class="card" style="margin-bottom:1rem"><div class="card-content" style="padding-top:1.25rem">
+    <div class="steps">
+      <div class="step done"><span class="n"><i data-lucide="check"></i></span> Upload file</div><div class="step-line"></div>
+      <div class="step active"><span class="n">2</span> Review rows</div><div class="step-line"></div>
+      <div class="step"><span class="n">3</span> Import</div>
+    </div>
+  </div></div>
+
+  <div class="grid cols-3" style="margin-bottom:1rem">
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Rows in file</div><div class="value">64</div><div class="delta">staff-sep-2026.csv · 12 KB</div></div></div>
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Ready to import</div><div class="value" style="color:var(--success)">60</div><div class="delta">New: 57 · Updates: 3</div></div></div>
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Need fixing</div><div class="value" style="color:var(--destructive)">4</div><div class="delta">Will be skipped</div></div></div>
+  </div>
+
+  <div class="card flush">
+    <div data-tabs>
+      <div class="table-toolbar" style="padding-bottom:0;border:0">
+        <div class="tabs-list" role="tablist" style="margin:0">
+          <button role="tab" data-tab="err" aria-selected="true">Errors <span class="badge badge-danger">4</span></button>
+          <button role="tab" data-tab="ok">Valid <span class="badge badge-secondary">60</span></button>
+        </div>
+        <div class="grow"></div>
+        <button class="btn btn-outline btn-sm"><i data-lucide="download"></i> Download error rows</button>
+      </div>
+      <div data-panel="err" class="table-wrap mt-4"><table class="table">
+        <thead><tr><th>Row</th><th>Code</th><th>Name</th><th>Department</th><th>Problem</th></tr></thead>
+        <tbody>
+          <tr><td class="num">7</td><td class="mono">ACM-0142</td><td>Arjun Mehta</td><td>Production</td><td><span class="error-text">Code already belongs to another employee</span></td></tr>
+          <tr><td class="num">19</td><td class="mono">ACM-0270</td><td>Ritu Pal</td><td>Packing</td><td><span class="error-text">Department "Packing" does not exist</span> <button class="btn-link small">Create it</button></td></tr>
+          <tr><td class="num">33</td><td class="mono">—</td><td>Deepak Rao</td><td>Production</td><td><span class="error-text">Employee code is required</span></td></tr>
+          <tr><td class="num">52</td><td class="mono">ACM-0301</td><td>Farah Khan</td><td>Sales</td><td><span class="error-text">Date of joining "31/02/2026" is not a valid date</span></td></tr>
+        </tbody></table></div>
+      <div data-panel="ok" class="table-wrap mt-4"><table class="table">
+        <thead><tr><th>Row</th><th>Code</th><th>Name</th><th>Department</th><th>Designation</th><th>Action</th></tr></thead>
+        <tbody>
+          <tr><td class="num">2</td><td class="mono">ACM-0249</td><td>Nikhil Joshi</td><td>Production</td><td>Machine Operator</td><td><span class="badge badge-success">New</span></td></tr>
+          <tr><td class="num">3</td><td class="mono">ACM-0250</td><td>Anjali Gupta</td><td>Quality</td><td>QA Analyst</td><td><span class="badge badge-success">New</span></td></tr>
+          <tr><td class="num">4</td><td class="mono">ACM-0087</td><td>Kavya Iyer</td><td>Quality</td><td>QA Lead</td><td><span class="badge badge-info">Update · designation</span></td></tr>
+        </tbody></table></div>
+    </div>
+    <div class="card-footer">
+      <a class="btn btn-ghost" href="core-hr-employees.html">Cancel</a>
+      <div class="row"><button class="btn btn-outline"><i data-lucide="upload"></i> Upload fixed file</button>
+        <button class="btn" data-toast="60 employees imported" data-toast-desc="4 rows were skipped. Batch batch_0007 recorded in the audit log.">Import 60 rows</button></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,26 @@
+# Deploy steps, documented (Spec 42 §4). This workflow DEPLOYS NOTHING: no provider is configured and no secret is
+# read. It runs only when started by hand and prints the order the real deploy must follow, so the order is reviewed
+# and versioned with the code. Replace each echo with the real step when hosting is chosen (PRD §14).
+name: deploy-steps (documentation only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  document:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy order (not executed)
+        run: |
+          echo "1. CI green on the commit being deployed (ci.yml: lint, unit, traceability, build, audit, gitleaks, integration)."
+          echo "2. Back up / branch the production Neon database (restore must have been rehearsed - PRD Phase 1 gate)."
+          echo "3. npm ci && npm run build"
+          echo "4. npm run db:migrate:deploy  # prisma migrate deploy, as the schema OWNER (DATABASE_URL_OWNER) - BEFORE the app starts"
+          echo "5. npm run db:provision-roles  # only when hrms_app / hrms_platform passwords rotate"
+          echo "6. Start the API (apps/api: node dist/index.js) as hrms_app / hrms_platform - never as the owner."
+          echo "7. Start the worker (node dist/worker.js); check GET /health and GET /health/worker."
+          echo "8. Deploy apps/web (Vercel) with NEXT_PUBLIC_API_URL pointing at the API; same parent domain for SameSite=Lax cookies."
+          echo "9. Production refuses MFA_ENFORCEMENT=off and API_DOCS=open (env checks in lib/env.ts)."

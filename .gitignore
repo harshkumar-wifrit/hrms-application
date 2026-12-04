@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Build outputs
+dist/
+build/
+.next/
+# Local verification builds (NEXT_DIST_DIR=.next-*), never published
+.next-*/
+out/
+
+# Local git worktrees
+.worktrees/
+
+# Logs
+npm-debug.log*
+*.log
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# TypeScript
+*.tsbuildinfo
+
+# Testing
+coverage/
+
+# Prisma
+apps/api/src/generated/
+
+# Local embedded Postgres for the integration suite (fix 02) and its isolated variants (TEST_DB_DIR=.test-db-*): disposable data
+.test-db*/
+
+# Local embedded Postgres for development (fix 06): kept between runs, `npm run db:local -- reset` rebuilds it
+.dev-db/
+.dev-db.log
+
+# Local document storage (spec 36, STORAGE_PROVIDER=local)
+.storage/

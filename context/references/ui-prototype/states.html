@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Components & states · HRMS prototype</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Reference sheet: every visual building block and the standard state patterns. Each section names the shadcn component to use. -->
+<body data-shell="none">
+<div class="content stack-lg" style="margin:0 auto;max-width:1100px;padding-top:2rem;padding-bottom:6rem">
+  <div class="row-between"><div><a class="btn-link small" href="index.html">← Screen map</a><h1 class="mt-2">Components & states</h1><p class="muted">shadcn/ui equivalents in <span class="mono">code</span>. Toggle theme with the button on the right.</p></div>
+    <button class="btn btn-outline" onclick="document.documentElement.classList.toggle('dark')"><i data-lucide="sun-moon"></i> Toggle dark</button></div>
+
+  <div class="card"><div class="card-header"><div><div class="card-title">Button <span class="mono muted">Button</span></div><div class="card-desc">default = primary action (max one per view) · outline = secondary · ghost = toolbar/row actions · destructive = only inside a confirm dialog</div></div></div>
+    <div class="card-content row wrap"><button class="btn">Save</button><button class="btn btn-outline">Cancel</button><button class="btn btn-secondary">Secondary</button><button class="btn btn-ghost">Ghost</button><button class="btn btn-destructive">Delete</button><button class="btn btn-link">Link</button><button class="btn btn-sm"><i data-lucide="plus"></i> Small</button><button class="btn btn-outline btn-icon" aria-label="Icon button"><i data-lucide="ellipsis"></i></button><button class="btn" disabled>Disabled</button></div></div>
+
+  <div class="card"><div class="card-header"><div><div class="card-title">Status badges <span class="mono muted">Badge</span></div><div class="card-desc">One mapping for the whole app — don't invent new colours.</div></div></div>
+    <div class="card-content stack">
+      <div class="row wrap"><span class="small muted" style="width:110px">Attendance</span><span class="badge badge-success">Present</span><span class="badge badge-warning">Late · 12 m</span><span class="badge badge-warning">Half day</span><span class="badge badge-danger">Absent</span><span class="badge badge-info">Leave</span><span class="badge badge-outline">Holiday</span><span class="badge badge-outline">Corrected</span></div>
+      <div class="row wrap"><span class="small muted" style="width:110px">Leave request</span><span class="badge badge-warning">Pending</span><span class="badge badge-success">Approved</span><span class="badge badge-danger">Rejected</span><span class="badge badge-secondary">Cancelled</span></div>
+      <div class="row wrap"><span class="small muted" style="width:110px">Employee</span><span class="badge badge-success">Active</span><span class="badge badge-warning">On notice</span><span class="badge badge-secondary">Exited</span></div>
+      <div class="row wrap"><span class="small muted" style="width:110px">Device</span><span class="badge badge-success"><span class="dot"></span> Online</span><span class="badge badge-warning"><span class="dot"></span> Delayed</span><span class="badge badge-danger"><span class="dot"></span> Offline</span></div>
+      <div class="row wrap"><span class="small muted" style="width:110px">Subscription</span><span class="badge badge-success">Active</span><span class="badge badge-info">Trial</span><span class="badge badge-warning">Expires in 14 d</span><span class="badge badge-danger">Expired</span><span class="badge badge-danger">Suspended</span></div>
+    </div></div>
+
+  <div class="grid cols-2">
+    <div class="card"><div class="card-header"><div><div class="card-title">Form fields <span class="mono muted">Form · Input · Select · Textarea · Switch · Checkbox</span></div><div class="card-desc">Label above, hint below, error replaces hint. Zod message text shown as-is.</div></div></div>
+      <div class="card-content stack-lg">
+        <div class="field"><label class="label" for="f1">Label</label><input class="input" id="f1" placeholder="Placeholder" /><span class="hint">Helper text</span></div>
+        <div class="field"><label class="label" for="f2">With error</label><input class="input" id="f2" aria-invalid="true" value="ACM-0142" /><span class="error-text">Code already exists in your company.</span></div>
+        <div class="field"><label class="label" for="f3">Select</label><select class="select" id="f3"><option>Option</option></select></div>
+        <label class="row-between"><span class="label">Switch</span><span class="switch"><input type="checkbox" checked /><span></span></span></label>
+        <label class="row"><input type="checkbox" class="checkbox" checked /> Checkbox</label>
+        <div class="segmented" data-segmented><button aria-pressed="true">Day</button><button aria-pressed="false">Week</button><button aria-pressed="false">Month</button></div>
+      </div></div>
+
+    <div class="card"><div class="card-header"><div><div class="card-title">Feedback <span class="mono muted">Alert · Sonner · Dialog · AlertDialog · Sheet</span></div><div class="card-desc">Toast after every successful mutation. Destructive actions always confirm.</div></div></div>
+      <div class="card-content stack">
+        <div class="alert alert-info"><i data-lucide="info"></i><div><div class="alert-title">Info</div><div class="alert-desc">Neutral context.</div></div></div>
+        <div class="alert alert-warning"><i data-lucide="triangle-alert"></i><div><div class="alert-title">Warning</div><div class="alert-desc">Expiring subscription, unmapped users.</div></div></div>
+        <div class="alert alert-destructive"><i data-lucide="circle-alert"></i><div><div class="alert-title">Error</div><div class="alert-desc">Failed action; say what to do next.</div></div></div>
+        <div class="row wrap mt-2"><button class="btn btn-outline" data-toast="Employee saved" data-toast-desc="Recorded in audit log.">Show toast</button><button class="btn btn-outline" onclick="toast('Couldn\'t save','Please try again.','error')">Error toast</button><button class="btn btn-outline" data-open="demo-dlg">Dialog</button><button class="btn btn-outline" data-open="demo-sheet">Sheet</button></div>
+      </div></div>
+  </div>
+
+  <h2 class="mt-4">Standard states — every list and dashboard needs all five</h2>
+  <div class="grid cols-2">
+    <div class="card"><div class="card-header"><div class="card-title">Loading <span class="mono muted">Skeleton</span></div></div>
+      <div class="card-content stack"><div class="row"><div class="skeleton" style="width:32px;height:32px;border-radius:50%"></div><div class="skeleton grow"></div></div><div class="row"><div class="skeleton" style="width:32px;height:32px;border-radius:50%"></div><div class="skeleton grow"></div></div><div class="row"><div class="skeleton" style="width:32px;height:32px;border-radius:50%"></div><div class="skeleton grow"></div></div></div></div>
+    <div class="card"><div class="card-header"><div class="card-title">Empty — first use</div></div>
+      <div class="empty"><div class="empty-icon"><i data-lucide="users"></i></div><h3>No employees yet</h3><p>Say what this page is for and give the next step.</p><button class="btn mt-2">Add employee</button></div></div>
+    <div class="card"><div class="card-header"><div class="card-title">Empty — no results</div></div>
+      <div class="empty"><div class="empty-icon"><i data-lucide="search-x"></i></div><h3>No matches</h3><p>No employees match "xyz" in Production.</p><button class="btn btn-outline mt-2">Clear filters</button></div></div>
+    <div class="card"><div class="card-header"><div class="card-title">Error</div></div>
+      <div class="empty"><div class="empty-icon"><i data-lucide="cloud-alert"></i></div><h3>Couldn't load</h3><p>Never show stack traces. Include a request ID for support.</p><button class="btn btn-outline mt-2"><i data-lucide="refresh-cw"></i> Retry</button></div></div>
+    <div class="card"><div class="card-header"><div class="card-title">Module locked (module gate)</div></div>
+      <div class="empty"><div class="empty-icon"><i data-lucide="package-x"></i></div><h3>Reports is not enabled</h3><p>Shown when the module is unsubscribed or expired. The API returns 403 with code MODULE_DISABLED.</p></div></div>
+    <div class="card"><div class="card-header"><div class="card-title">Forbidden (RBAC)</div></div>
+      <div class="empty"><div class="empty-icon"><i data-lucide="lock"></i></div><h3>403 — You don't have access</h3><p>Usually unreachable because the UI hides the link. Still needed for deep links.</p></div></div>
+  </div>
+
+  <div class="card"><div class="card-header"><div><div class="card-title">Chart palette <span class="mono muted">ChartContainer · --chart-1..5</span></div><div class="card-desc">Fixed series → colour mapping across all charts.</div></div></div>
+    <div class="card-content"><div class="legend" style="justify-content:flex-start"><span><i style="background:var(--chart-1)"></i>chart-1 · Present / On time / Casual / Approved</span><span><i style="background:var(--chart-2)"></i>chart-2 · Late / Sick / Pending</span><span><i style="background:var(--chart-3)"></i>chart-3 · Absent / Rejected</span><span><i style="background:var(--chart-4)"></i>chart-4 · Leave / Earned</span><span><i style="background:var(--chart-5)"></i>chart-5 · Other</span></div></div></div>
+
+  <dialog id="demo-dlg"><div class="dialog-header"><h2>Dialog title</h2><p>Short description of what happens.</p></div><div class="dialog-body"><p class="small muted">Use for short forms (≤ 4 fields) and confirmations.</p></div><div class="dialog-footer"><button class="btn btn-outline" data-close>Cancel</button><button class="btn" data-close>Confirm</button></div></dialog>
+  <dialog class="sheet" id="demo-sheet"><div class="dialog-header row-between" style="border-bottom:1px solid var(--border);padding-bottom:1rem"><div><h2>Sheet title</h2><p>Use for long create/edit forms.</p></div><button class="btn btn-ghost btn-icon" data-close aria-label="Close"><i data-lucide="x"></i></button></div><div class="dialog-body"></div><div class="dialog-footer"><button class="btn btn-outline" data-close>Cancel</button><button class="btn" data-close>Save</button></div></dialog>
+</div>
+</body>
+</html>

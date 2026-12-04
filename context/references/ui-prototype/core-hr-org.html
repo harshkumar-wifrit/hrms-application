@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Departments & designations · HRMS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /(dashboard)/core-hr/org. Two simple master lists (departments, designations) with inline add dialog.
+     Delete is blocked while employees reference the row (show count + disabled button with tooltip). -->
+<body data-nav="org" data-module="core_hr" data-roles="tenant_admin hr" data-title="Departments & designations" data-crumb="Core HR">
+<div id="page" hidden>
+  <div class="page-header"><div><h1>Departments & designations</h1><p>Used on employee records, filters and reports.</p></div></div>
+
+  <div class="grid cols-2">
+    <div class="card flush">
+      <div class="card-header" style="padding-bottom:1rem;border-bottom:1px solid var(--border)"><div><div class="card-title">Departments</div><div class="card-desc">6 departments</div></div>
+        <button class="btn btn-sm" data-open="dlg-dept"><i data-lucide="plus"></i> Add</button></div>
+      <div class="card-content"><table class="table"><thead><tr><th>Name</th><th class="right">Employees</th><th></th></tr></thead><tbody>
+        <tr><td>Production</td><td class="right num">142</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button><button class="btn btn-ghost btn-icon btn-sm" aria-label="Delete (in use)" title="In use by 142 employees" disabled><i data-lucide="trash-2"></i></button></td></tr>
+        <tr><td>Quality</td><td class="right num">24</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button><button class="btn btn-ghost btn-icon btn-sm" disabled aria-label="Delete (in use)"><i data-lucide="trash-2"></i></button></td></tr>
+        <tr><td>Sales</td><td class="right num">31</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button><button class="btn btn-ghost btn-icon btn-sm" disabled aria-label="Delete (in use)"><i data-lucide="trash-2"></i></button></td></tr>
+        <tr><td>Accounts</td><td class="right num">12</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button><button class="btn btn-ghost btn-icon btn-sm" disabled aria-label="Delete (in use)"><i data-lucide="trash-2"></i></button></td></tr>
+        <tr><td>HR & Admin</td><td class="right num">9</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button><button class="btn btn-ghost btn-icon btn-sm" disabled aria-label="Delete (in use)"><i data-lucide="trash-2"></i></button></td></tr>
+        <tr><td>Maintenance</td><td class="right num muted">0</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button><button class="btn btn-ghost btn-icon btn-sm" aria-label="Delete" data-toast="Department deleted"><i data-lucide="trash-2"></i></button></td></tr>
+      </tbody></table></div>
+    </div>
+
+    <div class="card flush">
+      <div class="card-header" style="padding-bottom:1rem;border-bottom:1px solid var(--border)"><div><div class="card-title">Designations</div><div class="card-desc">11 designations</div></div>
+        <button class="btn btn-sm" data-open="dlg-dept"><i data-lucide="plus"></i> Add</button></div>
+      <div class="card-content"><table class="table"><thead><tr><th>Name</th><th class="right">Employees</th><th></th></tr></thead><tbody>
+        <tr><td>Machine Operator</td><td class="right num">96</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button></td></tr>
+        <tr><td>Helper</td><td class="right num">31</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button></td></tr>
+        <tr><td>Line Supervisor</td><td class="right num">12</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button></td></tr>
+        <tr><td>QA Analyst</td><td class="right num">18</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button></td></tr>
+        <tr><td>Area Sales Manager</td><td class="right num">6</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button></td></tr>
+        <tr><td>Senior Accountant</td><td class="right num">3</td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Edit"><i data-lucide="pencil"></i></button></td></tr>
+      </tbody></table></div>
+      <div class="card-footer"><span class="small muted">Showing 6 of 11</span><button class="btn btn-ghost btn-sm">Show all</button></div>
+    </div>
+  </div>
+
+  <dialog id="dlg-dept">
+    <form data-toast="Saved">
+      <div class="dialog-header"><h2>Add department</h2></div>
+      <div class="dialog-body"><div class="field"><label class="label" for="dn">Name</label><input class="input" id="dn" required /><span class="hint">Must be unique within your company.</span></div></div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Save</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

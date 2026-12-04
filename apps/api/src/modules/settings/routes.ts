@@ -1,0 +1,400 @@
+import { once } from "node:events";
+import { Router, type Request, type RequestHandler, type Response } from "express";
+import type { ZodType } from "zod";
+import {
+  assignRoleSchema,
+  changeUserRoleSchema,
+  cloneRoleSchema,
+  confirmAccessSchema,
+  inviteUserSchema,
+  mfaResetSchema,
+  policyDraftEditSchema,
+  policyDraftSchema,
+  policyPreviewSchema,
+  revokeRoleSchema,
+  setRoleMfaSchema,
+  roleStatusChangeSchema,
+  securityPolicySchema,
+  settingsAuditQuerySchema,
+  updateCompanySchema,
+  updateRoleGrantsSchema,
+  type AccessReviewResponse,
+  type RolesMatrixResponse,
+} from "@hrms/shared";
+import { AppError } from "../../lib/errors.js";
+import { hasPermission } from "../../lib/access/rbac.js";
+import { withTenant } from "../../middleware/with-tenant.js";
+import * as accessReviewService from "./access-review-service.js";
+import * as auditExport from "./audit-export.js";
+import * as auditService from "./audit-service.js";
+import * as companyService from "./company-service.js";
+import * as mfaAdminService from "./mfa-admin-service.js";
+import * as policyService from "./policy-service.js";
+import * as roleService from "./role-service.js";
+import * as securityService from "./security-service.js";
+import * as subscriptionService from "./subscription-service.js";
+import * as userService from "./user-service.js";
+
+export const settingsRouter = Router();
+
+// Settings belongs to no module, so a tenant whose subscriptions have all lapsed can still reach it.
+// Every handler runs behind withTenant, which resolved the tenant from the verified token only —
+// nothing here reads a tenantId from the URL, body or query.
+const guard = (handler: RequestHandler): RequestHandler => withTenant(handler, { permission: "settings:manage" });
+
+const context = (req: Request) => ({ tenantId: req.tenant!.tenantId, actorUserId: req.tenant!.userId });
+
+// Role administration also needs to know whether the caller may manage roles, or only assign them.
+const roleContext = (req: Request) => ({ ...context(req), canManageRoles: hasPermission(req.tenant!.access, "role:manage") });
+
+const parseBody = <T>(schema: ZodType<T>, body: unknown): T => {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const field = typeof issue?.path[0] === "string" ? issue.path[0] : undefined;
+    throw new AppError(400, "VALIDATION_ERROR", issue?.message ?? "Check the form and try again", field);
+  }
+  return parsed.data;
+};
+
+// Company -------------------------------------------------------------------------------------
+
+settingsRouter.get(
+  "/company",
+  guard(async (req, res) => {
+    res.status(200).json({ company: await companyService.getCompany(req.tenant!.tenantId) });
+  }),
+);
+
+settingsRouter.patch(
+  "/company",
+  guard(async (req, res) => {
+    const company = await companyService.updateCompany(parseBody(updateCompanySchema, req.body), context(req));
+    res.status(200).json({ company });
+  }),
+);
+
+// Users ---------------------------------------------------------------------------------------
+
+// An Organization Admin assigns roles (`role:assign`) but doesn't manage the company (`settings:manage`),
+// so the people they assign roles to must still be listable — "any of" (spec 26a). Every other users
+// route (writes, employee-options) stays `settings:manage` only.
+settingsRouter.get(
+  "/users",
+  withTenant(
+    async (_req, res) => {
+      res.status(200).json({ items: await userService.listUsers() });
+    },
+    { permission: ["settings:manage", "role:assign"] },
+  ),
+);
+
+// Registered before `/users/:id/...` so "employee-options" is never read as an id.
+settingsRouter.get(
+  "/users/employee-options",
+  guard(async (req, res) => {
+    const q = typeof req.query.q === "string" ? req.query.q.slice(0, 100) : "";
+    res.status(200).json({ items: await userService.searchLinkableEmployees(q) });
+  }),
+);
+
+settingsRouter.post(
+  "/users",
+  guard(async (req, res) => {
+    const item = await userService.inviteUser(parseBody(inviteUserSchema, req.body), context(req));
+    res.status(201).json({ item });
+  }),
+);
+
+settingsRouter.patch(
+  "/users/:id/role",
+  guard(async (req, res) => {
+    const item = await userService.changeUserRole(String(req.params.id), parseBody(changeUserRoleSchema, req.body), context(req));
+    res.status(200).json({ item });
+  }),
+);
+
+settingsRouter.post(
+  "/users/:id/disable",
+  guard(async (req, res) => {
+    const item = await userService.disableUser(String(req.params.id), context(req));
+    res.status(200).json({ item });
+  }),
+);
+
+settingsRouter.post(
+  "/users/:id/resend-invite",
+  guard(async (req, res) => {
+    const item = await userService.resendInvite(String(req.params.id), context(req));
+    res.status(200).json({ item });
+  }),
+);
+
+// Resets a locked-out person's second factor (spec 32). Settings managers and role managers (`settings:manage` or
+// `role:manage`); never your own account. A reason is required and kept on the audit row.
+settingsRouter.post(
+  "/users/:id/mfa/reset",
+  withTenant(
+    async (req, res) => {
+      await mfaAdminService.resetUserMfa(String(req.params.id), parseBody(mfaResetSchema, req.body), context(req));
+      res.status(200).json({ ok: true });
+    },
+    { permission: ["settings:manage", "role:manage"] },
+  ),
+);
+
+settingsRouter.delete(
+  "/users/:id/sessions",
+  guard(async (req, res) => {
+    const result = await userService.revokeUserSessions(String(req.params.id), context(req));
+    res.status(200).json(result);
+  }),
+);
+
+// Security policy -----------------------------------------------------------------------------
+
+settingsRouter.get(
+  "/security-policy",
+  guard(async (req, res) => {
+    res.status(200).json({ policy: await securityService.getSecurityPolicy(req.tenant!.tenantId) });
+  }),
+);
+
+settingsRouter.put(
+  "/security-policy",
+  guard(async (req, res) => {
+    const policy = await securityService.updateSecurityPolicy(parseBody(securityPolicySchema, req.body), context(req));
+    res.status(200).json({ policy });
+  }),
+);
+
+// Roles & permissions -------------------------------------------------------------------------
+// Role administration has its own permissions, not `settings:manage`: who can edit the company profile and
+// who can decide what everyone else may do are different questions (PRD §7). Editing what a role grants is
+// `role:manage` (Super Admin); giving and taking roles is `role:assign` (Super Admin and Organization Admin).
+
+const roleGuard = (handler: RequestHandler): RequestHandler => withTenant(handler, { permission: "role:manage" });
+const assignGuard = (handler: RequestHandler): RequestHandler => withTenant(handler, { permission: "role:assign" });
+
+settingsRouter.get(
+  "/roles",
+  roleGuard(async (_req, res) => {
+    const body: RolesMatrixResponse = await roleService.listRolesMatrix();
+    res.status(200).json(body);
+  }),
+);
+
+// Registered before `/roles/:roleId/...` so "assignment-options" is never read as an id.
+settingsRouter.get(
+  "/roles/assignment-options",
+  assignGuard(async (_req, res) => {
+    res.status(200).json(await roleService.listAssignmentOptions());
+  }),
+);
+
+settingsRouter.post(
+  "/roles/:roleId/clone",
+  roleGuard(async (req, res) => {
+    const item = await roleService.cloneRole(String(req.params.roleId), parseBody(cloneRoleSchema, req.body), roleContext(req));
+    res.status(201).json({ item });
+  }),
+);
+
+settingsRouter.patch(
+  "/roles/:roleId/grants",
+  roleGuard(async (req, res) => {
+    const item = await roleService.updateRoleGrants(String(req.params.roleId), parseBody(updateRoleGrantsSchema, req.body), roleContext(req));
+    res.status(200).json({ item });
+  }),
+);
+
+// Require (or stop requiring) a second factor of a role's holders (spec 32). Super Admin, Payroll Admin and their copies cannot be switched off.
+settingsRouter.patch(
+  "/roles/:roleId/mfa",
+  roleGuard(async (req, res) => {
+    const item = await roleService.setRoleRequiresMfa(String(req.params.roleId), parseBody(setRoleMfaSchema, req.body), roleContext(req));
+    res.status(200).json({ item });
+  }),
+);
+
+settingsRouter.post(
+  "/roles/:roleId/deactivate",
+  roleGuard(async (req, res) => {
+    const item = await roleService.deactivateRole(String(req.params.roleId), parseBody(roleStatusChangeSchema, req.body), roleContext(req));
+    res.status(200).json({ item });
+  }),
+);
+
+settingsRouter.post(
+  "/roles/:roleId/reactivate",
+  roleGuard(async (req, res) => {
+    const item = await roleService.reactivateRole(String(req.params.roleId), parseBody(roleStatusChangeSchema, req.body), roleContext(req));
+    res.status(200).json({ item });
+  }),
+);
+
+settingsRouter.post(
+  "/users/:id/roles",
+  assignGuard(async (req, res) => {
+    const item = await roleService.assignRole(String(req.params.id), parseBody(assignRoleSchema, req.body), roleContext(req));
+    res.status(201).json({ item });
+  }),
+);
+
+// A POST rather than a DELETE: the reason travels in the body, and a body on DELETE is dropped by more
+// proxies than anyone wants to discover in production.
+settingsRouter.post(
+  "/users/:id/roles/:userRoleId/revoke",
+  assignGuard(async (req, res) => {
+    await roleService.revokeRole(String(req.params.id), String(req.params.userRoleId), parseBody(revokeRoleSchema, req.body), roleContext(req));
+    res.status(200).json({ ok: true });
+  }),
+);
+
+// Access review (PRD §7 rule 7) ---------------------------------------------------------------
+
+settingsRouter.get(
+  "/access-review",
+  roleGuard(async (_req, res) => {
+    const body: AccessReviewResponse = await accessReviewService.listAccessReview();
+    res.status(200).json(body);
+  }),
+);
+
+settingsRouter.post(
+  "/access-review/:userRoleId/confirm",
+  roleGuard(async (req, res) => {
+    await accessReviewService.confirmAccess(String(req.params.userRoleId), parseBody(confirmAccessSchema, req.body), context(req));
+    res.status(200).json({ ok: true });
+  }),
+);
+
+settingsRouter.post(
+  "/access-review/:userRoleId/revoke",
+  roleGuard(async (req, res) => {
+    await accessReviewService.revokeAccess(String(req.params.userRoleId), parseBody(revokeRoleSchema, req.body), roleContext(req));
+    res.status(200).json({ ok: true });
+  }),
+);
+
+// Policies (spec 33) -------------------------------------------------------------------------
+// Versioned, effective-dated configuration (PLT-007). Its own permission: who may change how the company's rules
+// read is neither `settings:manage` nor `role:manage`. Super Admin and HR Admin hold it.
+
+const policyGuard = (handler: RequestHandler): RequestHandler => withTenant(handler, { permission: "policy:configure" });
+
+settingsRouter.get(
+  "/policies",
+  policyGuard(async (req, res) => {
+    res.status(200).json(await policyService.listPolicies(context(req)));
+  }),
+);
+
+// `versions/:id` routes have a different shape from `:type/...`, so neither can be read as the other.
+settingsRouter.patch(
+  "/policies/versions/:id",
+  policyGuard(async (req, res) => {
+    const item = await policyService.updateDraft(String(req.params.id), parseBody(policyDraftEditSchema, req.body), context(req));
+    res.status(200).json({ item });
+  }),
+);
+
+settingsRouter.delete(
+  "/policies/versions/:id",
+  policyGuard(async (req, res) => {
+    await policyService.discardDraft(String(req.params.id), context(req));
+    res.status(200).json({ ok: true });
+  }),
+);
+
+settingsRouter.post(
+  "/policies/versions/:id/publish",
+  policyGuard(async (req, res) => {
+    const item = await policyService.publishDraft(String(req.params.id), context(req));
+    res.status(200).json({ item });
+  }),
+);
+
+settingsRouter.get(
+  "/policies/:type",
+  policyGuard(async (req, res) => {
+    res.status(200).json(await policyService.getPolicy(String(req.params.type), context(req)));
+  }),
+);
+
+settingsRouter.post(
+  "/policies/:type/preview",
+  policyGuard(async (req, res) => {
+    res.status(200).json(await policyService.previewPolicy(String(req.params.type), parseBody(policyPreviewSchema, req.body), context(req)));
+  }),
+);
+
+settingsRouter.post(
+  "/policies/:type/drafts",
+  policyGuard(async (req, res) => {
+    const item = await policyService.createDraft(String(req.params.type), parseBody(policyDraftSchema, req.body), context(req));
+    res.status(201).json({ item });
+  }),
+);
+
+// Subscription (read-only) --------------------------------------------------------------------
+
+settingsRouter.get(
+  "/subscription",
+  guard(async (req, res) => {
+    res.status(200).json(await subscriptionService.getSubscription(req.tenant!.tenantId));
+  }),
+);
+
+// Audit log -----------------------------------------------------------------------------------
+// Its own permissions (spec 28): `audit:read` opens the tab and `audit:export` the CSV. The Auditor holds both
+// and none of `settings:manage`, so this is the only part of Settings they can reach. Neither can be delegated
+// (`lib/access/non-delegable.ts`).
+
+const auditReadGuard = (handler: RequestHandler): RequestHandler => withTenant(handler, { permission: "audit:read" });
+
+settingsRouter.get(
+  "/audit/options",
+  auditReadGuard(async (_req, res) => {
+    res.status(200).json(await auditService.getAuditOptions());
+  }),
+);
+
+settingsRouter.get(
+  "/audit",
+  auditReadGuard(async (req, res) => {
+    res
+      .status(200)
+      .json(await auditService.listSettingsAudit(settingsAuditQuerySchema.parse(req.query), req.tenant!.tenantId));
+  }),
+);
+
+/** Writes one chunk, waiting for the socket to drain when it is full. False once the client has gone away. */
+const writeChunk = async (res: Response, chunk: string): Promise<boolean> => {
+  if (res.destroyed || res.writableEnded) return false;
+  if (!res.write(chunk)) await once(res, "drain").catch(() => undefined);
+  return !res.destroyed;
+};
+
+settingsRouter.get(
+  "/audit/export",
+  withTenant(
+    async (req, res) => {
+      // Everything that can fail (the row cap, the audit.export row) happens in here, before the status line is
+      // sent, so a refusal is still a normal JSON error. After this point an error can only close the connection.
+      const { fileName, chunks } = await auditExport.prepareAuditExport(settingsAuditQuerySchema.parse(req.query), context(req));
+
+      res.status(200);
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+      res.setHeader("Cache-Control", "no-store");
+
+      for await (const chunk of chunks) {
+        // A client that left mid-stream: leaving the loop returns the generator, which stops reading the database.
+        if (!(await writeChunk(res, chunk))) break;
+      }
+      res.end();
+    },
+    { permission: "audit:export" },
+  ),
+);

@@ -1,0 +1,1951 @@
+// Prisma schema — single source of truth for the DB.
+// See context/project-overview.md §4.2 for the annotated draft this was built from.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../apps/api/src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─────────── ENUMS ───────────
+
+enum Role {
+  platform_admin
+  tenant_admin
+  hr
+  manager
+  employee
+}
+
+enum ModuleCode {
+  core_hr
+  attendance
+  ess
+  reports
+}
+
+enum SubStatus {
+  active
+  expiring
+  expired
+  suspended
+}
+
+enum BillingBasis {
+  per_employee_month
+  flat_month
+}
+
+enum UserStatus {
+  active
+  invited
+  disabled
+}
+
+enum EmployeeStatus {
+  active
+  exited
+}
+
+enum AttendanceStatus {
+  present
+  late
+  half_day
+  absent
+  leave
+  holiday
+  weekly_off
+}
+
+enum PunchDirection {
+  in
+  out
+  unknown
+}
+
+enum LeaveStatus {
+  pending
+  approved
+  rejected
+  cancelled
+}
+
+enum InvoiceStatus {
+  draft
+  sent
+  paid
+  overdue
+  void
+}
+
+enum DeviceStatus {
+  active
+  inactive
+}
+
+/// Legal entities, branches and cost centres are deactivated, never deleted (PRD: nothing is hard-deleted).
+enum OrgUnitStatus {
+  active
+  inactive
+}
+
+/// Roles are deactivated, never deleted (PRD §7).
+enum RoleStatus {
+  active
+  inactive
+}
+
+/// How far a grant reaches. `entity`/`branch`/`department` take their target from the UserRole. `masked`
+/// (spec 27) is not a breadth like the others — the holder sees a protected field exists, masked, on
+/// whichever records the route's own permission already reaches.
+enum GrantScope {
+  all
+  entity
+  branch
+  department
+  team
+  self
+  masked
+  none
+}
+
+/// The protected field groups (spec 27, PRD §7 rule 1 / §11): salary, bank, statutory IDs, medical and
+/// disciplinary notes. Aadhaar is deliberately not one of these — the PRD says it is not collected.
+enum FieldGroup {
+  salary
+  bank
+  statutory_id
+  medical
+  disciplinary
+}
+
+/// Where an audited change came from (spec 28). `web` is the browser app, `api` a non-browser API client,
+/// `job` a background worker, `device` the biometric receiver, `system` anything with no request at all
+/// (the seed, a migration script).
+enum AuditSource {
+  web
+  api
+  job
+  device
+  system
+}
+
+/// Where a background job is in its life (spec 29). `failed` means "an attempt failed and a retry is
+/// scheduled at `runAt`" — it is claimable again once that time passes; `dead` means the attempts are used up
+/// (or the job can never run) and it waits in the dead-letter list for a person to replay or discard it.
+enum JobStatus {
+  queued
+  running
+  succeeded
+  failed
+  dead
+}
+
+/// What a notification is about (spec 30, PRD §6.3). `security`, `payroll` and `policy` are mandatory: a user
+/// cannot switch them off (NTF-002). The category decides that; the type (NT-01…) decides everything else.
+enum NotificationCategory {
+  security
+  approval
+  payroll
+  policy
+  general
+}
+
+/// Where a notification can be delivered. `in_app` is the inbox itself; only `email` has a delivery row.
+enum NotificationChannel {
+  in_app
+  email
+}
+
+/// Where one email delivery is (spec 30). `queued` includes "an attempt failed and a retry is scheduled";
+/// `failed` means the retries are used up (a person can retry it from the delivery log); `dead` means it can
+/// never be sent (the recipient is disabled), so a retry is pointless.
+enum DeliveryStatus {
+  queued
+  sent
+  failed
+  dead
+}
+
+/// A user's quiet hours (spec 45): the company's window, their own, or none.
+enum QuietHoursMode {
+  company
+  custom
+  off
+}
+
+/// Where a policy version applies (spec 33). `none` is tenant-wide; the others narrow it to one legal entity,
+/// one branch, or a named group. When several apply on a date, the most specific wins: group, branch, entity, none.
+enum PolicyScopeType {
+  none
+  entity
+  branch
+  group
+}
+
+/// `draft` is editable and has no authority. `active` is published and open-ended (the latest). `superseded` is
+/// published and closed by a later version (`effectiveTo` set) — still the answer for dates inside its range,
+/// which is how history stays resolvable. No cron flips anything: what is in force on a date is read from the dates.
+enum PolicyVersionStatus {
+  draft
+  active
+  superseded
+}
+
+enum PeriodLockKind {
+  attendance
+  payroll
+}
+
+enum ImportKind {
+  employees
+  employment_history
+}
+
+enum ImportBatchStatus {
+  uploaded
+  /// Upload accepted; the `core-hr.import.validate` job (spec 29) is queued or running.
+  validating
+  validated
+  /// Commit requested; the `core-hr.import.commit` job (spec 29) is queued or running.
+  committing
+  committed
+  failed
+  cancelled
+}
+
+enum ImportRowStatus {
+  valid
+  invalid
+  imported
+  skipped
+}
+
+// ─────────── PLATFORM SCOPE ───────────
+
+model Tenant {
+  id                      String   @id @default(cuid())
+  name                    String
+  slug                    String   @unique
+  timezone                String   @default("Asia/Kolkata")
+  status                  String   @default("active")
+  // Company profile, edited by the tenant admin in Settings (spec 14). All optional.
+  address                 String?
+  contactEmail            String?
+  contactPhone            String?
+  /// Sign-in security (spec 31): how long five failed sign-ins lock an account, and how long a session may sit
+  /// idle before its next refresh is refused. Edited in Settings → Security.
+  lockoutMinutes          Int      @default(15)
+  idleTimeoutMinutes      Int      @default(30)
+  /// The longest a delegation of approvals may run, in days (spec 38; PRD §7 rule 4: default 30).
+  maxDelegationDays       Int      @default(30)
+  /// Notifications v2 (spec 45), edited in Settings → Notifications by `settings:manage`. "HH:MM" in `timezone`.
+  /// Quiet hours and the digest default start OFF, so an existing company's email keeps going as before until an admin
+  /// turns them on; the times are placeholders until the pilot confirms them (spec 45 decision record).
+  notifyQuietHoursEnabled Boolean  @default(false)
+  notifyQuietFrom         String   @default("21:00")
+  notifyQuietTo           String   @default("08:00")
+  notifyDigestDefault     Boolean  @default(false)
+  notifyDigestSendAt      String   @default("08:30")
+  /// Spec 46 (ONB-001): days after the joining date that the joining form stays open; later changes go through
+  /// self-service requests (spec 40). Edited in Settings > Onboarding by `onboarding:configure`. 30 is a placeholder.
+  joiningFormDays         Int      @default(30)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  modules                       TenantModule[]
+  onboardingTemplates           OnboardingTemplate[]
+  onboardingTemplateVersions    OnboardingTemplateVersion[]
+  employeeJoinings              EmployeeJoining[]
+  joiningFormItems              JoiningFormItem[]
+  taskBundles                   TaskBundle[]
+  tasks                         Task[]
+  users                         User[]
+  employees                     Employee[]
+  importBatches                 ImportBatch[]
+  importRows                    ImportRow[]
+  departments                   Department[]
+  designations                  Designation[]
+  legalEntities                 LegalEntity[]
+  branches                      Branch[]
+  costCentres                   CostCentre[]
+  roleDefinitions               RoleDefinition[]
+  roleGrants                    RoleGrant[]
+  userRoles                     UserRole[]
+  fieldGrants                   FieldGrant[]
+  devices                       Device[]
+  invoices                      Invoice[]
+  jobs                          Job[]
+  jobSchedules                  JobSchedule[]
+  notifications                 Notification[]
+  notificationPreferences       NotificationPreference[]
+  notificationDeliveries        NotificationDelivery[]
+  notificationTemplateOverrides NotificationTemplateOverride[]
+  notificationUserSettings      NotificationUserSetting[]
+  notificationDigests           NotificationDigest[]
+  policyVersions                PolicyVersion[]
+  periodLocks                   PeriodLock[]
+  employeeEducation             EmployeeEducation[]
+  bankAccounts                  BankAccount[]
+  statutoryIdentifiers          StatutoryIdentifier[]
+  dependentContacts             DependentContact[]
+  employeeCodeCounters          EmployeeCodeCounter[]
+  employmentEvents              EmploymentEvent[]
+  reportingLines                ReportingLine[]
+  documentTypes                 DocumentType[]
+  documents                     Document[]
+  documentReminders             DocumentReminder[]
+  approvalChains                ApprovalChain[]
+  approvalRequests              ApprovalRequest[]
+  approvalSteps                 ApprovalStep[]
+  delegations                   Delegation[]
+  profileChanges                ProfileChange[]
+  resignations                  Resignation[]
+}
+
+model Module {
+  code        ModuleCode     @id
+  name        String
+  description String?
+  tenants     TenantModule[]
+}
+
+/// The subscription. Drives BOTH the menu and API access.
+model TenantModule {
+  id         String     @id @default(cuid())
+  tenantId   String
+  tenant     Tenant     @relation(fields: [tenantId], references: [id])
+  moduleCode ModuleCode
+  module     Module     @relation(fields: [moduleCode], references: [code])
+
+  plan         String?
+  price        Decimal?     @db.Decimal(10, 2)
+  billingBasis BillingBasis @default(per_employee_month)
+  seatLimit    Int?
+  startsAt     DateTime
+  endsAt       DateTime
+  graceDays    Int          @default(0) // access continues this many days after endsAt; 0 = cut off immediately
+  status       SubStatus    @default(active) // stored; effective status (incl. derived-only "grace") is computed from dates (spec 10)
+
+  @@unique([tenantId, moduleCode])
+  @@index([tenantId])
+}
+
+/// Registered by platform_admin only. SN resolves the tenant on /iclock/*.
+model Device {
+  id           String       @id @default(cuid())
+  serialNumber String       @unique
+  label        String?
+  model        String?
+  tenantId     String?
+  tenant       Tenant?      @relation(fields: [tenantId], references: [id])
+  lastSeenAt   DateTime?
+  status       DeviceStatus @default(active)
+  createdAt    DateTime     @default(now())
+
+  punches  PunchLog[]
+  userMaps DeviceUserMap[]
+}
+
+/// Handshakes from unregistered serials — rejected, rate-limited, shown to ops.
+model UnknownSnHandshake {
+  serialNumber String   @id
+  lastIp       String?
+  hitCount     Int      @default(1)
+  firstSeenAt  DateTime @default(now())
+  lastSeenAt   DateTime @updatedAt
+}
+
+/// Manual invoicing for MVP. Razorpay replaces this in Phase 2.
+model Invoice {
+  id         String        @id @default(cuid())
+  tenantId   String
+  tenant     Tenant        @relation(fields: [tenantId], references: [id])
+  number     String        @unique
+  periodFrom DateTime
+  periodTo   DateTime
+  amount     Decimal       @db.Decimal(10, 2)
+  status     InvoiceStatus @default(draft)
+  issuedAt   DateTime?
+  paidAt     DateTime?
+
+  @@index([tenantId, status])
+}
+
+// ─────────── TENANT SCOPE (every model carries tenantId) ───────────
+
+model User {
+  id           String     @id @default(cuid())
+  tenantId     String? // null only for platform_admin
+  tenant       Tenant?    @relation(fields: [tenantId], references: [id])
+  /// Display name for a login with no linked employee (e.g. an external accountant). When an employee
+  /// is linked, the employee's name wins. Null on older rows, which always have an employee.
+  name         String?
+  email        String
+  password     String
+  /// The PRIMARY role: lands the user, labels them, rides in the token. It carries NO authority — what a
+  /// user may do is the union of their `UserRole` rows (spec 25), read from the database on every request.
+  role         Role
+  status       UserStatus @default(invited)
+  lastSignIn   DateTime?
+  /// Consecutive failed sign-ins (spec 31). Reset by a good sign-in, a password reset and by the lock itself.
+  failedLogins Int        @default(0)
+  /// While in the future, sign-in is refused whatever the password. Cleared by a password reset.
+  lockedUntil  DateTime?
+
+  employeeId String?   @unique // links login → HR record
+  employee   Employee? @relation(fields: [employeeId], references: [id])
+
+  refreshTokens            RefreshToken[]
+  passwordResetTokens      PasswordResetToken[]
+  mfaFactors               MfaFactor[]
+  mfaRecoveryCodes         MfaRecoveryCode[]
+  mfaChallenges            MfaChallenge[]
+  roles                    UserRole[]
+  fieldGrants              FieldGrant[]
+  notifications            Notification[]
+  notificationPreferences  NotificationPreference[]
+  notificationUserSettings NotificationUserSetting[]
+  notificationDigests      NotificationDigest[]
+  delegationsGiven         Delegation[]              @relation("DelegationDelegator")
+  delegationsReceived      Delegation[]              @relation("DelegationDelegate")
+  importBatches            ImportBatch[]             @relation("ImportUploader")
+
+  // `email` is unique across ALL tenants, ignoring case (spec 31): sign-in finds the tenant from the email alone.
+  // Prisma cannot express the lower("email") index — the `auth_hardening` migration creates it by hand.
+  @@index([tenantId])
+}
+
+/// A tenant's copy of one role: the 13 PRD §7 templates are copied into every tenant (`isSystem`), and a
+/// tenant may clone and edit them (spec 26). Deactivated, never deleted.
+model RoleDefinition {
+  id          String     @id @default(cuid())
+  tenantId    String
+  tenant      Tenant     @relation(fields: [tenantId], references: [id])
+  code        String
+  name        String
+  isSystem    Boolean    @default(false)
+  /// The template a custom role was cloned from.
+  basedOn     String?
+  status      RoleStatus @default(active)
+  /// Holders must sign in with a second factor (spec 32, PLT-002). `super_admin` and `payroll_admin` (and a role cloned
+  /// from either) require it whatever this says — a tenant can add roles, never remove those.
+  requiresMfa Boolean    @default(false)
+
+  grants    RoleGrant[]
+  userRoles UserRole[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+/// One permission at one scope. Carries its own tenantId so row-level security and the scoping extension
+/// treat it like every other tenant table.
+model RoleGrant {
+  id         String         @id @default(cuid())
+  tenantId   String
+  tenant     Tenant         @relation(fields: [tenantId], references: [id])
+  roleId     String
+  role       RoleDefinition @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  permission String
+  scope      GrantScope
+
+  @@unique([roleId, permission])
+  @@index([tenantId])
+}
+
+/// A user holding a role, optionally narrowed to one entity, branch or department. A user's access is the
+/// union of every UserRole they hold. At most one target (CHECK), and a role whose grants are targeted
+/// scopes must carry one — validated on assignment.
+model UserRole {
+  id                String         @id @default(cuid())
+  tenantId          String
+  tenant            Tenant         @relation(fields: [tenantId], references: [id])
+  userId            String
+  user              User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  roleId            String
+  role              RoleDefinition @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  scopeEntityId     String?
+  scopeBranchId     String?
+  scopeDepartmentId String?
+  /// The user who assigned it, or "system" for the migration backfill and seeded roles.
+  grantedBy         String
+  grantedAt         DateTime       @default(now())
+
+  @@index([tenantId])
+  @@index([userId])
+  @@index([roleId])
+}
+
+/// Ad-hoc, time-boxed access to one protected field group on top of whatever a user's roles already give
+/// them (spec 27, PRD §7 rule 1 "grantable on request"): `hr_admin`/`super_admin`/`organization_admin` hold
+/// none of the field permissions by default and reach a group only through a row here. Effective access to
+/// a group is the wider of the role grant and an unexpired FieldGrant, never narrower (never a way to take
+/// access away that a role already gives). No revoke column — "unexpired" is the only test, so letting one
+/// lapse is just leaving `expiresAt` to pass; a tenant that needs to end it early sets `expiresAt` to now.
+model FieldGrant {
+  id        String     @id @default(cuid())
+  tenantId  String
+  tenant    Tenant     @relation(fields: [tenantId], references: [id])
+  userId    String
+  user      User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  group     FieldGroup
+  /// Why access was requested — required, same as role administration (spec 26, PRD §7 rule 6).
+  reason    String
+  /// The user who granted it, or "system". Not a FK — same precedent as UserRole.grantedBy.
+  grantedBy String
+  grantedAt DateTime   @default(now())
+  expiresAt DateTime?
+
+  @@index([tenantId])
+  @@index([userId])
+}
+
+/// Server-side half of the refresh cookie. Lets us revoke sessions
+/// (disable a user → all their sessions die) and detect token reuse.
+model RefreshToken {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id])
+  tokenHash  String    @unique // never store the raw token
+  familyId   String // rotation chain; reuse revokes the family
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  /// When this token was issued, which is the last time the session was seen (each use issues the next one).
+  /// A refresh presented after the tenant's idle timeout is refused (spec 31).
+  lastUsedAt DateTime  @default(now())
+  userAgent  String?
+  ip         String?
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+}
+
+enum PasswordResetPurpose {
+  reset
+  invite
+}
+
+/// The one-time link in a password-reset or invite email (spec 31). Only a hash is stored, the link is single
+/// use (`usedAt`) and expires; issuing a new one for the same user and purpose uses up the older ones.
+/// A user's authenticator app (spec 32, PLT-002). One CONFIRMED factor per user: a row is created unconfirmed at
+/// set-up and only counts once the first valid code is entered. The secret is encrypted (spec 27) and never leaves the
+/// server after set-up. Like "RefreshToken" it has no tenantId — it belongs to a tenant through its user.
+model MfaFactor {
+  id           String    @id @default(cuid())
+  userId       String    @unique
+  user         User      @relation(fields: [userId], references: [id])
+  type         String    @default("totp")
+  /// `EncryptedField` JSON ({ v, iv, ct, tag }) — AES-256-GCM, bound to this table, column and tenant.
+  secret       Json
+  confirmedAt  DateTime?
+  /// The 30-second step of the last accepted code. A step is usable once, so a code that was just used cannot be replayed.
+  lastUsedStep BigInt?
+  createdAt    DateTime  @default(now())
+}
+
+/// One of a user's 10 single-use recovery codes. Only a keyed hash is stored; the codes are shown once.
+model MfaRecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+/// The state behind one `mfa_challenge` cookie: a correct password that is waiting for its second factor. Its id rides
+/// in the cookie; the wrong-code count lives here so a stolen or replayed cookie cannot be tried without limit.
+model MfaChallenge {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  attempts  Int       @default(0)
+  expiresAt DateTime
+  /// Spent by a successful verification, or voided by the fifth wrong code.
+  closedAt  DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String               @id @default(cuid())
+  userId    String
+  user      User                 @relation(fields: [userId], references: [id])
+  /// SHA-256 of the token in the link. The token itself is never stored: it is derived from `id` and a server
+  /// secret when the email is sent (`lib/auth/auth-links.ts`), so a copy of this table cannot sign anyone in.
+  tokenHash String               @unique
+  purpose   PasswordResetPurpose
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime             @default(now())
+
+  @@index([userId, purpose])
+}
+
+model Employee {
+  id       String         @id @default(cuid())
+  tenantId String
+  tenant   Tenant         @relation(fields: [tenantId], references: [id])
+  code     String // e.g. "ACM-0142"
+  name     String
+  email    String?
+  phone    String?
+  joinedAt DateTime
+  status   EmployeeStatus @default(active)
+
+  departmentId  String?
+  department    Department?  @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  designationId String?
+  designation   Designation? @relation(fields: [designationId], references: [id], onDelete: Restrict)
+
+  // Department, designation, legal entity, branch, manager and status are the CURRENT PROJECTION of the employment
+  // history (spec 35): written only by the employment-history service, from the events in force today. The history
+  // itself is `EmploymentEvent` (and `ReportingLine` for the manager); "what was it on that date" is read from there.
+  legalEntityId String
+  legalEntity   LegalEntity @relation(fields: [legalEntityId], references: [id], onDelete: Restrict)
+  branchId      String?
+  branch        Branch?     @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  costCentreId  String?
+  costCentre    CostCentre? @relation(fields: [costCentreId], references: [id], onDelete: Restrict)
+
+  managerId String?
+  manager   Employee?  @relation("Reports", fields: [managerId], references: [id])
+  reports   Employee[] @relation("Reports")
+
+  // Personal (spec 34, EMP-001). Shown only to roles holding `employee:read-personal` and to the employee.
+  // Gender, marital status and nationality are strings checked by the shared Zod schema, not database enums.
+  dateOfBirth      DateTime? @db.Date
+  gender           String?
+  personalEmail    String?
+  /// `{ line1, line2, city, state, postalCode, country }` — structured, because the state decides professional tax later.
+  currentAddress   Json?
+  permanentAddress Json?
+  maritalStatus    String?
+  nationality      String?
+  /// Personal (`employee:read-personal`), spec 49 onboarding.
+  fatherName       String?
+  /// Protected (`field:medical`), spec 49 onboarding — read and written only through the medical group, never the personal profile.
+  disabilityStatus String?
+
+  /// Spec 46 (W-4 step 6): the end of probation. Set on day one from the `probation_period` policy unless HR typed one
+  /// (`probationEndDateManual`); left empty when no policy applies. A `confirmation` event clears it.
+  probationEndDate       DateTime? @db.Date
+  probationEndDateManual Boolean   @default(false)
+  /// Contract notice term; null defers to the published notice_period policy.
+  noticePeriodOverride Json?
+
+  user              User?
+  attendanceDays    AttendanceDay[]
+  deviceMaps        DeviceUserMap[]
+  leaveRequests     LeaveRequest[]
+  leaveBalances     LeaveBalance[]
+  education         EmployeeEducation[]
+  bankAccounts      BankAccount[]
+  statutoryIds      StatutoryIdentifier[]
+  dependentContacts DependentContact[]
+  employmentEvents  EmploymentEvent[]
+  reportingLines    ReportingLine[]       @relation("ReportingLineEmployee")
+  managedLines      ReportingLine[]       @relation("ReportingLineManager")
+  documents         Document[]
+  approvalRequests  ApprovalRequest[]
+  joining           EmployeeJoining?
+  taskBundles       TaskBundle[]
+  tasks             Task[]
+  profileChanges    ProfileChange[]
+  resignations      Resignation[]
+  headOfDepartments Department[]          @relation("DepartmentHead")
+
+  @@unique([tenantId, code])
+  @@index([tenantId, status])
+  @@index([tenantId, managerId])
+  @@index([legalEntityId])
+  @@index([branchId])
+  @@index([costCentreId])
+}
+
+/// One qualification on an employee's record (spec 34). Replaced as a list when the Education section is saved.
+model EmployeeEducation {
+  id          String   @id @default(cuid())
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id])
+  employeeId  String
+  employee    Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  level       String
+  institution String
+  field       String?
+  yearFrom    Int?
+  yearTo      Int?
+  grade       String?
+  createdAt   DateTime @default(now())
+
+  @@index([tenantId, employeeId])
+}
+
+enum AccountType {
+  savings
+  current
+}
+
+enum BankAccountStatus {
+  active
+  /// Waiting for approval (spec 40 routes an employee's own bank change through it).
+  pending
+  /// Superseded by a newer primary account. Kept, never deleted, so payments made to it stay explainable.
+  replaced
+  rejected
+  withdrawn
+}
+
+/// A salary account (spec 34, `field:bank`). The account number and IFSC are encrypted (spec 27); only `accountLast4`
+/// is ever shown to someone without `field:bank:read`. Never deleted: a new primary account replaces the old one.
+model BankAccount {
+  id                String            @id @default(cuid())
+  tenantId          String
+  tenant            Tenant            @relation(fields: [tenantId], references: [id])
+  employeeId        String
+  employee          Employee          @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  /// `EncryptedField` JSON, bound to this table, column and tenant.
+  accountNumber     Json
+  accountLast4      String
+  /// `EncryptedField` JSON, bound to this table, column and tenant.
+  ifsc              Json
+  bankName          String
+  holderName        String
+  /// Branch details and account type (spec 49 onboarding), all optional; not secret.
+  bankBranch        String?
+  bankBranchAddress String?
+  accountType       AccountType?
+  isPrimary         Boolean           @default(false)
+  status            BankAccountStatus @default(active)
+  effectiveFrom     DateTime          @db.Date
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  @@index([tenantId, employeeId])
+}
+
+/// Aadhaar is deliberately absent: it is not collected until legal review says otherwise (PRD §11).
+enum StatutoryIdType {
+  pan
+  uan
+  passport
+}
+
+/// A government identifier (spec 34, `field:statutory_id`). `value` is encrypted; `valueHash` is the keyed HMAC of the
+/// normalised number (spec 27), which is what makes the same number on two employees of one tenant impossible.
+model StatutoryIdentifier {
+  id         String          @id @default(cuid())
+  tenantId   String
+  tenant     Tenant          @relation(fields: [tenantId], references: [id])
+  employeeId String
+  employee   Employee        @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  type       StatutoryIdType
+  /// `EncryptedField` JSON, bound to this table, column and tenant.
+  value      Json
+  valueHash  String
+  last4      String
+  expiresOn  DateTime?       @db.Date
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+
+  /// PRD constraint: one number per type per tenant — the duplicate-identity hard stop (EMP-006).
+  @@unique([tenantId, type, valueHash])
+  /// One PAN, one UAN, one passport per employee; a correction updates the row.
+  @@unique([employeeId, type])
+  @@index([tenantId])
+}
+
+enum ContactKind {
+  emergency
+  dependent
+}
+
+/// Emergency contacts and dependents (spec 34, EMP-005), one table told apart by `kind`. Dependents are `field:medical`
+/// protected; emergency contacts are ordinary profile data.
+model DependentContact {
+  id                String      @id @default(cuid())
+  tenantId          String
+  tenant            Tenant      @relation(fields: [tenantId], references: [id])
+  employeeId        String
+  employee          Employee    @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  kind              ContactKind
+  name              String
+  relationship      String
+  phone             String?
+  dateOfBirth       DateTime?   @db.Date
+  isMedicalRelevant Boolean?
+  createdAt         DateTime    @default(now())
+
+  @@index([tenantId, employeeId, kind])
+}
+
+/// The last number issued per employee-code series (spec 34). A series is the policy's prefix + separator, so a format
+/// with its own prefix (per entity or branch) counts on its own. Taken with an UPDATE … RETURNING inside the creating
+/// transaction: two creates wait on the row, and a rolled-back create gives its number back.
+model EmployeeCodeCounter {
+  id        String   @id @default(cuid())
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id])
+  series    String
+  lastValue Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, series])
+}
+
+enum EmploymentEventType {
+  join
+  transfer
+  promotion
+  confirmation
+  designation_change
+  manager_change
+  exit
+  rejoin
+}
+
+/// One change to an employee's job, effective on a date (spec 35, EMP-002). Never edited or deleted: a correction is a
+/// new event with a reason. `changes` is `{ field: { from, to } }` over the projected fields (departmentId,
+/// designationId, legalEntityId, branchId, managerId, status); `from` is what was in force on `effectiveDate` when the
+/// event was recorded. `appliedAt` is set once the projection on `Employee` reflects the event — at once for a date up
+/// to today, by the daily `employment.apply-due-events` job for a later one. A trigger lets the application roles set
+/// `appliedAt` and nothing else (hand-written in the `employment_history` migration).
+model EmploymentEvent {
+  id            String              @id @default(cuid())
+  tenantId      String
+  tenant        Tenant              @relation(fields: [tenantId], references: [id])
+  employeeId    String
+  employee      Employee            @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  type          EmploymentEventType
+  /// A calendar date in the tenant's calendar, no time zone.
+  effectiveDate DateTime            @db.Date
+  changes       Json
+  reason        String?
+  /// The user who recorded it, or `system` for the back-fill.
+  createdBy     String
+  createdAt     DateTime            @default(now())
+  appliedAt     DateTime?
+
+  @@index([tenantId, employeeId, effectiveDate])
+}
+
+enum ReportingLineKind {
+  primary
+  dotted
+}
+
+/// Who an employee reported to, and when (spec 35, EMP-007). `effectiveTo` is the last day in force (inclusive), null =
+/// open-ended. Primary lines follow the `managerId` changes in `EmploymentEvent` (the service rebuilds them from the
+/// events); dotted lines are added and ended on their own and grant no data access. The database refuses overlapping
+/// primary lines (and the same dotted line twice at once), a manager who is the employee, and a primary reporting loop
+/// on any date — all hand-written in the `employment_history` migration.
+model ReportingLine {
+  id                String            @id @default(cuid())
+  tenantId          String
+  tenant            Tenant            @relation(fields: [tenantId], references: [id])
+  employeeId        String
+  employee          Employee          @relation("ReportingLineEmployee", fields: [employeeId], references: [id], onDelete: Restrict)
+  managerEmployeeId String
+  manager           Employee          @relation("ReportingLineManager", fields: [managerEmployeeId], references: [id], onDelete: Restrict)
+  kind              ReportingLineKind
+  effectiveFrom     DateTime          @db.Date
+  effectiveTo       DateTime?         @db.Date
+  createdAt         DateTime          @default(now())
+
+  @@index([tenantId, employeeId])
+  @@index([tenantId, managerEmployeeId])
+}
+
+/// A kind of employee document (spec 36, DOC-002): ID proof, offer letter, medical certificate… Every tenant starts with
+/// the default set (`modules/documents/document-type-defaults.ts`) and edits it with `document:manage`. `code` never
+/// changes once created. `sensitiveGroup` makes the type protected: only holders of that field group's permission
+/// (`field:medical:*`, `field:disciplinary:*`) see or upload its documents (PRD §11). Deactivated, never deleted.
+model DocumentType {
+  id                String        @id @default(cuid())
+  tenantId          String
+  tenant            Tenant        @relation(fields: [tenantId], references: [id])
+  code              String
+  name              String
+  /// Every employee is asked for one (DOC-004 checklist).
+  isMandatory       Boolean       @default(false)
+  /// An expiry date must be given with every upload.
+  requiresExpiry    Boolean       @default(false)
+  /// Days before `expiresOn` at which NT-12 is sent, once each (AU-05). Empty = no reminders.
+  reminderLeadDays  Int[]         @default([])
+  /// `medical` or `disciplinary` (a CHECK in the `documents` migration), or null for an ordinary type.
+  sensitiveGroup    FieldGroup?
+  employeeCanView   Boolean       @default(true)
+  employeeCanUpload Boolean       @default(false)
+  status            OrgUnitStatus @default(active)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  documents Document[]
+
+  @@unique([tenantId, code])
+}
+
+/// Where a document is in its life (spec 36). `awaiting_upload`: an upload link was issued and the file has not been
+/// confirmed. `pending_scan`: uploaded, waiting for the virus scan — never downloadable. `clean`: scanned and
+/// available. `quarantined`: infected, not the kind of file it claims to be, or unscannable after retries — invisible
+/// to users, listed for admins. `removed`: taken down by an admin with a reason; the stored object stays.
+enum DocumentStatus {
+  awaiting_upload
+  pending_scan
+  clean
+  quarantined
+  removed
+}
+
+/// One file on an employee's record (spec 36, DOC-001). The bytes live in private object storage under `storageKey`
+/// (`tenants/{tenantId}/employees/{employeeId}/{uuid}`), never in the database, and the app never deletes them.
+model Document {
+  id               String         @id @default(cuid())
+  tenantId         String
+  tenant           Tenant         @relation(fields: [tenantId], references: [id])
+  employeeId       String
+  employee         Employee       @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  typeId           String
+  type             DocumentType   @relation(fields: [typeId], references: [id], onDelete: Restrict)
+  /// The name the file was uploaded with, without any path.
+  filename         String
+  contentType      String
+  sizeBytes        Int
+  /// Hex SHA-256 of the stored bytes, set by the scan job.
+  sha256           String?
+  storageKey       String         @unique
+  status           DocumentStatus @default(awaiting_upload)
+  /// Why the scan quarantined it. Shown to admins only.
+  quarantineReason String?
+  /// A calendar date in the tenant's calendar, no time zone.
+  expiresOn        DateTime?      @db.Date
+  uploadedBy       String
+  uploadedAt       DateTime       @default(now())
+  scannedAt        DateTime?
+  removedBy        String?
+  removedAt        DateTime?
+  removeReason     String?
+
+  reminders DocumentReminder[]
+
+  @@index([tenantId, employeeId, status])
+  @@index([tenantId, status, expiresOn])
+}
+
+/// One NT-12 reminder sent for a document at one lead time (AU-05: "reminder sent once per lead time"). The unique key
+/// is what keeps a re-run of the daily scan from sending anything twice.
+model DocumentReminder {
+  id         String   @id @default(cuid())
+  tenantId   String
+  tenant     Tenant   @relation(fields: [tenantId], references: [id])
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  leadDays   Int
+  sentAt     DateTime @default(now())
+
+  @@unique([documentId, leadDays])
+  @@index([tenantId])
+}
+
+/// Cannot be deleted while employees reference the row (enforced by the database: Employee.departmentId is ON DELETE RESTRICT).
+model Department {
+  id             String     @id @default(cuid())
+  tenantId       String
+  tenant         Tenant     @relation(fields: [tenantId], references: [id])
+  name           String
+  /// Who a `department_head` approval step routes to (spec 37). A department without one sends that step to HR.
+  headEmployeeId String?
+  head           Employee?  @relation("DepartmentHead", fields: [headEmployeeId], references: [id], onDelete: Restrict)
+  employees      Employee[]
+  approvalChains ApprovalChain[]
+
+  @@unique([tenantId, name])
+  /// Target of ApprovalChain's same-tenant composite foreign key.
+  @@unique([tenantId, id])
+  @@index([headEmployeeId])
+}
+
+model Designation {
+  id        String     @id @default(cuid())
+  tenantId  String
+  tenant    Tenant     @relation(fields: [tenantId], references: [id])
+  name      String
+  employees Employee[]
+
+  @@unique([tenantId, name])
+}
+
+/// A company that employs people. Registrations, fiscal year and policies hang off it later.
+/// Deactivated, never deleted.
+model LegalEntity {
+  id                   String        @id @default(cuid())
+  tenantId             String
+  tenant               Tenant        @relation(fields: [tenantId], references: [id])
+  name                 String
+  legalName            String?
+  fiscalYearStartMonth Int           @default(4) // 1–12; 4 = April
+  status               OrgUnitStatus @default(active)
+  createdAt            DateTime      @default(now())
+
+  branches    Branch[]
+  employees   Employee[]
+  periodLocks PeriodLock[]
+
+  @@unique([tenantId, name])
+}
+
+model Branch {
+  id            String        @id @default(cuid())
+  tenantId      String
+  tenant        Tenant        @relation(fields: [tenantId], references: [id])
+  legalEntityId String
+  legalEntity   LegalEntity   @relation(fields: [legalEntityId], references: [id], onDelete: Restrict)
+  name          String
+  code          String?
+  address       String?
+  status        OrgUnitStatus @default(active)
+
+  employees Employee[]
+
+  @@unique([tenantId, legalEntityId, name])
+  @@index([tenantId])
+}
+
+model CostCentre {
+  id       String        @id @default(cuid())
+  tenantId String
+  tenant   Tenant        @relation(fields: [tenantId], references: [id])
+  code     String
+  name     String
+  status   OrgUnitStatus @default(active)
+
+  employees Employee[]
+
+  @@unique([tenantId, code])
+}
+
+/// Without this row, a device's punches cannot become attendance.
+model DeviceUserMap {
+  id           String   @id @default(cuid())
+  tenantId     String
+  deviceId     String
+  device       Device   @relation(fields: [deviceId], references: [id])
+  deviceUserId String // raw id on the machine
+  employeeId   String
+  employee     Employee @relation(fields: [employeeId], references: [id])
+  createdAt    DateTime @default(now())
+
+  @@unique([deviceId, deviceUserId])
+  @@index([tenantId])
+}
+
+/// ⚠️ APPEND-ONLY. No update or delete path may exist, in code or UI.
+model PunchLog {
+  id           String         @id @default(cuid())
+  tenantId     String
+  deviceId     String
+  device       Device         @relation(fields: [deviceId], references: [id])
+  deviceUserId String
+  punchedAt    DateTime // stored UTC
+  direction    PunchDirection @default(unknown)
+  rawPayload   Json?
+  receivedAt   DateTime       @default(now())
+
+  @@index([tenantId, deviceUserId, punchedAt])
+  @@index([tenantId, punchedAt])
+}
+
+/// The FINAL record. Corrections land here — never on PunchLog.
+model AttendanceDay {
+  id            String           @id @default(cuid())
+  tenantId      String
+  employeeId    String
+  employee      Employee         @relation(fields: [employeeId], references: [id])
+  date          DateTime         @db.Date
+  status        AttendanceStatus
+  firstInAt     DateTime?
+  lastOutAt     DateTime?
+  workedMinutes Int?
+  shiftId       String?
+  shift         Shift?           @relation(fields: [shiftId], references: [id])
+
+  isCorrected       Boolean   @default(false)
+  correctedByUserId String?
+  correctedAt       DateTime?
+  correctionReason  String?
+
+  @@unique([tenantId, employeeId, date])
+  @@index([tenantId, date])
+}
+
+/// Deferred to a later increment — start with one hardcoded default shift.
+model Shift {
+  id              String  @id @default(cuid())
+  tenantId        String
+  name            String // "General"
+  startTime       String // "09:00"
+  endTime         String // "18:00"
+  graceMinutes    Int     @default(15)
+  halfDayMinutes  Int     @default(240)
+  crossesMidnight Boolean @default(false)
+
+  attendanceDays AttendanceDay[]
+
+  @@unique([tenantId, name])
+}
+
+/// Deferred. Approve/reject writes request + balance + audit in ONE transaction.
+model LeaveRequest {
+  id              String      @id @default(cuid())
+  tenantId        String
+  employeeId      String
+  employee        Employee    @relation(fields: [employeeId], references: [id])
+  leaveType       String
+  fromDate        DateTime    @db.Date
+  toDate          DateTime    @db.Date
+  days            Decimal     @db.Decimal(4, 1)
+  reason          String?
+  status          LeaveStatus @default(pending)
+  decidedByUserId String?
+  decidedAt       DateTime?
+
+  @@index([tenantId, status])
+  @@index([tenantId, employeeId])
+}
+
+model LeaveBalance {
+  id         String   @id @default(cuid())
+  tenantId   String
+  employeeId String
+  employee   Employee @relation(fields: [employeeId], references: [id])
+  leaveType  String
+  year       Int
+  entitled   Decimal  @db.Decimal(4, 1)
+  used       Decimal  @default(0) @db.Decimal(4, 1)
+
+  @@unique([tenantId, employeeId, leaveType, year])
+}
+
+/// Written in the SAME transaction as the change it records.
+model AuditLog {
+  id            String       @id @default(cuid())
+  tenantId      String? // null for platform actions
+  actorUserId   String
+  action        String // "leave.approve", "attendance.correct"
+  recordType    String
+  recordId      String
+  diff          Json?
+  /// Why the change was made — required on role administration (spec 26, PRD §7 rule 6), null elsewhere.
+  reason        String?
+  /// Request metadata (spec 28), copied from the request context by `writeAudit()`. Null on rows written
+  /// before spec 28; every later row has `source` at least.
+  ip            String?
+  userAgent     String?
+  source        AuditSource?
+  correlationId String?
+  /// Set only on `sensitive.read` rows: `<actor>:<recordType>:<recordId>:<group>`. The throttle looks for a
+  /// row with the same key in the last 10 minutes, so the "one row per window" guarantee can be tested.
+  throttleKey   String?
+  createdAt     DateTime     @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, recordType, recordId, createdAt])
+  @@index([tenantId, actorUserId, createdAt])
+  @@index([tenantId, throttleKey, createdAt])
+}
+
+// ─────────── APPROVALS (spec 37) ───────────
+
+enum ApprovalChainStatus {
+  draft
+  active
+  retired
+}
+
+enum ApprovalRequestStatus {
+  pending
+  approved
+  rejected
+  sent_back
+  withdrawn
+  cancelled
+}
+
+/// `waiting`: a later step of the round, not reached yet (in nobody's inbox). `pending`: the step the request waits on.
+/// `sent_back` and `cancelled` close a step that was not decided; `escalated` hands the step to a new row (whose
+/// `escalatedFromStepId` names this one). Only `waiting` and `pending` steps ever change (a trigger).
+enum ApprovalStepStatus {
+  waiting
+  pending
+  approved
+  rejected
+  sent_back
+  skipped
+  escalated
+  cancelled
+}
+
+/// One version of the approval chain for one request type (APR-001), versioned the spec-33 way: a published version
+/// (`active`) is never edited — a change is the next version — and only `active → retired` may happen to it (a trigger
+/// in the `approvals` migration). The chain in force on a day is the active version with the latest `effectiveFrom`
+/// on or before it. A request copies the version it started with (`ApprovalRequest.chainSnapshot`), so a later
+/// version never changes a request in flight.
+model ApprovalChain {
+  id            String              @id @default(cuid())
+  tenantId      String
+  tenant        Tenant              @relation(fields: [tenantId], references: [id])
+  requestType   String
+  /// Feature 47 (resignation only, a CHECK enforces it): null is the tenant-wide company default; a department id is that
+  /// department's override, with its own version numbers and draft. A department version with no steps means "use the
+  /// company default from this date". Same-tenant by the composite foreign key.
+  departmentId  String?
+  department    Department?         @relation(fields: [tenantId, departmentId], references: [tenantId, id], onDelete: Restrict)
+  version       Int
+  /// `ApprovalChainStep[]` (packages/shared/src/approvals.ts), checked by its Zod schema on every write.
+  steps         Json
+  status        ApprovalChainStatus @default(draft)
+  /// A calendar date, no time zone.
+  effectiveFrom DateTime            @db.Date
+  changeReason  String
+  createdBy     String
+  createdAt     DateTime            @default(now())
+
+  requests ApprovalRequest[]
+
+  /// NULLS NOT DISTINCT in the migration, so the company-default scope (null) is unique too.
+  @@unique([tenantId, requestType, departmentId, version])
+  @@index([tenantId, requestType, departmentId, status])
+}
+
+/// One request going through a chain (spec 37). At most one OPEN request (`closedAt` null: pending or sent back) per
+/// `(sourceType, sourceId)`, by a partial unique index. Once closed the row and its steps are immutable (APR-006): a
+/// trigger refuses any change by the runtime roles, and no runtime role may delete either table's rows.
+model ApprovalRequest {
+  id                  String                @id @default(cuid())
+  tenantId            String
+  tenant              Tenant                @relation(fields: [tenantId], references: [id])
+  /// Picks the chain.
+  requestType         String
+  /// Picks the outcome handlers (`registerApprovalOutcome`) and names the record the request is about.
+  sourceType          String
+  sourceId            String
+  requesterEmployeeId String
+  requester           Employee              @relation(fields: [requesterEmployeeId], references: [id], onDelete: Restrict)
+  requesterUserId     String
+  status              ApprovalRequestStatus @default(pending)
+  /// The chain step index the request is on.
+  currentStep         Int                   @default(0)
+  /// Starts at 1. A resubmission after "send back" starts the next round with fresh steps and keeps the old ones.
+  round               Int                   @default(1)
+  chainId             String
+  chain               ApprovalChain         @relation(fields: [chainId], references: [id], onDelete: Restrict)
+  chainVersion        Int
+  chainSnapshot       Json
+  /// The facts conditions and the inbox need. Never a protected field (refused on submit).
+  payload             Json
+  submittedAt         DateTime              @default(now())
+  closedAt            DateTime?
+  updatedAt           DateTime              @updatedAt
+
+  steps ApprovalStep[]
+
+  @@index([tenantId, requesterUserId, status])
+  @@index([tenantId, sourceType, sourceId])
+  @@index([requesterEmployeeId])
+  @@index([chainId])
+}
+
+/// One step of one round of a request: who it was resolved to and what happened. Every decision, skip, escalation and
+/// reroute is a row of its own, so the rows ARE the history.
+model ApprovalStep {
+  id                         String             @id @default(cuid())
+  tenantId                   String
+  tenant                     Tenant             @relation(fields: [tenantId], references: [id])
+  requestId                  String
+  request                    ApprovalRequest    @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  round                      Int
+  /// The chain step it implements (0-based).
+  index                      Int
+  /// The chain step's kind (`reporting_manager`, …), or `hr_escalation` for a step HR took over.
+  kind                       String
+  /// Null only on a step nobody was resolved to (skipped by its condition, or escalated for want of an approver).
+  resolvedApproverEmployeeId String?
+  resolvedApproverUserId     String?
+  status                     ApprovalStepStatus
+  actedByUserId              String?
+  actedAt                    DateTime?
+  comment                    String?
+  /// Why the engine skipped, escalated or rerouted the step, or passed someone over — shown in the history.
+  note                       String?
+  /// When it became the step the request waits on.
+  activatedAt                DateTime?
+  dueAt                      DateTime?
+  /// Set on the step a delegate decided: the approver the step was resolved to, on whose behalf they acted (spec 38).
+  delegatedFromUserId        String?
+  escalatedFromStepId        String?
+  /// When the 50 % and 90 % reminders (NT-02) went out; each at most once (spec 38).
+  reminded50At               DateTime?
+  reminded90At               DateTime?
+  createdAt                  DateTime           @default(now())
+
+  /// The inbox query (PRD §11): pending for me, oldest first.
+  @@index([tenantId, resolvedApproverUserId, status, createdAt])
+  @@index([requestId])
+  @@index([tenantId, resolvedApproverEmployeeId, status])
+}
+
+enum DelegationKind {
+  approvals
+  permission
+}
+
+/// `active` until it ends: `ended` when its last day has passed (a job), `revoked` when its owner or HR took it back.
+enum DelegationStatus {
+  active
+  ended
+  revoked
+}
+
+/// One person lending their approver role to another for a date range (spec 38, APR-003; PRD §7 rule 4). The delegate
+/// acts on the delegator's pending steps for requests inside the DELEGATOR's scope, marked "on behalf of" in history.
+/// Dates are calendar days in the tenant's time zone, both ends inclusive. Rows are never deleted: ending and revoking
+/// change `status`, and the audit log records who, when and why.
+model Delegation {
+  id              String           @id @default(cuid())
+  tenantId        String
+  tenant          Tenant           @relation(fields: [tenantId], references: [id])
+  delegatorUserId String
+  delegator       User             @relation("DelegationDelegator", fields: [delegatorUserId], references: [id], onDelete: Restrict)
+  delegateUserId  String
+  delegate        User             @relation("DelegationDelegate", fields: [delegateUserId], references: [id], onDelete: Restrict)
+  kind            DelegationKind   @default(approvals)
+  /// Only for `kind = permission`, which is validated against the non-delegable list but has no effect yet.
+  permission      String?
+  fromDate        DateTime         @db.Date
+  toDate          DateTime         @db.Date
+  reason          String
+  status          DelegationStatus @default(active)
+  createdBy       String
+  createdAt       DateTime         @default(now())
+  endedAt         DateTime?
+  endedBy         String?
+  endReason       String?
+
+  @@index([tenantId, delegateUserId, status])
+  @@index([tenantId, delegatorUserId, status])
+}
+
+// ─────────── SELF-SERVICE PROFILE CHANGES (spec 40) ───────────
+
+/// What a self-service change is about. These are the PRD EMP-004 sensitive fields (bank, name, statutory IDs) plus the
+/// address (PRD §6.5 user story "update my address and see its approval status"); every one goes through approval.
+enum ProfileChangeKind {
+  bank_account
+  legal_name
+  statutory_id
+  address
+}
+
+/// Mirrors the approval request's outcome. Only `pending` and `sent_back` are open; the rest are final.
+enum ProfileChangeStatus {
+  pending
+  sent_back
+  approved
+  rejected
+  withdrawn
+}
+
+/// One change an employee asked for on their own record (spec 40, EMP-004). The source record of a `profile_change`
+/// approval request: nothing on the employee changes until the request is approved, then the outcome handler applies
+/// `proposed` in the same transaction as the decision. `proposed` holds account numbers, IFSC and identity numbers as
+/// `EncryptedField` JSON bound to this table and column; `summary` holds only what screens may show (masked values).
+model ProfileChange {
+  id              String              @id @default(cuid())
+  tenantId        String
+  tenant          Tenant              @relation(fields: [tenantId], references: [id])
+  employeeId      String
+  employee        Employee            @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  requesterUserId String
+  kind            ProfileChangeKind
+  /// For `statutory_id` only: which identifier.
+  statutoryType   StatutoryIdType?
+  proposed        Json
+  summary         Json
+  status          ProfileChangeStatus @default(pending)
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  decidedAt       DateTime?
+
+  @@index([tenantId, employeeId, status])
+}
+
+enum ResignationStatus {
+  pending
+  sent_back
+  accepted
+  rejected
+  withdrawn
+}
+
+enum ResignationDecision {
+  none
+  waiver
+  buyout
+  declined
+}
+
+/// Employee-owned request; approval history lives in ApprovalRequest/ApprovalStep.
+model Resignation {
+  id                       String              @id @default(cuid())
+  tenantId                 String
+  tenant                   Tenant              @relation(fields: [tenantId], references: [id])
+  employeeId               String
+  employee                 Employee            @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  requesterUserId          String
+  submittedOn              DateTime            @db.Date
+  category                 String
+  reason                   String
+  preferredLastWorkingDay  DateTime?           @db.Date
+  proposedLastWorkingDay   DateTime            @db.Date
+  agreedLastWorkingDay     DateTime?           @db.Date
+  noticeLength             Int
+  noticeUnit               String
+  noticeSource             String
+  policyVersionId          String?
+  policyVersion            Int?
+  shortfallDays            Int                 @default(0)
+  requestedDecision        ResignationDecision @default(none)
+  finalDecision            ResignationDecision?
+  adjustmentReason         String?
+  status                   ResignationStatus   @default(pending)
+  approvalRequestId        String?             @unique
+  exitEmploymentEventId    String?             @unique
+  createdAt                DateTime            @default(now())
+  updatedAt                DateTime            @updatedAt
+  decidedAt                DateTime?
+
+  @@index([tenantId, status, submittedOn])
+  @@index([tenantId, employeeId, createdAt])
+}
+
+// ─────────── POLICY CONFIGURATION (spec 33) ───────────
+
+/// One version of one policy type's configuration (PLT-007). Published versions are never edited: changing a policy
+/// creates the next version with a later `effectiveFrom` and closes the previous one the day before. The database
+/// refuses overlapping published ranges for the same scope (an exclusion constraint) and refuses to change or delete
+/// a published row (a trigger) — both hand-written in the `policy_versions` migration, which Prisma cannot express.
+/// `policyType` is a free string on purpose: the types are registered in code (`lib/policy/registry.ts`), each with a
+/// typed schema for `config`.
+model PolicyVersion {
+  id            String              @id @default(cuid())
+  tenantId      String
+  tenant        Tenant              @relation(fields: [tenantId], references: [id])
+  policyType    String
+  scopeType     PolicyScopeType     @default(none)
+  /// The entity, branch or group id; empty for `none` (a non-null column so the unique key below holds for tenant-wide rows too).
+  scopeId       String              @default("")
+  version       Int
+  /// Calendar dates, no time zone: a policy takes effect on a day, not at an instant.
+  effectiveFrom DateTime            @db.Date
+  effectiveTo   DateTime?           @db.Date // null = open-ended
+  config        Json
+  status        PolicyVersionStatus @default(draft)
+  changeReason  String
+  createdBy     String
+  approvedBy    String?
+  createdAt     DateTime            @default(now())
+
+  @@unique([tenantId, policyType, scopeType, scopeId, version])
+  @@index([tenantId, policyType])
+}
+
+/// A closed attendance or payroll period (PLT-007: closed periods are immutable). Created now so the rule can be
+/// tested; attendance (Phase 2) and payroll (Phase 3) write to it. `legalEntityId` null = every entity of the tenant.
+/// A reopened lock keeps its row (`reopenedAt`, `reopenReason`) and stops protecting its period.
+model PeriodLock {
+  id            String         @id @default(cuid())
+  tenantId      String
+  tenant        Tenant         @relation(fields: [tenantId], references: [id])
+  legalEntityId String?
+  legalEntity   LegalEntity?   @relation(fields: [legalEntityId], references: [id], onDelete: Restrict)
+  kind          PeriodLockKind
+  periodStart   DateTime       @db.Date
+  periodEnd     DateTime       @db.Date
+  lockedBy      String
+  lockedAt      DateTime       @default(now())
+  reopenedAt    DateTime?
+  reopenReason  String?
+
+  @@index([tenantId, kind, periodEnd])
+}
+
+// ─────────── BACKGROUND JOBS (spec 29) ───────────
+
+/// The database-backed queue (PRD §14). A tenant job carries its `tenantId` and its handler runs inside that
+/// tenant's context; a platform job (`tenantId` null) is visible only to `hrms_platform`. Written by `enqueue()`
+/// inside the caller's transaction, claimed and updated only by the worker (`hrms_platform`).
+model Job {
+  id             String    @id @default(cuid())
+  tenantId       String?
+  tenant         Tenant?   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  type           String
+  payload        Json
+  status         JobStatus @default(queued)
+  /// UTC. A queued job runs at or after this; a `failed` job is retried at or after it.
+  runAt          DateTime  @default(now())
+  /// Attempts started so far (incremented when a worker claims the job).
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5)
+  lockedAt       DateTime?
+  lockedBy       String?
+  lastError      String?
+  /// Globally unique, and namespaced by tenant inside `enqueue()` so one tenant's key can neither collide with
+  /// nor reveal another's.
+  idempotencyKey String?   @unique
+  createdAt      DateTime  @default(now())
+  finishedAt     DateTime?
+
+  @@index([status, runAt])
+  @@index([tenantId])
+}
+
+/// A tenant's import attempt. Raw row payloads are encrypted and erased after commit/cancel; batch metadata stays for audit.
+model ImportBatch {
+  id             String            @id @default(cuid())
+  tenantId       String
+  tenant         Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  uploadedBy     String
+  uploader       User              @relation("ImportUploader", fields: [uploadedBy], references: [id], onDelete: Restrict)
+  kind           ImportKind
+  status         ImportBatchStatus @default(uploaded)
+  mode           String            @default("all_or_nothing")
+  fileName       String
+  fileHash       String
+  totalRows      Int               @default(0)
+  validRows      Int               @default(0)
+  invalidRows    Int               @default(0)
+  importedRows   Int               @default(0)
+  skippedRows    Int               @default(0)
+  nullCounts     Json              @default("{}")
+  failureMessage String?
+  createdAt      DateTime          @default(now())
+  validatedAt    DateTime?
+  committedAt    DateTime?
+  cancelledAt    DateTime?
+  /// When the batch last changed status: the staging-retention clock (30 days for uploaded, validated and failed
+  /// batches). Set on every status transition.
+  stateChangedAt DateTime          @default(now())
+  rows           ImportRow[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, uploadedBy, createdAt])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, status, stateChangedAt])
+}
+
+/// Encrypted staged row values; validation errors are non-sensitive field/row explanations.
+model ImportRow {
+  id            String          @id @default(cuid())
+  tenantId      String
+  batchId       String
+  rowNumber     Int
+  encryptedData Json
+  errors        Json            @default("[]")
+  status        ImportRowStatus @default(valid)
+  employeeId    String?
+  createdAt     DateTime        @default(now())
+  tenant        Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  batch         ImportBatch     @relation(fields: [tenantId, batchId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, batchId, rowNumber])
+  @@index([tenantId, batchId, status, rowNumber])
+}
+
+/// Recurring work: the scheduler tick turns every due row into a `Job` (daily scans, retention, the quarterly
+/// access-review reminder). No payload — a scheduled job's payload is `{}`.
+model JobSchedule {
+  id        String    @id @default(cuid())
+  tenantId  String?
+  tenant    Tenant?   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  type      String
+  /// Five-field cron (minute hour day-of-month month day-of-week), evaluated in `timezone`.
+  cron      String
+  /// IANA zone the cron is read in.
+  timezone  String
+  lastRunAt DateTime?
+  enabled   Boolean   @default(true)
+  createdAt DateTime  @default(now())
+
+  @@index([tenantId])
+  @@index([enabled])
+}
+
+/// One row per running worker process, refreshed on every scheduler tick. The worker is its own process, so
+/// `/health/worker` on the API cannot see its memory — this is how it learns when the last tick happened.
+/// Platform-only: no tenantId, no grant to `hrms_app`.
+model WorkerHeartbeat {
+  workerId   String   @id
+  startedAt  DateTime
+  lastTickAt DateTime
+}
+
+// ─────────── NOTIFICATIONS (spec 30) ───────────
+
+/// One notice for one user. The inbox is these rows; an email, when there is one, is a `NotificationDelivery`
+/// pointing back here. `title`/`body` are the in-app text rendered when it was created; the email is rendered
+/// again when it is sent, from `data` (only whitelisted variables, never a salary figure).
+model Notification {
+  id        String               @id @default(cuid())
+  tenantId  String
+  tenant    Tenant               @relation(fields: [tenantId], references: [id])
+  userId    String
+  user      User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  /// `NT-01` … — the key into `notification-types.ts`.
+  type      String
+  category  NotificationCategory
+  title     String
+  body      String
+  /// A path inside the app (`/core-hr/employees/…`), never a full URL and never carrying a token.
+  link      String?
+  data      Json?
+  /// Shown in the inbox. False when the type has no in-app channel (NT-05) or the recipient turned in-app off
+  /// for a type that allows it — the row still exists so an email delivery has something to point at.
+  inApp     Boolean              @default(true)
+  readAt    DateTime?
+  createdAt DateTime             @default(now())
+
+  deliveries NotificationDelivery[]
+
+  @@index([tenantId, userId, readAt, createdAt])
+}
+
+/// One user's choice for one type OR one category (exactly one of the two is set — a CHECK in the migration),
+/// and at most one row per user per type/category (two partial unique indexes). A type row beats a
+/// category row beats the default (both on). Mandatory categories cannot hold an "off" — the service refuses.
+model NotificationPreference {
+  id        String                @id @default(cuid())
+  tenantId  String
+  tenant    Tenant                @relation(fields: [tenantId], references: [id])
+  userId    String
+  user      User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
+  type      String?
+  category  NotificationCategory?
+  inApp     Boolean               @default(true)
+  email     Boolean               @default(true)
+  /// Unused. Spec 30 reserved them for quiet hours, but a row here is about one type or category (the CHECK), so a
+  /// per-user window could not live here: spec 45 keeps it in `NotificationUserSetting`. Left in place (no destructive
+  /// migration); removing them is a later clean-up.
+  quietFrom String?
+  quietTo   String?
+  updatedAt DateTime              @updatedAt
+
+  @@index([tenantId, userId])
+}
+
+/// The delivery log (NTF-005): one row per email attempted for a notification.
+model NotificationDelivery {
+  id                String              @id @default(cuid())
+  tenantId          String
+  tenant            Tenant              @relation(fields: [tenantId], references: [id])
+  notificationId    String
+  notification      Notification        @relation(fields: [notificationId], references: [id], onDelete: Restrict)
+  channel           NotificationChannel
+  status            DeliveryStatus      @default(queued)
+  attempts          Int                 @default(0)
+  lastError         String?
+  providerMessageId String?
+  sentAt            DateTime?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  /// Spec 45: when quiet hours held this email, the instant they end (its job's `runAt`). Fixed when it was raised.
+  heldUntil         DateTime?
+  /// Spec 45: a low-priority email routed to the recipient's daily digest instead of its own job.
+  digestPending     Boolean             @default(false)
+  /// The digest it went into — at most one (a delivery is linked once, by a conditional update).
+  digestId          String?
+  digest            NotificationDigest? @relation(fields: [digestId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, status, createdAt])
+  @@index([notificationId])
+  @@index([tenantId, digestPending, digestId, createdAt])
+}
+
+/// One user's own quiet hours and digest choice (spec 45). Absent = the company's defaults.
+model NotificationUserSetting {
+  id            String         @id @default(cuid())
+  tenantId      String
+  tenant        Tenant         @relation(fields: [tenantId], references: [id])
+  userId        String
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  quietMode     QuietHoursMode @default(company)
+  /// "HH:MM", tenant time; set only for `custom`.
+  quietFrom     String?
+  quietTo       String?
+  /// Null = the company default (`Tenant.notifyDigestDefault`).
+  digestEnabled Boolean?
+  updatedAt     DateTime       @updatedAt
+
+  @@unique([tenantId, userId])
+}
+
+/// One daily digest email for one user (NTF-003). Unique per user per tenant-local day, so a rerun of the digest
+/// job, or two workers at once, can create it only once; its low-priority deliveries point at it.
+model NotificationDigest {
+  id                String         @id @default(cuid())
+  tenantId          String
+  tenant            Tenant         @relation(fields: [tenantId], references: [id])
+  userId            String
+  user              User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  /// YYYY-MM-DD in the tenant's time zone.
+  localDate         String
+  itemCount         Int
+  status            DeliveryStatus @default(queued)
+  attempts          Int            @default(0)
+  lastError         String?
+  providerMessageId String?
+  /// When it may be sent: the digest time, or the end of the user's quiet hours if that time falls inside them.
+  sendAfter         DateTime
+  sentAt            DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  deliveries NotificationDelivery[]
+
+  @@unique([tenantId, userId, localDate])
+  @@index([tenantId, status])
+}
+
+/// A tenant's own wording for one type on one channel (NTF-001 `[Config]`). Defaults live in code; a row here
+/// replaces them. Only whitelisted variables may appear — checked when it is saved. For `in_app`, `subject` is the title.
+model NotificationTemplateOverride {
+  id        String              @id @default(cuid())
+  tenantId  String
+  tenant    Tenant              @relation(fields: [tenantId], references: [id])
+  type      String
+  channel   NotificationChannel
+  subject   String
+  body      String
+  updatedBy String
+  updatedAt DateTime            @updatedAt
+
+  @@unique([tenantId, type, channel])
+}
+
+// ─────────── ONBOARDING AND MODULE TASKS (spec 46) ───────────
+
+/// Which joiners an onboarding template is for. The most specific match wins: designation, department, legal entity,
+/// then the company-wide default. Matches are never merged.
+enum OnboardingMatchType {
+  all
+  entity
+  department
+  designation
+}
+
+/// `draft` has no authority and is the only editable state; `published` is the one version in use; `superseded` was
+/// published and replaced. A published or superseded version never changes (a database trigger).
+enum OnboardingTemplateVersionStatus {
+  draft
+  published
+  superseded
+}
+
+/// A tenant's onboarding template (ONB-002 `[Config]`). The items live on its versions. One live template per match
+/// target (a partial unique index in the migration). Never deleted: `archivedAt` takes it out of matching.
+model OnboardingTemplate {
+  id         String              @id @default(cuid())
+  tenantId   String
+  tenant     Tenant              @relation(fields: [tenantId], references: [id])
+  name       String
+  matchType  OnboardingMatchType
+  /// The legal entity, department or designation id; null for `all`.
+  matchId    String?
+  archivedAt DateTime?
+  createdBy  String
+  createdAt  DateTime            @default(now())
+  updatedAt  DateTime            @updatedAt
+
+  versions OnboardingTemplateVersion[]
+
+  @@index([tenantId, matchType])
+}
+
+/// One version of a template's items (spec 33's way: a version in use is never edited; a change publishes a new
+/// version, and bundles already created keep their own copies of the items). `items` is the shared
+/// `onboardingTemplateItemsSchema` array.
+model OnboardingTemplateVersion {
+  id           String                          @id @default(cuid())
+  tenantId     String
+  tenant       Tenant                          @relation(fields: [tenantId], references: [id])
+  templateId   String
+  template     OnboardingTemplate              @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  version      Int
+  status       OnboardingTemplateVersionStatus @default(draft)
+  items        Json
+  changeReason String?
+  createdBy    String
+  createdAt    DateTime                        @default(now())
+  updatedAt    DateTime                        @updatedAt
+  publishedBy  String?
+  publishedAt  DateTime?
+
+  @@unique([templateId, version])
+  @@index([tenantId, templateId, status])
+}
+
+/// Where a joining stands (AU-07). `pending` until HR confirms; `cancelled` is a no-show (with an exit event).
+enum JoiningStatus {
+  pending
+  confirmed
+  cancelled
+}
+
+/// One joining of one employee (spec 46). Opened when an employee is added with a joining date after today. The joining
+/// date itself is never stored here: it is the employee's `join` event (spec 35), read every time.
+model EmployeeJoining {
+  id                String        @id @default(cuid())
+  tenantId          String
+  tenant            Tenant        @relation(fields: [tenantId], references: [id])
+  employeeId        String        @unique
+  employee          Employee      @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  status            JoiningStatus @default(pending)
+  confirmedAt       DateTime?
+  confirmedBy       String?
+  cancelledAt       DateTime?
+  cancelledBy       String?
+  cancelReason      String?
+  /// The template version whose items became the bundle; null when no template matched.
+  templateVersionId String?
+  /// Set once the day-one step (probation end date) ran for a confirmed joining whose date has come.
+  dayOneAppliedAt   DateTime?
+  createdBy         String
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  formItems JoiningFormItem[]
+
+  @@index([tenantId, status])
+}
+
+/// ONB-001: verification status of one joining-form section or mandatory document.
+enum JoiningItemStatus {
+  not_started
+  submitted
+  verified
+  returned
+}
+
+/// The verification state of one item of a joining form. The data itself lives where it always does (the employee
+/// record, `BankAccount`, `StatutoryIdentifier`, `Document`); this row holds only its status. `itemKey` is a section
+/// key (`personal`, `contact`, `addresses`, `education`, `emergency_contacts`, `dependents`, `bank`, `statutory`) or
+/// `document:<typeId>`. A missing row is `not_started`.
+model JoiningFormItem {
+  id                   String            @id @default(cuid())
+  tenantId             String
+  tenant               Tenant            @relation(fields: [tenantId], references: [id])
+  joiningId            String
+  joining              EmployeeJoining   @relation(fields: [joiningId], references: [id], onDelete: Restrict)
+  employeeId           String
+  itemKey              String
+  status               JoiningItemStatus @default(not_started)
+  /// The `pending` bank account the joiner entered; it becomes the primary only when HR verifies it.
+  pendingBankAccountId String?
+  submittedAt          DateTime?
+  verifiedAt           DateTime?
+  verifiedBy           String?
+  returnedAt           DateTime?
+  returnedBy           String?
+  returnReason         String?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  @@unique([joiningId, itemKey])
+  @@index([tenantId, status])
+}
+
+enum TaskStatus {
+  open
+  done
+  cancelled
+}
+
+/// Who a task belongs to. `user`: named users. `role_pool`: every holder of a role whose assignment reaches the subject,
+/// resolved when the task was created. `joiner`: the subject employee's own login, whoever it is.
+enum TaskOwnerType {
+  user
+  role_pool
+  joiner
+}
+
+/// A set of tasks one module event created together (AU-07: the onboarding bundle of a joining confirmation).
+/// Unique per source, which is what makes creating it idempotent.
+model TaskBundle {
+  id                String   @id @default(cuid())
+  tenantId          String
+  tenant            Tenant   @relation(fields: [tenantId], references: [id])
+  sourceType        String
+  sourceId          String
+  subjectEmployeeId String
+  subject           Employee @relation(fields: [subjectEmployeeId], references: [id], onDelete: Restrict)
+  title             String
+  templateVersionId String?
+  createdBy         String
+  createdAt         DateTime @default(now())
+
+  tasks Task[]
+
+  @@unique([tenantId, sourceType, sourceId])
+}
+
+/// TSK-006: a task a module created (never a free-form one; manual tasks are TSK-001, P2). Written only through
+/// `createTasks(tx, ...)`. A task names its subject and its item, never a protected field. Unique per (source, item),
+/// so re-running the module never duplicates it. `reminderSentAt` / `overdueNotifiedAt` make NT-19's reminders once
+/// per task.
+model Task {
+  id                String        @id @default(cuid())
+  tenantId          String
+  tenant            Tenant        @relation(fields: [tenantId], references: [id])
+  bundleId          String?
+  bundle            TaskBundle?   @relation(fields: [bundleId], references: [id], onDelete: Restrict)
+  sourceType        String
+  sourceId          String
+  itemKey           String
+  subjectEmployeeId String
+  subject           Employee      @relation(fields: [subjectEmployeeId], references: [id], onDelete: Restrict)
+  title             String
+  description       String?
+  ownerType         TaskOwnerType
+  /// The role of a `role_pool` task (shown as the owner); null otherwise.
+  ownerRoleId       String?
+  /// Who may see and complete it: the named user or the pool's members. Empty for `joiner` (resolved from the subject).
+  ownerUserIds      String[]
+  /// Set when the owner fell back to HR because nobody could take it (an empty pool, a joiner with no manager).
+  ownerFallback     Boolean       @default(false)
+  dueDate           DateTime?     @db.Date
+  reminderLeadDays  Int           @default(0)
+  status            TaskStatus    @default(open)
+  completedBy       String?
+  completedAt       DateTime?
+  note              String?
+  cancelledAt       DateTime?
+  cancelledBy       String?
+  cancelReason      String?
+  reminderSentAt    DateTime?
+  overdueNotifiedAt DateTime?
+  createdBy         String
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  @@unique([tenantId, sourceType, sourceId, itemKey])
+  @@index([tenantId, status, dueDate])
+  @@index([tenantId, subjectEmployeeId])
+  @@index([bundleId])
+}
