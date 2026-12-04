@@ -50,3 +50,16 @@ Attendance needs to know which days are holidays before it can call anyone absen
 6. Non-`holiday:manage` user → 403 on the tab and the API; another tenant's calendar id → 404; audit rows written
 7. All five states, 390px, keyboard
 8. `npm run test`, `test:integration`, `lint`, `build` pass
+
+## Implementation notes (2026-12-04, local; owner-approved 2026-12-04, uncommitted)
+
+Status and evidence: `context/spec-48-progress.md`. Decisions: `context/decisions-made.md` 48-1 … 48-25 (48-1, 48-3, 48-10, 48-11, 48-19 approved by the owner on 2026-12-04). Neon / cloud verification is deferred (48-23); floating holidays are spec 57, so LVE-007 stays Partial.
+
+- **Model:** `HolidayCalendar` (name, year, `optionalAllowance`, draft | published), `Holiday`, `HolidayCalendarAssignment` (the spec's `HolidayCalendarBranch`; `branchId` null = the company default; effective-dated so history resolves), `EmployeeOptionalHoliday` (picks; never deleted). Every value is the tenant's configuration — no company's dates, counts or groups are in code.
+- **Resolution:** placement on the date (spec 35) → the branch's published calendar on that date → else the published company default → else *not configured* (`calendarId: null`, which attendance must not read as a working day). A transfer switches calendars on its effective date.
+- **Eligibility:** the `optional_holiday_eligibility` policy type (all, or selected departments / designations on the holiday's date), edited company-wide on the Holidays tab; versioned and audited by the policy engine.
+- **Consumption:** per employee and calendar year across every branch; never reset by a transfer; a pick on date D needs active picks in D's year < the allowance of the calendar applying on D. No approval. Pick and cancel strictly before the date.
+- **Changes and locks:** drafts change nobody and publish nothing. A published change is refused inside a locked period (naming it), refused while it would invalidate future picks (HR revokes them first, with a reason the employee sees), and publishes `holiday.changed` (a job in the same transaction; no listeners until 53 / 60).
+- **API:** `/api/holidays` — HR routes `holiday:manage` in module `attendance`; the employee's own routes under `/me` need only a session. Documented at `/api/docs` (tag `holidays`).
+- **CSV:** `date,name,kind[,note]`, spec 41's parser; preview lists row, column and reason and writes nothing; confirm re-validates under lock with the preview's fingerprint, all or nothing, never overwrites or publishes.
+- **Service for other modules:** `holidayFor(employeeId, date)`, `holidaysBetween(employeeId, from, to)` (≤ 732 days, fixed number of queries), `onHolidayChanged(listener)` — exported from `apps/api/src/modules/holidays/index.ts`. Never query the holiday tables directly.

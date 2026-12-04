@@ -70,6 +70,8 @@ export const PRD_PHASE1_PINNED: Partial<Record<Permission, ExpectedScopes>> = {
   // Organization Admin (all) and HR Executive (department). Owner sign-off pending with the rest of this map.
   "onboarding:configure": { super_admin: "all", hr_admin: "all" },
   "onboarding:manage": { organization_admin: "all", hr_admin: "all", hr_executive: "department" },
+  // Spec 48 / PRD §7 "G (HR policies)": holiday calendars for Super Admin and HR Admin only.
+  "holiday:manage": { super_admin: "all", hr_admin: "all" },
   "field:salary:write": { payroll_admin: "all" },
   "field:bank:write": { payroll_admin: "all" },
   "field:statutory_id:write": { hr_admin: "all" },

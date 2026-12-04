@@ -21,6 +21,7 @@ import { IMPORT_STAGING_PURGE_JOB_TYPE } from "../modules/core-hr/import-retenti
 import { purgeImportStaging } from "../modules/core-hr/import-retention.js";
 import { ONBOARDING_TASK_SCAN_JOB_TYPE } from "../modules/onboarding/onboarding-schedules.js";
 import { runOnboardingTaskScan } from "../modules/onboarding/task-scan.js";
+import { HOLIDAY_CHANGED_JOB_TYPE, deliverHolidayChanged, holidayChangedPayloadSchema } from "../modules/holidays/holiday-events.js";
 import { MAX_JOB_TIMEOUT_MS, registerJob } from "./registry.js";
 
 let registered = false;
@@ -157,6 +158,17 @@ export const registerJobHandlers = (): void => {
     timeoutMs: 5 * 60_000,
     handler: async () => {
       await purgeImportStaging();
+    },
+  });
+
+  // Spec 48: `holiday.changed`, written in the transaction of the change. Calls the listeners attendance (53) and leave
+  // (60) register; none exist yet, so it completes at once. At least once: listeners recompute, they never apply deltas.
+  registerJob(HOLIDAY_CHANGED_JOB_TYPE, {
+    schema: holidayChangedPayloadSchema,
+    idempotent: true,
+    timeoutMs: 5 * 60_000,
+    handler: async (payload) => {
+      await deliverHolidayChanged(payload);
     },
   });
 };

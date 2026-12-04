@@ -58,6 +58,49 @@ export type IsolationContext = {
   unique: (prefix: string) => string;
 };
 
+// Spec 48: fresh holiday rows of tenant A's, so the sweep's concurrent variants never share one.
+const HOLIDAYS = "/api/holidays";
+let holidayDay = 0;
+const freshHolidayCalendar = async (ctx: IsolationContext, options: { year?: number; status?: "draft" | "published" } = {}) =>
+  ownerPrisma.holidayCalendar.create({
+    data: {
+      tenantId: ctx.a.tenant.id,
+      name: ctx.unique("fresh-calendar"),
+      year: options.year ?? 2031,
+      optionalAllowance: 2,
+      status: options.status ?? "draft",
+      ...(options.status === "published" ? { publishedAt: new Date(), publishedBy: ctx.a.admin.id } : {}),
+      createdBy: ctx.a.admin.id,
+    },
+  });
+const freshHoliday = async (ctx: IsolationContext, kind: "mandatory" | "optional" = "mandatory", status: "draft" | "published" = "draft") => {
+  const calendar = await freshHolidayCalendar(ctx, { year: 2031, status });
+  holidayDay = (holidayDay % 300) + 1;
+  const date = new Date(Date.UTC(2031, 0, holidayDay));
+  const holiday = await ownerPrisma.holiday.create({
+    data: { tenantId: ctx.a.tenant.id, calendarId: calendar.id, date, name: ctx.unique("fresh-holiday"), kind, createdBy: ctx.a.admin.id },
+  });
+  return { calendar, holiday };
+};
+const freshAssignment = async (ctx: IsolationContext) => {
+  const calendar = await freshHolidayCalendar(ctx);
+  return ownerPrisma.holidayCalendarAssignment.create({
+    data: {
+      tenantId: ctx.a.tenant.id, calendarId: calendar.id, branchId: ctx.a.rows.branch.id,
+      effectiveFrom: new Date("2031-01-01T00:00:00.000Z"), effectiveTo: new Date("2031-12-31T00:00:00.000Z"), createdBy: ctx.a.admin.id,
+    },
+  });
+};
+const freshPick = async (ctx: IsolationContext) => {
+  const { calendar, holiday } = await freshHoliday(ctx, "optional", "published");
+  return ownerPrisma.employeeOptionalHoliday.create({
+    data: {
+      tenantId: ctx.a.tenant.id, employeeId: ctx.a.rows.employee.id, holidayId: holiday.id, holidayName: holiday.name,
+      calendarId: calendar.id, date: holiday.date, pickedBy: ctx.a.admin.id,
+    },
+  });
+};
+
 export type Probe = { path: string; body?: unknown };
 export type OwnProbe = Probe & { status: number };
 type Maybe<T> = T | Promise<T>;
@@ -451,6 +494,64 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
   "PUT /api/resignations/employees/:id/notice-override": { kind: "tenant", module: "core_hr", permission: "employee:write",
     foreign: (ctx) => ({ path: `/api/resignations/employees/${ctx.b.rows.employee.id}/notice-override`, body: { duration: null } }),
     own: (ctx) => ({ path: `/api/resignations/employees/${ctx.a.rows.employee.id}/notice-override`, body: { duration: null }, status: 200 }) },
+  // ── holiday calendars (spec 48) ──
+  [`GET ${HOLIDAYS}/options`]: { kind: "tenant", module: "attendance", permission: "holiday:manage", own: () => ({ path: `${HOLIDAYS}/options`, status: 200 }) },
+  [`GET ${HOLIDAYS}/calendars`]: { kind: "tenant", module: "attendance", permission: "holiday:manage", own: () => ({ path: `${HOLIDAYS}/calendars?year=2030`, status: 200 }) },
+  [`POST ${HOLIDAYS}/calendars`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    own: (ctx) => ({ path: `${HOLIDAYS}/calendars`, body: { name: ctx.unique("calendar"), year: 2031, optionalAllowance: 2 }, status: 201 }) },
+  [`GET ${HOLIDAYS}/calendars/:id`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}` }),
+    own: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.a.rows.holidayCalendar.id}`, status: 200 }) },
+  [`PATCH ${HOLIDAYS}/calendars/:id`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}`, body: { optionalAllowance: 3 } }),
+    own: async (ctx) => ({ path: `${HOLIDAYS}/calendars/${(await freshHolidayCalendar(ctx)).id}`, body: { optionalAllowance: 3 }, status: 200 }) },
+  [`POST ${HOLIDAYS}/calendars/:id/publish`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}/publish` }),
+    own: async (ctx) => ({ path: `${HOLIDAYS}/calendars/${(await freshHolidayCalendar(ctx)).id}/publish`, status: 200 }) },
+  [`POST ${HOLIDAYS}/calendars/:id/copy`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}/copy`, body: { name: ctx.unique("copy"), year: 2032 } }),
+    own: async (ctx) => ({ path: `${HOLIDAYS}/calendars/${(await freshHoliday(ctx)).calendar.id}/copy`, body: { name: ctx.unique("copy"), year: 2032 }, status: 201 }) },
+  [`POST ${HOLIDAYS}/calendars/:id/holidays`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}/holidays`, body: { date: "2030-06-01", name: "Probe", kind: "mandatory" } }),
+    own: async (ctx) => ({ path: `${HOLIDAYS}/calendars/${(await freshHolidayCalendar(ctx)).id}/holidays`, body: { date: "2031-06-01", name: "Probe", kind: "mandatory" }, status: 201 }) },
+  [`POST ${HOLIDAYS}/calendars/:id/assignments`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}/assignments`, body: { branchId: null } }),
+    foreignRefs: async (ctx) => [{ path: `${HOLIDAYS}/calendars/${(await freshHolidayCalendar(ctx)).id}/assignments`, body: { branchId: ctx.b.rows.branch.id } }],
+    own: async (ctx) => ({ path: `${HOLIDAYS}/calendars/${(await freshHolidayCalendar(ctx)).id}/assignments`, body: { branchId: ctx.a.rows.branch.id }, status: 201 }) },
+  [`GET ${HOLIDAYS}/calendars/:id/picks`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}/picks` }),
+    own: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.a.rows.holidayCalendar.id}/picks`, status: 200 }) },
+  // The sweep's client sends JSON, so the import routes answer it 400 (upload a CSV); the calendar is looked up first,
+  // so tenant B's id is still a 404. holidays-routes.int.test.ts sends real CSV files.
+  [`POST ${HOLIDAYS}/calendars/:id/import/preview`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}/import/preview` }),
+    own: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.a.rows.holidayCalendar.id}/import/preview`, status: 400 }) },
+  [`POST ${HOLIDAYS}/calendars/:id/import/confirm`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}/import/confirm` }),
+    own: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.a.rows.holidayCalendar.id}/import/confirm`, status: 400 }) },
+  [`PATCH ${HOLIDAYS}/holidays/:id`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/holidays/${ctx.b.rows.holiday.id}`, body: { name: "Renamed" } }),
+    own: async (ctx) => ({ path: `${HOLIDAYS}/holidays/${(await freshHoliday(ctx)).holiday.id}`, body: { name: "Renamed" }, status: 200 }) },
+  [`DELETE ${HOLIDAYS}/holidays/:id`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/holidays/${ctx.b.rows.holiday.id}` }),
+    own: async (ctx) => ({ path: `${HOLIDAYS}/holidays/${(await freshHoliday(ctx)).holiday.id}`, status: 200 }) },
+  [`PATCH ${HOLIDAYS}/assignments/:id`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/assignments/${ctx.b.rows.holidayCalendarAssignment.id}`, body: { effectiveTo: null } }),
+    own: async (ctx) => ({ path: `${HOLIDAYS}/assignments/${(await freshAssignment(ctx)).id}`, body: { effectiveTo: null }, status: 200 }) },
+  [`POST ${HOLIDAYS}/picks/:id/revoke`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/picks/${ctx.b.rows.employeeOptionalHoliday.id}/revoke`, body: { reason: "Probe reason" } }),
+    own: async (ctx) => ({ path: `${HOLIDAYS}/picks/${(await freshPick(ctx)).id}/revoke`, body: { reason: "Probe reason" }, status: 200 }) },
+  [`GET ${HOLIDAYS}/me`]: { kind: "tenant-session", own: () => ({ path: `${HOLIDAYS}/me?year=2030`, status: 200 }) },
+  [`GET ${HOLIDAYS}/me/upcoming`]: { kind: "tenant-session", own: () => ({ path: `${HOLIDAYS}/me/upcoming`, status: 200 }) },
+  // The admin's own employee has no branch calendar, so picking tenant A's seeded optional holiday is refused (400);
+  // tenant B's holiday id is a 404.
+  [`POST ${HOLIDAYS}/me/picks`]: { kind: "tenant-session",
+    foreignRefs: (ctx) => [{ path: `${HOLIDAYS}/me/picks`, body: { holidayId: ctx.b.rows.holiday.id } }],
+    own: (ctx) => ({ path: `${HOLIDAYS}/me/picks`, body: { holidayId: ctx.a.rows.holiday.id }, status: 400 }) },
+  // Tenant A's seeded pick is another employee's: 404, exactly like tenant B's.
+  [`POST ${HOLIDAYS}/me/picks/:id/cancel`]: { kind: "tenant-session",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/me/picks/${ctx.b.rows.employeeOptionalHoliday.id}/cancel` }),
+    own: (ctx) => ({ path: `${HOLIDAYS}/me/picks/${ctx.a.rows.employeeOptionalHoliday.id}/cancel`, status: 404 }) },
   // ── auth ────────────────────────────────────────────────────────────────────────────────────
   "POST /api/auth/login": { kind: "public" },
   "POST /api/auth/refresh": { kind: "public" },
@@ -1620,6 +1721,8 @@ export const PERMISSION_ROUTES: Record<Permission, PermissionRoute | null> = {
   "approval:configure": { method: "GET", path: `${APPROVALS}/delegations?scope=all`, selfStatus: 403 },
   // Spec 33: the Policies tab.
   "policy:configure": { method: "GET", path: `${SETTINGS}/policies`, selfStatus: 403 },
+  // Spec 48: the Holidays tab's options (branches, departments, designations).
+  "holiday:manage": { method: "GET", path: "/api/holidays/options", selfStatus: 403 },
   // Spec 46: Settings → Onboarding (templates) and Core HR → Onboarding (joinings).
   "onboarding:configure": { method: "GET", path: "/api/onboarding/templates", selfStatus: 403 },
   "onboarding:manage": { method: "GET", path: "/api/onboarding/joiners", selfStatus: 403 },

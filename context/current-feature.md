@@ -30,6 +30,10 @@ In Progress — **implemented and locally verified; not committed, not merged, n
 
 In Progress — **implemented and locally verified; not committed, migration not applied to `hrms_dev`/Neon, not browser-tested, not accepted.** Pre-joining access gate (central, after MFA), `/ess/joining`, `/tasks`, `/core-hr/onboarding`, `/settings/onboarding`, versioned onboarding templates, task bundles on joining confirmation, cancellation, NT-19 reminders, `probation_period` policy. Status, test evidence and open items: `context/spec-46-progress.md`; decisions 46-1…46-17 (several OPEN for the owner, incl. the AU-07/ONB-003 and NT-19 PRD deviations).
 
+## Spec 48 — Holiday calendars per location
+
+In Progress — **locally implemented, verified on local PostgreSQL and owner-approved (2026-12-04: 48-1, 48-3, 48-10, 48-11, 48-19); not committed, pushed or merged — awaiting permission to commit. Neon / cloud deployment verification is intentionally deferred to the cloud deployment phase (48-23) and has not been run. LVE-007 stays Partial (floating holidays, spec 57).** Branch `feature/48-holiday-calendars`. Tenant-configured calendars per year (mandatory and optional holidays, configurable optional allowance, policy-based eligibility), branch and company-default assignments with history, publication, copy from last year, CSV import with preview and confirm, ESS picks and cancellation, lock protection, `holiday.changed`, and the `holidayFor` / `holidaysBetween` service. Screens: `/attendance/settings` → Holidays (`holiday:manage`) and `/ess/leave` → Holidays. Status, evidence and open items: `context/spec-48-progress.md`; decisions 48-1 … 48-25 (OPEN: 48-1, 48-3, 48-10, 48-11, 48-19).
+
 ## Notes
 
 <!-- Any extra notes -->
