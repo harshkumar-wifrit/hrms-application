@@ -36,9 +36,13 @@ import {
   parsePolicyConfig,
   policyJsonSchema,
   type PolicyConfig,
+  type PolicyReferenceReader,
   type PolicyTypeDefinition,
 } from "../../lib/policy/registry.js";
 import "../../lib/policy/types/index.js";
+import { runPolicyPublishedHooks } from "../../lib/policy/publish-hooks.js";
+// Registers the holidays module's publish hook for `optional_holiday_eligibility` (spec 48) wherever policies are published.
+import "../holidays/eligibility.js";
 import { tenantPrisma, tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { displayName } from "./user-service.js";
 
@@ -253,6 +257,12 @@ const validateConfig = (definition: PolicyTypeDefinition, raw: unknown): PolicyC
   return parsed.config;
 };
 
+/** Ids inside the config must be this tenant's (spec 48): the type's own check, run with the tenant-scoped client. */
+const validateReferences = async (db: PolicyReferenceReader, definition: PolicyTypeDefinition, config: PolicyConfig): Promise<void> => {
+  const problem = definition.checkReferences ? await definition.checkReferences(db, config) : null;
+  if (problem) throw fieldError(problem.field, problem.message);
+};
+
 /** Which legal entity's period locks a change at this scope is subject to; null means every entity's. */
 const lockEntityOf = async (db: Client, scope: ScopeRef): Promise<string | null> => {
   if (scope.scopeType === "entity") return scope.scopeId;
@@ -297,6 +307,7 @@ export const previewPolicy = async (type: string, input: PolicyPreviewInput, ctx
   const scope = toScopeRef(input);
   const config = validateConfig(definition, input.config);
   await validateScope(tenantPrisma, definition, scope);
+  await validateReferences(tenantPrisma, definition, config);
 
   const [today, plan] = await Promise.all([
     tenantToday(tenantPrisma, ctx.tenantId),
@@ -337,6 +348,7 @@ export const createDraft = async (type: string, input: PolicyDraftInput, ctx: Po
   try {
     return await tenantTransaction(async (tx) => {
     await validateScope(tx, definition, scope);
+    await validateReferences(tx, definition, config);
 
     const existingDraft = await tx.policyVersion.findFirst({
       where: { policyType: type, scopeType: scope.scopeType, scopeId: scope.scopeId, status: "draft" },
@@ -404,6 +416,7 @@ export const updateDraft = async (id: string, input: PolicyDraftEditInput, ctx: 
     const definition = getPolicyType(draft.policyType);
     if (!definition) throw conflict("This policy type is no longer defined.");
     const config = validateConfig(definition, input.config);
+    await validateReferences(tx, definition, config);
 
     const diff: AuditDiff = {};
     const before = isoDateOf(draft.effectiveFrom);
@@ -485,6 +498,7 @@ export const publishDraft = async (id: string, ctx: PolicyContext): Promise<Poli
         const effectiveFrom = isoDateOf(draft.effectiveFrom);
 
         await validateScope(tx, definition, scope);
+        await validateReferences(tx, definition, config);
         const plan = await planPublish(tx, ctx, definition, scope, effectiveFrom);
         if (plan.issues.length > 0) throw conflict(plan.issues[0]!, "effectiveFrom");
 
@@ -515,6 +529,17 @@ export const publishDraft = async (id: string, ctx: PolicyContext): Promise<Poli
           recordId: id,
           diff,
           reason: draft.changeReason,
+        });
+
+        // Records that depend on this type are brought in line in the same transaction (e.g. spec 48's optional picks).
+        await runPolicyPublishedHooks(tx, {
+          tenantId: ctx.tenantId,
+          actorUserId: ctx.actorUserId,
+          policyType: draft.policyType,
+          versionId: id,
+          scopeType: scope.scopeType,
+          scopeId: scope.scopeId,
+          effectiveFrom,
         });
 
         return itemOf(tx, published, ctx);

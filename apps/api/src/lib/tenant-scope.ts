@@ -49,6 +49,11 @@ export const TENANT_SCOPED_MODELS = new Set([
   "JoiningFormItem",
   "TaskBundle",
   "Task",
+  // Spec 48: holiday calendars, their holidays and assignments, and employees' optional-holiday picks.
+  "HolidayCalendar",
+  "Holiday",
+  "HolidayCalendarAssignment",
+  "EmployeeOptionalHoliday",
   "DeviceUserMap",
   "PunchLog",
   "AttendanceDay",

@@ -1,3 +1,6 @@
+import { readdirSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { ModuleCode, Role, UserStatus, type PermissionKey, type PermissionScope, type Session } from "@hrms/shared";
 import { PLATFORM_NAV, TENANT_NAV, visibleNavGroups } from "./nav-config";
@@ -38,6 +41,11 @@ describe("visibleNavGroups — gated on permissions, not the primary role (spec 
     expect(ids).not.toContain("employees");
   });
 
+  it("spec 48: holiday:manage opens Attendance settings; nobody else sees it", () => {
+    expect(itemIds(sessionWith({ "holiday:manage": "all" }))).toContain("attendance-settings");
+    expect(itemIds(sessionWith({ "employee:read": "self", "attendance:read": "all" }))).not.toContain("attendance-settings");
+  });
+
   it("an Auditor (label employee): employee:read at all reaches the directory and the dashboard", () => {
     const session = sessionWith({ "employee:read": "all", "report:view": "all" }, { role: Role.Employee });
 
@@ -50,7 +58,7 @@ describe("visibleNavGroups — gated on permissions, not the primary role (spec 
   it("a plain Employee: Dashboard, their own notifications, My tasks (spec 46) and Settings (notifications + security), nothing else", () => {
     const session = sessionWith({ "employee:read": "self", "attendance:read": "self" });
 
-    expect(itemIds(session)).toEqual(["ess", "requests", "resignation", "notifications", "tasks", "personal-notifications"]);
+    expect(itemIds(session)).toEqual(["ess", "requests", "my-leave", "resignation", "notifications", "tasks", "personal-notifications"]);
     const dashboard = visibleNavGroups(TENANT_NAV, session).flatMap((group) => group.items).find((item) => item.id === "ess");
     expect(dashboard).toMatchObject({ label: "Dashboard", href: "/employee", icon: "layout-dashboard" });
   });
@@ -133,4 +141,29 @@ describe("visibleNavGroups — pre-joining (spec 46)", () => {
     expect(itemIds(manager)).toContain("tasks");
     expect(itemIds(manager)).not.toContain("onboarding");
   });
+});
+
+// A `built` item is a live <Link>: clicking it must reach a page, and production prefetches it on every page view.
+// /attendance and /attendance/devices were once marked built with no page behind them — a 404 on every prefetch.
+describe("nav items marked built have a page", () => {
+  const appDir = join(dirname(fileURLToPath(import.meta.url)), "..", "app");
+  const routes = new Set<string>();
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(join(dir, entry.name));
+      else if (entry.name === "page.tsx") {
+        // Route groups such as (dashboard) are not part of the URL.
+        const segments = relative(appDir, dir).split(sep).filter((segment) => segment && !/^\(.*\)$/.test(segment));
+        routes.add(`/${segments.join("/")}`);
+      }
+    }
+  };
+  walk(appDir);
+
+  it.each([...TENANT_NAV, ...PLATFORM_NAV].flatMap((group) => group.items).filter((item) => item.built).map((item) => [item.id, item.href]))(
+    "%s → %s",
+    (_id, href) => {
+      expect(routes).toContain(href.split("?")[0]);
+    },
+  );
 });

@@ -270,6 +270,51 @@ registerRecordType({
   ),
 });
 
+// Spec 48: holiday calendars, their holidays and assignments, and optional-holiday picks.
+registerRecordType({
+  type: "HolidayCalendar",
+  label: "Holiday calendar",
+  names: lookup(
+    (ids) => tenantPrisma.holidayCalendar.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, year: true } }),
+    (row) => [row.id, `${row.name} (${row.year})`],
+  ),
+});
+
+registerRecordType({
+  type: "Holiday",
+  label: "Holiday",
+  names: lookup(
+    (ids) => tenantPrisma.holiday.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, date: true } }),
+    (row) => [row.id, `${row.name} · ${row.date.toISOString().slice(0, 10)}`],
+  ),
+});
+
+registerRecordType({
+  type: "HolidayCalendarAssignment",
+  label: "Holiday calendar assignment",
+  names: lookup(
+    (ids) =>
+      tenantPrisma.holidayCalendarAssignment.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, calendar: { select: { name: true } }, branch: { select: { name: true } } },
+      }),
+    (row) => [row.id, `${row.calendar.name} · ${row.branch?.name ?? "Company default"}`],
+  ),
+});
+
+registerRecordType({
+  type: "EmployeeOptionalHoliday",
+  label: "Optional holiday pick",
+  names: lookup(
+    (ids) =>
+      tenantPrisma.employeeOptionalHoliday.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, holidayName: true, date: true, employee: { select: { name: true } } },
+      }),
+    (row) => [row.id, `${row.holidayName} · ${row.date.toISOString().slice(0, 10)} · ${row.employee.name}`],
+  ),
+});
+
 // Spec 38: a delegation is named by who lends and who covers.
 registerRecordType({
   type: "Delegation",

@@ -304,6 +304,10 @@ model Tenant {
   delegations                   Delegation[]
   profileChanges                ProfileChange[]
   resignations                  Resignation[]
+  holidayCalendars              HolidayCalendar[]
+  holidays                      Holiday[]
+  holidayCalendarAssignments    HolidayCalendarAssignment[]
+  employeeOptionalHolidays      EmployeeOptionalHoliday[]
 }
 
 model Module {
@@ -662,8 +666,11 @@ model Employee {
   profileChanges    ProfileChange[]
   resignations      Resignation[]
   headOfDepartments Department[]          @relation("DepartmentHead")
+  optionalHolidays  EmployeeOptionalHoliday[]
 
   @@unique([tenantId, code])
+  /// Target of tenant-safe composite foreign keys (spec 48): a child row can only name an employee of its own tenant.
+  @@unique([tenantId, id])
   @@index([tenantId, status])
   @@index([tenantId, managerId])
   @@index([legalEntityId])
@@ -1013,9 +1020,12 @@ model Branch {
   address       String?
   status        OrgUnitStatus @default(active)
 
-  employees Employee[]
+  employees          Employee[]
+  holidayAssignments HolidayCalendarAssignment[]
 
   @@unique([tenantId, legalEntityId, name])
+  /// Target of tenant-safe composite foreign keys (spec 48).
+  @@unique([tenantId, id])
   @@index([tenantId])
 }
 
@@ -1434,6 +1444,132 @@ model Resignation {
 
   @@index([tenantId, status, submittedOn])
   @@index([tenantId, employeeId, createdAt])
+}
+
+// ─────────── HOLIDAY CALENDARS (spec 48) ───────────
+
+/// `draft` is editable and has no effect on anyone; `published` is in force for its assignments. There is no way back
+/// to draft: a published calendar is changed in place (with lock checks, audit and a `holiday.changed` event).
+enum HolidayCalendarStatus {
+  draft
+  published
+}
+
+/// `mandatory` is a holiday for everyone the calendar applies to; `optional` is a holiday only for an employee who
+/// picked it (within the calendar's `optionalAllowance`). National, festival and company holidays are names, not kinds.
+enum HolidayKind {
+  mandatory
+  optional
+}
+
+/// `active` = picked and counting against the year's allowance (consumed once its date has passed); `cancelled` = the
+/// employee cancelled before the date; `revoked` = resolved by HR or by the system (transfer, eligibility change,
+/// optional → mandatory) with a reason. Rows are never deleted.
+enum OptionalHolidayPickStatus {
+  active
+  cancelled
+  revoked
+}
+
+/// A tenant's holiday list for one calendar year (LVE-007, PRD §13). Several per tenant and year; which one applies to
+/// an employee on a date comes from `HolidayCalendarAssignment`. `optionalAllowance` is how many of its optional
+/// holidays an eligible employee may pick in the year (0 = none). Nothing here is seeded: every value is the tenant's.
+model HolidayCalendar {
+  id                String                @id @default(cuid())
+  tenantId          String
+  tenant            Tenant                @relation(fields: [tenantId], references: [id])
+  name              String
+  year              Int
+  optionalAllowance Int                   @default(0)
+  status            HolidayCalendarStatus @default(draft)
+  /// The calendar this one was copied from ("copy from last year"), for the record only.
+  copiedFromId      String?
+  createdBy         String
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  publishedBy       String?
+  publishedAt       DateTime?
+
+  holidays    Holiday[]
+  assignments HolidayCalendarAssignment[]
+  picks       EmployeeOptionalHoliday[]
+
+  @@unique([tenantId, year, name])
+  @@unique([tenantId, id])
+  @@index([tenantId, year, status])
+}
+
+/// One holiday of a calendar. `date` is a calendar day with no time zone (never shifted); the migration's trigger keeps
+/// it inside the calendar's year. One holiday per calendar date, so a date has exactly one behaviour.
+model Holiday {
+  id         String          @id @default(cuid())
+  tenantId   String
+  tenant     Tenant          @relation(fields: [tenantId], references: [id])
+  calendarId String
+  calendar   HolidayCalendar @relation(fields: [tenantId, calendarId], references: [tenantId, id], onDelete: Restrict)
+  date       DateTime        @db.Date
+  name       String
+  kind       HolidayKind
+  note       String?
+  createdBy  String
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+
+  @@unique([tenantId, calendarId, date])
+  @@unique([tenantId, id])
+  @@index([tenantId, date])
+}
+
+/// Which calendar applies where, and when (spec 48). `branchId` null = the company default for branches (and employees
+/// without a branch) that have no calendar of their own on that date — a fallback, never an extra source. Ranges are
+/// inclusive and inside the calendar's year. `active` mirrors "the calendar is published": the database refuses two
+/// active assignments for one branch (or two defaults) overlapping on any day (an exclusion constraint in the
+/// migration). Ending an assignment sets `effectiveTo`; a row that has taken effect is never deleted, so history stays.
+model HolidayCalendarAssignment {
+  id            String          @id @default(cuid())
+  tenantId      String
+  tenant        Tenant          @relation(fields: [tenantId], references: [id])
+  calendarId    String
+  calendar      HolidayCalendar @relation(fields: [tenantId, calendarId], references: [tenantId, id], onDelete: Restrict)
+  branchId      String?
+  branch        Branch?         @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  effectiveFrom DateTime        @db.Date
+  effectiveTo   DateTime        @db.Date
+  active        Boolean         @default(false)
+  createdBy     String
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  @@index([tenantId, branchId, effectiveFrom])
+  @@index([tenantId, calendarId])
+}
+
+/// An employee's pick of an optional holiday (spec 48). `date` and `holidayName` copy the holiday (a picked holiday
+/// cannot move or be removed while an active pick names it) so a year's consumption is one indexed range count across
+/// every calendar the employee had, and the history still reads after a holiday with only cancelled picks is removed —
+/// which is why `holidayId` is checked by the service under lock rather than by a foreign key; the calendar and the
+/// employee are tenant-safe foreign keys. One active pick per employee and date (a partial unique index in the
+/// migration). Never deleted: cancelling or revoking keeps the row.
+model EmployeeOptionalHoliday {
+  id           String                    @id @default(cuid())
+  tenantId     String
+  tenant       Tenant                    @relation(fields: [tenantId], references: [id])
+  employeeId   String
+  employee     Employee                  @relation(fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  holidayId    String
+  holidayName  String
+  calendarId   String
+  calendar     HolidayCalendar           @relation(fields: [tenantId, calendarId], references: [tenantId, id], onDelete: Restrict)
+  date         DateTime                  @db.Date
+  status       OptionalHolidayPickStatus @default(active)
+  pickedBy     String
+  pickedAt     DateTime                  @default(now())
+  cancelledBy  String?
+  cancelledAt  DateTime?
+  cancelReason String?
+
+  @@index([tenantId, employeeId, date])
+  @@index([tenantId, holidayId, status])
 }
 
 // ─────────── POLICY CONFIGURATION (spec 33) ───────────

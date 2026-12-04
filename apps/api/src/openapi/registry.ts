@@ -32,6 +32,7 @@ export const TAGS = {
   "self-service": "Self service: an employee's requests to change their own record, sent through the approval engine.",
   onboarding: "Onboarding (spec 46): templates, joinings (verify, confirm, cancel) and the joiner's own joining form.",
   resignations: "Resignation self service, HR acceptance and contract notice overrides (spec 47).",
+  holidays: "Holiday calendars per location (spec 48): HR's calendars, holidays, branch and company-default assignments, publishing, copy and CSV import; and the employee's own calendar and optional-holiday picks.",
   tasks: "Module-generated tasks (TSK-006): the caller's own list, and completing one.",
 } as const;
 

@@ -58,6 +58,8 @@ const TENANT_TABLES = [
   "ProfileChange", "Resignation", "ImportBatch", "ImportRow",
   // Spec 46.
   "OnboardingTemplate", "OnboardingTemplateVersion", "EmployeeJoining", "JoiningFormItem", "TaskBundle", "Task",
+  // Spec 48.
+  "HolidayCalendar", "Holiday", "HolidayCalendarAssignment", "EmployeeOptionalHoliday",
 ] as const;
 
 describe("AC-01 / D-3 database roles", () => {

@@ -261,6 +261,10 @@ export type SeededRows = {
   joiningFormItem: Prisma.JoiningFormItemModel;
   taskBundle: Prisma.TaskBundleModel;
   task: Prisma.TaskModel;
+  holidayCalendar: Prisma.HolidayCalendarModel;
+  holiday: Prisma.HolidayModel;
+  holidayCalendarAssignment: Prisma.HolidayCalendarAssignmentModel;
+  employeeOptionalHoliday: Prisma.EmployeeOptionalHolidayModel;
   delegation: Prisma.DelegationModel;
   device: Prisma.DeviceModel;
   deviceUserMap: Prisma.DeviceUserMapModel;
@@ -577,6 +581,20 @@ export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => 
     },
   });
 
+  // Spec 48: a published 2030 calendar for the seeded branch with one optional holiday the seeded employee picked.
+  const holidayCalendar = await ownerPrisma.holidayCalendar.create({
+    data: { tenantId: tenant.id, name: `Seed calendar ${tag}`, year: 2030, optionalAllowance: 1, status: "published", publishedAt: new Date(), publishedBy: user.id, createdBy: user.id },
+  });
+  const holiday = await ownerPrisma.holiday.create({
+    data: { tenantId: tenant.id, calendarId: holidayCalendar.id, date: new Date("2030-03-15T00:00:00.000Z"), name: `Seed holiday ${tag}`, kind: "optional", createdBy: user.id },
+  });
+  const holidayCalendarAssignment = await ownerPrisma.holidayCalendarAssignment.create({
+    data: { tenantId: tenant.id, calendarId: holidayCalendar.id, branchId: branch.id, effectiveFrom: new Date("2030-01-01T00:00:00.000Z"), effectiveTo: new Date("2030-12-31T00:00:00.000Z"), active: true, createdBy: user.id },
+  });
+  const employeeOptionalHoliday = await ownerPrisma.employeeOptionalHoliday.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, holidayId: holiday.id, holidayName: holiday.name, calendarId: holidayCalendar.id, date: holiday.date, pickedBy: user.id },
+  });
+
   // A delegation (spec 38) from the seeded user to a second login of the tenant, for a window that is always open.
   const { user: delegateUser } = await createUser(tenant, Role.Employee);
   const delegation = await ownerPrisma.delegation.create({
@@ -648,6 +666,10 @@ export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => 
     joiningFormItem,
     taskBundle,
     task,
+    holidayCalendar,
+    holiday,
+    holidayCalendarAssignment,
+    employeeOptionalHoliday,
     delegation,
     device,
     deviceUserMap,
@@ -883,6 +905,11 @@ export const deleteTenants = async (tenantIds: readonly string[]): Promise<void>
   await ownerPrisma.employeeJoining.deleteMany({ where });
   await ownerPrisma.onboardingTemplateVersion.deleteMany({ where });
   await ownerPrisma.onboardingTemplate.deleteMany({ where });
+  // Spec 48: picks and assignments before calendars and holidays, and all of them before employees and branches.
+  await ownerPrisma.employeeOptionalHoliday.deleteMany({ where });
+  await ownerPrisma.holidayCalendarAssignment.deleteMany({ where });
+  await ownerPrisma.holiday.deleteMany({ where });
+  await ownerPrisma.holidayCalendar.deleteMany({ where });
   await ownerPrisma.employmentEvent.deleteMany({ where });
   await ownerPrisma.reportingLine.deleteMany({ where });
   await ownerPrisma.documentReminder.deleteMany({ where });
