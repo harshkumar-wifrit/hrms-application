@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Devices & mapping · HRMS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /(dashboard)/attendance/devices. Tenant view of devices REGISTERED BY SUPER ADMIN (tenants can't add SNs).
+     Tabs: Devices (health from lastSeenAt) · Unmapped users (deviceUserIds with punches but no device_user_map row) · Mapping · CSV fallback. -->
+<body data-nav="devices" data-module="attendance" data-roles="tenant_admin hr" data-title="Devices & mapping" data-crumb="Attendance & Leave">
+<div id="page" hidden>
+  <div class="page-header">
+    <div><h1>Devices & mapping</h1><p>Link device user IDs to employees so punches count as attendance.</p></div>
+    <button class="btn btn-outline" data-open="dlg-csv"><i data-lucide="file-up"></i> Upload device CSV</button>
+  </div>
+
+  <div class="grid cols-3" style="margin-bottom:1rem">
+    <div class="card"><div class="card-content" style="padding-top:1.25rem">
+      <div class="row-between"><div class="row"><i data-lucide="fingerprint"></i><h3>Gate-1</h3></div><span class="badge badge-success"><span class="dot"></span> Online</span></div>
+      <p class="small muted mt-1">Main entrance · SN <span class="mono">CQZ7224560123</span></p>
+      <dl class="desc mt-4" style="grid-template-columns:110px 1fr"><dt>Last seen</dt><dd>10:41 (1 min ago)</dd><dt>Punches today</dt><dd class="num">386</dd><dt>Clock drift</dt><dd>+4 s</dd></dl>
+    </div></div>
+    <div class="card"><div class="card-content" style="padding-top:1.25rem">
+      <div class="row-between"><div class="row"><i data-lucide="fingerprint"></i><h3>Canteen</h3></div><span class="badge badge-danger"><span class="dot"></span> Offline</span></div>
+      <p class="small muted mt-1">Ground floor · SN <span class="mono">CQZ7224560188</span></p>
+      <dl class="desc mt-4" style="grid-template-columns:110px 1fr"><dt>Last seen</dt><dd>04:12 (6 h ago)</dd><dt>Punches today</dt><dd class="num">41</dd><dt>Clock drift</dt><dd class="error-text">−7 min</dd></dl>
+    </div></div>
+    <div class="card"><div class="card-content" style="padding-top:1.25rem">
+      <div class="row-between"><div class="row"><i data-lucide="fingerprint"></i><h3>Warehouse</h3></div><span class="badge badge-warning"><span class="dot"></span> Delayed</span></div>
+      <p class="small muted mt-1">Unit 2 · SN <span class="mono">BJ2C194860442</span></p>
+      <dl class="desc mt-4" style="grid-template-columns:110px 1fr"><dt>Last seen</dt><dd>09:55 (46 min ago)</dd><dt>Punches today</dt><dd class="num">58</dd><dt>Clock drift</dt><dd>+1 s</dd></dl>
+    </div></div>
+  </div>
+
+  <div data-tabs>
+    <div class="tabs-list" role="tablist">
+      <button role="tab" data-tab="unmapped" aria-selected="true">Unmapped users <span class="badge badge-warning">3</span></button>
+      <button role="tab" data-tab="map">Mapping <span class="badge badge-secondary">236</span></button>
+    </div>
+
+    <div data-panel="unmapped" class="card flush">
+      <div class="alert alert-warning" style="border-radius:0;border-width:0 0 1px 0"><i data-lucide="triangle-alert"></i>
+        <div><div class="alert-title">Punches from these device users are stored but not counted</div><div class="alert-desc">Map them to an employee and their past punches will be processed automatically.</div></div></div>
+      <div data-states>
+        <div data-state="data" class="table-wrap"><table class="table">
+          <thead><tr><th>Device user ID</th><th>Device</th><th>Name on device</th><th>Punches</th><th>First seen</th><th style="width:260px">Map to employee</th><th></th></tr></thead>
+          <tbody>
+            <tr><td class="mono">1061</td><td>Gate-1</td><td>NIKHIL J</td><td class="num">14</td><td>22 Sep</td><td><select class="select" aria-label="Employee for 1061"><option>Nikhil Joshi · ACM-0249 (suggested)</option><option>Choose employee…</option></select></td><td class="right"><button class="btn btn-sm" data-toast="Mapped 1061 → Nikhil Joshi" data-toast-desc="14 punches queued for processing.">Map</button></td></tr>
+            <tr><td class="mono">1062</td><td>Gate-1</td><td class="muted">—</td><td class="num">9</td><td>23 Sep</td><td><select class="select" aria-label="Employee for 1062"><option>Choose employee…</option><option>Anjali Gupta · ACM-0250</option></select></td><td class="right"><button class="btn btn-sm">Map</button></td></tr>
+            <tr><td class="mono">9001</td><td>Canteen</td><td>ADMIN</td><td class="num">2</td><td>24 Sep</td><td><select class="select" aria-label="Employee for 9001"><option>Choose employee…</option></select></td><td class="right"><button class="btn btn-ghost btn-sm">Ignore</button></td></tr>
+          </tbody></table></div>
+        <div data-state="loading" class="stack" style="padding:1.25rem"><div class="skeleton"></div><div class="skeleton"></div></div>
+        <div data-state="empty" class="empty"><div class="empty-icon"><i data-lucide="link"></i></div><h3>Every device user is mapped</h3><p>New enrolments on a device will show up here after their first punch.</p></div>
+        <div data-state="error" class="empty"><div class="empty-icon"><i data-lucide="cloud-alert"></i></div><h3>Couldn't load</h3><button class="btn btn-outline mt-2" onclick="location.reload()">Retry</button></div>
+      </div>
+    </div>
+
+    <div data-panel="map" class="card flush">
+      <div class="table-toolbar"><div class="input-icon" style="width:240px"><i data-lucide="search"></i><input class="input" placeholder="Search ID or employee" aria-label="Search" /></div>
+        <select class="select" style="width:150px" aria-label="Device"><option>All devices</option><option>Gate-1</option><option>Canteen</option><option>Warehouse</option></select></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Device user ID</th><th>Device</th><th>Employee</th><th>Last punch</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="mono">1042</td><td>Gate-1, Canteen</td><td>Arjun Mehta · <span class="mono">ACM-0142</span></td><td>Today 05:58</td><td class="right"><button class="btn btn-ghost btn-sm">Unmap</button></td></tr>
+          <tr><td class="mono">1017</td><td>Gate-1</td><td>Sanjay Kumar · <span class="mono">ACM-0201</span></td><td>Today 06:04</td><td class="right"><button class="btn btn-ghost btn-sm">Unmap</button></td></tr>
+          <tr><td class="mono">1003</td><td>Gate-1, Warehouse</td><td>Ravi Bhosale · <span class="mono">ACM-0177</span></td><td>Today 10:15</td><td class="right"><button class="btn btn-ghost btn-sm">Unmap</button></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+
+  <dialog id="dlg-csv">
+    <form data-toast="CSV received" data-toast-desc="412 punches stored · 3 duplicates skipped · processing queued">
+      <div class="dialog-header"><h2>Upload device CSV</h2><p>Fallback when a device can't reach the server. Same rules as live punches: duplicates are skipped, nothing is overwritten.</p></div>
+      <div class="dialog-body stack-lg">
+        <div class="field"><label class="label" for="cv-d">Device</label><select class="select" id="cv-d"><option>Canteen · CQZ7224560188</option><option>Gate-1</option></select></div>
+        <label class="dropzone"><i data-lucide="upload-cloud"></i><span><b>Choose file</b> — .csv or .dat export from the device</span><input type="file" hidden /></label>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Upload</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

@@ -1,0 +1,929 @@
+// Row factories for the real-Postgres suite. They write through the owner client (`ownerPrisma`) as the test
+// database's owner — deliberately outside the tenant scope, so a test can seed tenant B while acting as
+// tenant A. Everything a file creates is tracked so `cleanupCreated()` can remove it afterwards (the
+// global teardown truncate is only the backstop).
+import { randomBytes, randomUUID } from "node:crypto";
+import bcrypt from "bcrypt";
+import { ModuleCode, Role, type Role as RoleType } from "@hrms/shared";
+import type { Prisma } from "../generated/prisma/client.js";
+import { deleteLedgerRows, ownerPrisma } from "./owner-prisma.js";
+import { signAccessToken } from "../lib/tokens.js";
+import { seedRoleTemplates } from "../lib/access/role-seed.js";
+import { PRIMARY_ROLE_TEMPLATE, type RoleTemplateCode } from "../lib/access/role-templates.js";
+import { encryptField } from "../lib/field-protection/field-encryption.js";
+import { fieldKeyProvider, hashField } from "../lib/field-protection/field-encryption-provider.js";
+import { projectionOf, recordJoin } from "../modules/core-hr/employment-join.js";
+import { seedDocumentTypes } from "../modules/documents/document-type-defaults.js";
+
+export const ALL_MODULES = Object.values(ModuleCode) as ModuleCode[];
+
+const created = { tenantIds: new Set<string>(), platformUserIds: new Set<string>() };
+
+const rand = (): string => randomBytes(5).toString("hex");
+const daysFromNow = (days: number): Date => new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+
+/**
+ * `legalEntityId` is the tenant's default legal entity — every employee needs one (spec 24). `roleIds` is
+ * the tenant's copy of each of the 13 role templates (spec 25), by template code.
+ */
+export type TestTenant = {
+  id: string;
+  name: string;
+  slug: string;
+  marker: string;
+  legalEntityId: string;
+  roleIds: Record<RoleTemplateCode, string>;
+};
+
+export const createTenant = async (
+  options: { name?: string; modules?: readonly ModuleCode[]; timezone?: string } = {},
+): Promise<TestTenant> => {
+  const marker = rand();
+  const slug = `t-${marker}`;
+  const name = options.name ?? `Test Company ${marker}`;
+  const tenant = await ownerPrisma.tenant.create({
+    data: {
+      name,
+      slug,
+      ...(options.timezone ? { timezone: options.timezone } : {}),
+      legalEntities: { create: { name } },
+      modules: {
+        create: (options.modules ?? ALL_MODULES).map((moduleCode) => ({
+          moduleCode,
+          status: "active" as const,
+          startsAt: daysFromNow(-30),
+          endsAt: daysFromNow(365),
+        })),
+      },
+    },
+    include: { legalEntities: { select: { id: true } } },
+  });
+  created.tenantIds.add(tenant.id);
+  const roleIds = Object.fromEntries(await seedRoleTemplates(ownerPrisma, tenant.id)) as Record<RoleTemplateCode, string>;
+  // As a real tenant starts (spec 36): the default document types.
+  await seedDocumentTypes(ownerPrisma, tenant.id);
+  return { id: tenant.id, name: tenant.name, slug, marker, legalEntityId: tenant.legalEntities[0]!.id, roleIds };
+};
+
+export const createEmployee = async (
+  tenant: TestTenant,
+  overrides: Partial<
+    Pick<
+      Prisma.EmployeeUncheckedCreateInput,
+      "name" | "managerId" | "departmentId" | "designationId" | "legalEntityId" | "branchId" | "costCentreId" | "status"
+    >
+  > = {},
+): Promise<Prisma.EmployeeModel> => {
+  const suffix = rand();
+  const employee = await ownerPrisma.employee.create({
+    data: {
+      tenantId: tenant.id,
+      legalEntityId: tenant.legalEntityId,
+      code: `E-${suffix}`,
+      name: overrides.name ?? `Person ${suffix} ${tenant.marker}`,
+      email: `emp-${suffix}@${tenant.marker}.test.example`,
+      joinedAt: new Date("2024-01-15T00:00:00.000Z"),
+      ...overrides,
+    },
+  });
+  // What the service writes with every new employee (spec 35): the join event, and the primary reporting line that
+  // team scope reads — without it a manager would see none of the reports this factory gives them.
+  await recordJoin(ownerPrisma, {
+    tenantId: tenant.id,
+    employeeId: employee.id,
+    joinedAt: employee.joinedAt.toISOString().slice(0, 10),
+    values: projectionOf(employee),
+    actorUserId: "system",
+  });
+  return employee;
+};
+
+/**
+ * Moves an employee's primary manager from `from` (a date) the way a manager-change event does, as the owner: the
+ * open line is closed the day before and a new one opens. For tests that need the live hierarchy to change without
+ * going through the API.
+ */
+export const changeManager = async (employeeId: string, managerId: string | null, from: string): Promise<void> => {
+  const employee = await ownerPrisma.employee.findUniqueOrThrow({ where: { id: employeeId }, select: { tenantId: true } });
+  const start = new Date(`${from}T00:00:00.000Z`);
+  await ownerPrisma.reportingLine.updateMany({
+    where: { employeeId, kind: "primary", effectiveTo: null },
+    data: { effectiveTo: new Date(start.getTime() - 24 * 60 * 60 * 1000) },
+  });
+  if (managerId) {
+    await ownerPrisma.reportingLine.create({
+      data: { tenantId: employee.tenantId, employeeId, managerEmployeeId: managerId, kind: "primary", effectiveFrom: start },
+    });
+  }
+  await ownerPrisma.employee.update({ where: { id: employeeId }, data: { managerId } });
+};
+
+export type CreateUserOptions = {
+  /** Back the login with a new Employee (decision D14: every non-platform user has one). Default true. */
+  withEmployee?: boolean;
+  /** Link an existing employee instead of creating one. */
+  employee?: Prisma.EmployeeModel;
+  /** Set to a known password (bcrypt, low cost) when the test signs in through /api/auth/login. */
+  password?: string;
+  status?: "active" | "invited" | "disabled";
+  /**
+   * The role templates the user holds. Default: the one their primary role maps to (what the migration's
+   * backfill gave every existing user). Pass `[]` for a user with no role at all.
+   */
+  templates?: readonly RoleTemplateCode[];
+};
+
+export type TestUser = Prisma.UserModel & { role: RoleType };
+
+export const createUser = async (
+  tenant: TestTenant,
+  role: RoleType,
+  options: CreateUserOptions = {},
+): Promise<{ user: TestUser; employee: Prisma.EmployeeModel | null }> => {
+  const employee = options.employee ?? (options.withEmployee === false ? null : await createEmployee(tenant));
+  const suffix = rand();
+  // Cost 4 keeps the sign-in tests quick; the server compares with whatever cost the hash carries.
+  const password = options.password ? await bcrypt.hash(options.password, 4) : `!unusable-${suffix}`;
+  const user = await ownerPrisma.user.create({
+    data: {
+      tenantId: tenant.id,
+      name: employee ? null : `Login ${suffix}`,
+      email: `${role}-${suffix}@${tenant.marker}.test.example`,
+      password,
+      role,
+      status: options.status ?? "active",
+      employeeId: employee?.id ?? null,
+    },
+  });
+  const templates = options.templates ?? (role in PRIMARY_ROLE_TEMPLATE ? [PRIMARY_ROLE_TEMPLATE[role as keyof typeof PRIMARY_ROLE_TEMPLATE]] : []);
+  for (const code of templates) await grantRole(tenant, user.id, code);
+  return { user: user as TestUser, employee };
+};
+
+export type RoleTargets = { scopeEntityId?: string; scopeBranchId?: string; scopeDepartmentId?: string };
+
+/** Gives a user one of the tenant's role templates (optionally narrowed), as the owner — no checks, no audit. */
+export const grantRole = async (
+  tenant: TestTenant,
+  userId: string,
+  code: RoleTemplateCode,
+  targets: RoleTargets = {},
+): Promise<Prisma.UserRoleModel> =>
+  ownerPrisma.userRole.create({
+    data: { tenantId: tenant.id, userId, roleId: tenant.roleIds[code], grantedBy: "system", ...targets },
+  });
+
+export const createPlatformAdmin = async (options: { password?: string } = {}): Promise<TestUser> => {
+  const suffix = rand();
+  const user = await ownerPrisma.user.create({
+    data: {
+      tenantId: null,
+      name: `Platform ${suffix}`,
+      email: `platform-${suffix}@platform.test.example`,
+      password: options.password ? await bcrypt.hash(options.password, 4) : `!unusable-${suffix}`,
+      role: Role.PlatformAdmin,
+      status: "active",
+    },
+  });
+  created.platformUserIds.add(user.id);
+  return user as TestUser;
+};
+
+export type EmployeeTree = {
+  /** Manager's manager — above the team, must not be visible to the manager. */
+  top: Prisma.EmployeeModel;
+  manager: Prisma.EmployeeModel;
+  direct: Prisma.EmployeeModel;
+  /** Reports to `direct`, so an indirect report of `manager`. */
+  indirect: Prisma.EmployeeModel;
+  /** Same tenant, no reporting line to `manager`. */
+  outsider: Prisma.EmployeeModel;
+};
+
+export const createEmployeeTree = async (tenant: TestTenant): Promise<EmployeeTree> => {
+  const top = await createEmployee(tenant, { name: `Top ${tenant.marker}` });
+  const manager = await createEmployee(tenant, { name: `Manager ${tenant.marker}`, managerId: top.id });
+  const direct = await createEmployee(tenant, { name: `Direct ${tenant.marker}`, managerId: manager.id });
+  const indirect = await createEmployee(tenant, { name: `Indirect ${tenant.marker}`, managerId: direct.id });
+  const outsider = await createEmployee(tenant, { name: `Outsider ${tenant.marker}` });
+  return { top, manager, direct, indirect, outsider };
+};
+
+export type TestSession = { userId: string; tenantId: string | null; role: RoleType; cookie: string };
+
+/** A real access token (same secret and verification as production) as a ready-to-send Cookie header. */
+export const tokenFor = (user: { id: string; tenantId: string | null; role: RoleType }): TestSession => ({
+  userId: user.id,
+  tenantId: user.tenantId,
+  role: user.role,
+  cookie: `access_token=${signAccessToken({ userId: user.id, tenantId: user.tenantId, role: user.role })}`,
+});
+
+export type SeededRows = {
+  department: Prisma.DepartmentModel;
+  designation: Prisma.DesignationModel;
+  legalEntity: Prisma.LegalEntityModel;
+  branch: Prisma.BranchModel;
+  costCentre: Prisma.CostCentreModel;
+  shift: Prisma.ShiftModel;
+  employee: Prisma.EmployeeModel;
+  user: Prisma.UserModel;
+  role: Prisma.RoleDefinitionModel;
+  roleGrant: Prisma.RoleGrantModel;
+  userRole: Prisma.UserRoleModel;
+  fieldGrant: Prisma.FieldGrantModel;
+  notification: Prisma.NotificationModel;
+  notificationPreference: Prisma.NotificationPreferenceModel;
+  notificationDelivery: Prisma.NotificationDeliveryModel;
+  notificationTemplateOverride: Prisma.NotificationTemplateOverrideModel;
+  notificationUserSetting: Prisma.NotificationUserSettingModel;
+  notificationDigest: Prisma.NotificationDigestModel;
+  policyVersion: Prisma.PolicyVersionModel;
+  periodLock: Prisma.PeriodLockModel;
+  employeeEducation: Prisma.EmployeeEducationModel;
+  bankAccount: Prisma.BankAccountModel;
+  statutoryIdentifier: Prisma.StatutoryIdentifierModel;
+  dependentContact: Prisma.DependentContactModel;
+  employeeCodeCounter: Prisma.EmployeeCodeCounterModel;
+  employmentEvent: Prisma.EmploymentEventModel;
+  reportingLine: Prisma.ReportingLineModel;
+  documentType: Prisma.DocumentTypeModel;
+  document: Prisma.DocumentModel;
+  documentReminder: Prisma.DocumentReminderModel;
+  approvalChain: Prisma.ApprovalChainModel;
+  approvalRequest: Prisma.ApprovalRequestModel;
+  approvalStep: Prisma.ApprovalStepModel;
+  profileChange: Prisma.ProfileChangeModel;
+  resignation: Prisma.ResignationModel;
+  onboardingTemplate: Prisma.OnboardingTemplateModel;
+  onboardingTemplateVersion: Prisma.OnboardingTemplateVersionModel;
+  employeeJoining: Prisma.EmployeeJoiningModel;
+  joiningFormItem: Prisma.JoiningFormItemModel;
+  taskBundle: Prisma.TaskBundleModel;
+  task: Prisma.TaskModel;
+  delegation: Prisma.DelegationModel;
+  device: Prisma.DeviceModel;
+  deviceUserMap: Prisma.DeviceUserMapModel;
+  punchLog: Prisma.PunchLogModel;
+  attendanceDay: Prisma.AttendanceDayModel;
+  leaveRequest: Prisma.LeaveRequestModel;
+  leaveBalance: Prisma.LeaveBalanceModel;
+  auditLog: Prisma.AuditLogModel;
+  invoice: Prisma.InvoiceModel;
+  job: Prisma.JobModel;
+  jobSchedule: Prisma.JobScheduleModel;
+  importBatch: Prisma.ImportBatchModel;
+  importRow: Prisma.ImportRowModel;
+};
+
+/**
+ * One row in every tenant-scoped model (plus the platform-written ones that carry a tenantId), so a
+ * leak of any model is detectable. Every readable string carries the tenant's marker.
+ */
+export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => {
+  const tag = tenant.marker;
+  const department = await ownerPrisma.department.create({ data: { tenantId: tenant.id, name: `Dept ${tag}` } });
+  const designation = await ownerPrisma.designation.create({ data: { tenantId: tenant.id, name: `Desig ${tag}` } });
+  const legalEntity = await ownerPrisma.legalEntity.findUniqueOrThrow({ where: { id: tenant.legalEntityId } });
+  const branch = await ownerPrisma.branch.create({
+    data: { tenantId: tenant.id, legalEntityId: legalEntity.id, name: `Branch ${tag}`, code: `BR-${tag}` },
+  });
+  const costCentre = await ownerPrisma.costCentre.create({
+    data: { tenantId: tenant.id, code: `CC-${tag}`, name: `Cost centre ${tag}` },
+  });
+  const shift = await ownerPrisma.shift.create({
+    data: { tenantId: tenant.id, name: `Shift ${tag}`, startTime: "09:00", endTime: "18:00" },
+  });
+  const employee = await createEmployee(tenant, {
+    name: `Seeded ${tag}`,
+    departmentId: department.id,
+    designationId: designation.id,
+    branchId: branch.id,
+    costCentreId: costCentre.id,
+  });
+  const { user } = await createUser(tenant, Role.Employee, { employee });
+  const userRole = await ownerPrisma.userRole.findFirstOrThrow({ where: { userId: user.id } });
+  const role = await ownerPrisma.roleDefinition.findUniqueOrThrow({ where: { id: userRole.roleId } });
+  const roleGrant = await ownerPrisma.roleGrant.findFirstOrThrow({ where: { roleId: role.id } });
+  const fieldGrant = await ownerPrisma.fieldGrant.create({
+    data: { tenantId: tenant.id, userId: user.id, group: "salary", reason: `Seed marker ${tag}`, grantedBy: "system" },
+  });
+  const notification = await ownerPrisma.notification.create({
+    data: {
+      tenantId: tenant.id,
+      userId: user.id,
+      type: "NT-01",
+      category: "approval",
+      title: `Seed notice ${tag}`,
+      body: `Seed body ${tag}`,
+      link: `/seed/${tag}`,
+    },
+  });
+  const notificationPreference = await ownerPrisma.notificationPreference.create({
+    data: { tenantId: tenant.id, userId: user.id, type: "NT-01", inApp: true, email: false },
+  });
+  const notificationDigest = await ownerPrisma.notificationDigest.create({
+    data: { tenantId: tenant.id, userId: user.id, localDate: "2026-01-01", itemCount: 1, status: "sent", sendAfter: new Date("2026-01-01T03:00:00.000Z"), providerMessageId: `seed-digest-${tag}` },
+  });
+  const notificationDelivery = await ownerPrisma.notificationDelivery.create({
+    data: { tenantId: tenant.id, notificationId: notification.id, channel: "email", status: "sent", attempts: 1, providerMessageId: `seed-${tag}`, digestPending: true, digestId: notificationDigest.id },
+  });
+  const notificationUserSetting = await ownerPrisma.notificationUserSetting.create({
+    data: { tenantId: tenant.id, userId: user.id, quietMode: "custom", quietFrom: "22:00", quietTo: "07:00", digestEnabled: true },
+  });
+  const notificationTemplateOverride = await ownerPrisma.notificationTemplateOverride.create({
+    data: { tenantId: tenant.id, type: "NT-01", channel: "email", subject: `Seed subject ${tag}`, body: `Seed text ${tag}`, updatedBy: user.id },
+  });
+  const policyVersion = await ownerPrisma.policyVersion.create({
+    data: {
+      tenantId: tenant.id,
+      policyType: `seed.marker.${tag}`,
+      effectiveFrom: new Date("2025-01-01T00:00:00.000Z"),
+      config: { marker: tag },
+      version: 1,
+      changeReason: `Seed marker ${tag}`,
+      createdBy: user.id,
+    },
+  });
+  const periodLock = await ownerPrisma.periodLock.create({
+    data: {
+      tenantId: tenant.id,
+      legalEntityId: legalEntity.id,
+      kind: "attendance",
+      periodStart: new Date("2025-01-01T00:00:00.000Z"),
+      periodEnd: new Date("2025-01-31T00:00:00.000Z"),
+      lockedBy: user.id,
+    },
+  });
+  // The employee record's sections (spec 34). Encrypted with the app's own key provider, so a read decrypts them.
+  const seal = (table: string, column: string, plaintext: string): Prisma.InputJsonValue =>
+    encryptField(plaintext, { table, column, tenantId: tenant.id }, fieldKeyProvider) as unknown as Prisma.InputJsonValue;
+  const employeeEducation = await ownerPrisma.employeeEducation.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, level: "graduate", institution: `College ${tag}` },
+  });
+  const accountNumber = `9${String(parseInt(tag.slice(0, 8), 16)).padStart(11, "0").slice(-11)}`;
+  const bankAccount = await ownerPrisma.bankAccount.create({
+    data: {
+      tenantId: tenant.id,
+      employeeId: employee.id,
+      accountNumber: seal("BankAccount", "accountNumber", accountNumber),
+      accountLast4: accountNumber.slice(-4),
+      ifsc: seal("BankAccount", "ifsc", "HDFC0001234"),
+      bankName: `Bank ${tag}`,
+      holderName: `Holder ${tag}`,
+      isPrimary: true,
+      effectiveFrom: new Date("2025-01-01T00:00:00.000Z"),
+    },
+  });
+  // A passport number unique to this tenant (letter + 7 digits from the marker), so seeding two tenants never clashes.
+  const passport = `P${String(parseInt(tag.slice(0, 8), 16) % 10_000_000).padStart(7, "0")}`;
+  const statutoryIdentifier = await ownerPrisma.statutoryIdentifier.create({
+    data: {
+      tenantId: tenant.id,
+      employeeId: employee.id,
+      type: "passport",
+      value: seal("StatutoryIdentifier", "value", passport),
+      valueHash: hashField(passport),
+      last4: passport.slice(-4),
+    },
+  });
+  const dependentContact = await ownerPrisma.dependentContact.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, kind: "emergency", name: `Contact ${tag}`, relationship: "Sibling", phone: "+91 90000 00000" },
+  });
+  const employeeCodeCounter = await ownerPrisma.employeeCodeCounter.create({
+    data: { tenantId: tenant.id, series: `SEED${tag.slice(0, 4).toUpperCase()}-`, lastValue: 1 },
+  });
+  // Employment history (spec 35): a recorded event carrying the marker, and a dotted line to a second employee.
+  const employmentEvent = await ownerPrisma.employmentEvent.create({
+    data: {
+      tenantId: tenant.id,
+      employeeId: employee.id,
+      type: "confirmation",
+      effectiveDate: new Date("2025-02-01T00:00:00.000Z"),
+      changes: {},
+      reason: `Seed marker ${tag}`,
+      createdBy: user.id,
+      appliedAt: new Date(),
+    },
+  });
+  const lead = await createEmployee(tenant, { name: `Lead ${tag}` });
+  const reportingLine = await ownerPrisma.reportingLine.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, managerEmployeeId: lead.id, kind: "dotted", effectiveFrom: new Date("2025-02-01T00:00:00.000Z") },
+  });
+  // The document store (spec 36): a type, a clean document of it with a reminder already sent. No bytes are stored —
+  // a download link is only a signature, so the sweep never needs the file.
+  const documentType = await ownerPrisma.documentType.create({
+    data: { tenantId: tenant.id, code: `seed_${tag}`, name: `Doc type ${tag}`, reminderLeadDays: [30], employeeCanView: true, employeeCanUpload: true },
+  });
+  const document = await ownerPrisma.document.create({
+    data: {
+      tenantId: tenant.id,
+      employeeId: employee.id,
+      typeId: documentType.id,
+      filename: `seed-${tag}.pdf`,
+      contentType: "application/pdf",
+      sizeBytes: 1024,
+      storageKey: `tenants/${tenant.id}/employees/${employee.id}/${randomUUID()}`,
+      status: "clean",
+      expiresOn: new Date("2099-12-31T00:00:00.000Z"),
+      uploadedBy: user.id,
+    },
+  });
+  const documentReminder = await ownerPrisma.documentReminder.create({ data: { tenantId: tenant.id, documentId: document.id, leadDays: 30 } });
+  const device = await ownerPrisma.device.create({
+    data: { serialNumber: `SN-${tag.toUpperCase()}`, label: `Device ${tag}`, tenantId: tenant.id },
+  });
+  const deviceUserMap = await ownerPrisma.deviceUserMap.create({
+    data: { tenantId: tenant.id, deviceId: device.id, deviceUserId: `dev-${tag}`, employeeId: employee.id },
+  });
+  const punchLog = await ownerPrisma.punchLog.create({
+    data: { tenantId: tenant.id, deviceId: device.id, deviceUserId: `dev-${tag}`, punchedAt: new Date() },
+  });
+  const attendanceDay = await ownerPrisma.attendanceDay.create({
+    data: {
+      tenantId: tenant.id,
+      employeeId: employee.id,
+      date: new Date("2025-03-03T00:00:00.000Z"),
+      status: "present",
+      shiftId: shift.id,
+    },
+  });
+  const leaveRequest = await ownerPrisma.leaveRequest.create({
+    data: {
+      tenantId: tenant.id,
+      employeeId: employee.id,
+      leaveType: `Casual ${tag}`,
+      fromDate: new Date("2025-04-01T00:00:00.000Z"),
+      toDate: new Date("2025-04-02T00:00:00.000Z"),
+      days: 2,
+    },
+  });
+  const leaveBalance = await ownerPrisma.leaveBalance.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, leaveType: `Casual ${tag}`, year: 2025, entitled: 12 },
+  });
+  const auditLog = await ownerPrisma.auditLog.create({
+    data: {
+      tenantId: tenant.id,
+      actorUserId: user.id,
+      action: "seed.marker",
+      recordType: "Employee",
+      recordId: employee.id,
+      diff: { marker: { from: null, to: tag } },
+    },
+  });
+  const invoice = await ownerPrisma.invoice.create({
+    data: {
+      tenantId: tenant.id,
+      number: `INV-${tag}`,
+      periodFrom: new Date("2025-01-01T00:00:00.000Z"),
+      periodTo: new Date("2025-01-31T00:00:00.000Z"),
+      amount: 100,
+    },
+  });
+
+  // An approval (spec 37): a chain, and a request from the seeded employee waiting on the seeded user. Rows only — the
+  // engine is not involved, so the source type needs no handler. The request is the employee's own record, so the
+  // user (the employee's login) is both requester and approver: never what the engine would route, and harmless here.
+  const approvalChain = await ownerPrisma.approvalChain.create({
+    data: {
+      tenantId: tenant.id,
+      requestType: "seed_marker",
+      version: 1,
+      steps: [{ kind: "reporting_manager" }],
+      status: "active",
+      effectiveFrom: new Date("2025-01-01T00:00:00.000Z"),
+      changeReason: `Seed ${tag}`,
+      createdBy: user.id,
+    },
+  });
+  const approvalRequest = await ownerPrisma.approvalRequest.create({
+    data: {
+      tenantId: tenant.id,
+      requestType: "seed_marker",
+      sourceType: "seed_marker",
+      sourceId: `seed-${tag}`,
+      requesterEmployeeId: employee.id,
+      requesterUserId: user.id,
+      chainId: approvalChain.id,
+      chainVersion: 1,
+      chainSnapshot: [{ kind: "reporting_manager" }],
+      payload: { marker: tag },
+    },
+  });
+  const approvalStep = await ownerPrisma.approvalStep.create({
+    data: {
+      tenantId: tenant.id,
+      requestId: approvalRequest.id,
+      round: 1,
+      index: 0,
+      kind: "reporting_manager",
+      status: "pending",
+      resolvedApproverUserId: user.id,
+      resolvedApproverEmployeeId: employee.id,
+      note: `Seed ${tag}`,
+      activatedAt: new Date(),
+    },
+  });
+  const profileChange = await ownerPrisma.profileChange.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, requesterUserId: user.id, kind: "legal_name", proposed: { name: `Changed ${tag}` }, summary: [{ label: "Legal name", from: employee.name, to: `Changed ${tag}` }] },
+  });
+  const resignation = await ownerPrisma.resignation.create({ data: {
+    tenantId: tenant.id, employeeId: employee.id, requesterUserId: user.id,
+    submittedOn: new Date("2025-01-01T00:00:00.000Z"), category: "other", reason: `Seed resignation ${tag}`,
+    proposedLastWorkingDay: new Date("2025-03-01T00:00:00.000Z"), noticeLength: 59, noticeUnit: "days",
+    noticeSource: "contract", status: "rejected",
+  } });
+
+  // Spec 46: a department template with a published version, the seeded employee's joining (confirmed, so the seeded
+  // login keeps full access), one joining-form item, and a bundle with one task the seeded user owns.
+  const onboardingTemplate = await ownerPrisma.onboardingTemplate.create({
+    data: { tenantId: tenant.id, name: `Seed template ${tag}`, matchType: "department", matchId: department.id, createdBy: user.id },
+  });
+  const onboardingTemplateVersion = await ownerPrisma.onboardingTemplateVersion.create({
+    data: {
+      tenantId: tenant.id,
+      templateId: onboardingTemplate.id,
+      version: 1,
+      status: "published",
+      items: [{ key: "seed", title: `Seed item ${tag}`, description: null, owner: { type: "manager" }, dueOffsetDays: 0, reminderLeadDays: 0 }],
+      changeReason: `Seed ${tag}`,
+      createdBy: user.id,
+      publishedBy: user.id,
+      publishedAt: new Date(),
+    },
+  });
+  const employeeJoining = await ownerPrisma.employeeJoining.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, status: "confirmed", confirmedAt: new Date(), confirmedBy: user.id, cancelReason: `Seed ${tag}`, createdBy: user.id },
+  });
+  const joiningFormItem = await ownerPrisma.joiningFormItem.create({
+    data: { tenantId: tenant.id, joiningId: employeeJoining.id, employeeId: employee.id, itemKey: "personal", status: "submitted", submittedAt: new Date(), returnReason: `Seed ${tag}` },
+  });
+  const taskBundle = await ownerPrisma.taskBundle.create({
+    data: { tenantId: tenant.id, sourceType: "onboarding", sourceId: employeeJoining.id, subjectEmployeeId: employee.id, title: `Seed bundle ${tag}`, createdBy: user.id },
+  });
+  const task = await ownerPrisma.task.create({
+    data: {
+      tenantId: tenant.id,
+      bundleId: taskBundle.id,
+      sourceType: "onboarding",
+      sourceId: employeeJoining.id,
+      itemKey: "seed",
+      subjectEmployeeId: employee.id,
+      title: `Seed task ${tag}`,
+      ownerType: "user",
+      ownerUserIds: [user.id],
+      dueDate: new Date("2030-01-01T00:00:00.000Z"),
+      createdBy: user.id,
+    },
+  });
+
+  // A delegation (spec 38) from the seeded user to a second login of the tenant, for a window that is always open.
+  const { user: delegateUser } = await createUser(tenant, Role.Employee);
+  const delegation = await ownerPrisma.delegation.create({
+    data: {
+      tenantId: tenant.id,
+      delegatorUserId: user.id,
+      delegateUserId: delegateUser.id,
+      kind: "approvals",
+      fromDate: new Date("2025-01-01T00:00:00.000Z"),
+      toDate: new Date("2099-12-31T00:00:00.000Z"),
+      reason: `Seed ${tag}`,
+      createdBy: user.id,
+    },
+  });
+
+  // Far in the future, so a worker another test file runs never claims it; the type is one no handler has.
+  const job = await ownerPrisma.job.create({
+    data: { tenantId: tenant.id, type: `seed.marker.${tag}`, payload: { marker: tag }, runAt: new Date("2100-01-01T00:00:00.000Z") },
+  });
+  const jobSchedule = await ownerPrisma.jobSchedule.create({
+    data: { tenantId: tenant.id, type: `seed.marker.${tag}`, cron: "0 3 1 1 *", timezone: "Asia/Kolkata", enabled: false },
+  });
+  const importBatch = await ownerPrisma.importBatch.create({
+    data: { tenantId: tenant.id, uploadedBy: user.id, kind: "employees", fileName: `seed-${tag}.csv`, fileHash: `seed-${tag}`, totalRows: 1 },
+  });
+  const importRow = await ownerPrisma.importRow.create({
+    data: { tenantId: tenant.id, batchId: importBatch.id, rowNumber: 2, encryptedData: { ciphertext: `seed-${tag}` } },
+  });
+
+  return {
+    department,
+    designation,
+    legalEntity,
+    branch,
+    costCentre,
+    shift,
+    employee,
+    user,
+    role,
+    roleGrant,
+    userRole,
+    fieldGrant,
+    notification,
+    notificationPreference,
+    notificationDelivery,
+    notificationTemplateOverride,
+    notificationUserSetting,
+    notificationDigest,
+    policyVersion,
+    periodLock,
+    employeeEducation,
+    bankAccount,
+    statutoryIdentifier,
+    dependentContact,
+    employeeCodeCounter,
+    employmentEvent,
+    reportingLine,
+    documentType,
+    document,
+    documentReminder,
+    approvalChain,
+    approvalRequest,
+    approvalStep,
+    profileChange,
+    resignation,
+    onboardingTemplate,
+    onboardingTemplateVersion,
+    employeeJoining,
+    joiningFormItem,
+    taskBundle,
+    task,
+    delegation,
+    device,
+    deviceUserMap,
+    punchLog,
+    attendanceDay,
+    leaveRequest,
+    leaveBalance,
+    auditLog,
+    invoice,
+    job,
+    jobSchedule,
+    importBatch,
+    importRow,
+  };
+};
+
+/** Every id and marker string that belongs to a tenant — anything in a response that matches is a leak. */
+export const leakNeedles = (tenant: TestTenant, rows: SeededRows): string[] => [
+  tenant.id,
+  tenant.marker,
+  ...Object.values(rows).map((row) => row.id),
+];
+
+/** A stable JSON snapshot of everything a tenant owns, to prove another tenant's request changed nothing. */
+export const snapshotTenant = async (tenantId: string): Promise<string> => {
+  const where = { tenantId };
+  const orderBy = { id: "asc" as const };
+  const [
+    users,
+    employees,
+    departments,
+    designations,
+    legalEntities,
+    branches,
+    costCentres,
+    shifts,
+    devices,
+    deviceUserMaps,
+    punchLogs,
+    attendanceDays,
+    leaveRequests,
+    leaveBalances,
+    auditLogs,
+    invoices,
+    tenantModules,
+    roleDefinitions,
+    roleGrants,
+    userRoles,
+    fieldGrants,
+    jobs,
+    jobSchedules,
+    notifications,
+    notificationPreferences,
+    notificationDeliveries,
+    notificationTemplateOverrides,
+    notificationUserSettings,
+    notificationDigests,
+    policyVersions,
+    periodLocks,
+    employeeEducation,
+    bankAccounts,
+    statutoryIdentifiers,
+    dependentContacts,
+    employeeCodeCounters,
+    employmentEvents,
+    reportingLines,
+    documentTypes,
+    documents,
+    documentReminders,
+    approvalChains,
+    approvalRequests,
+    approvalSteps,
+    delegations,
+    tenant,
+  ] = await Promise.all([
+    ownerPrisma.user.findMany({ where, orderBy }),
+    ownerPrisma.employee.findMany({ where, orderBy }),
+    ownerPrisma.department.findMany({ where, orderBy }),
+    ownerPrisma.designation.findMany({ where, orderBy }),
+    ownerPrisma.legalEntity.findMany({ where, orderBy }),
+    ownerPrisma.branch.findMany({ where, orderBy }),
+    ownerPrisma.costCentre.findMany({ where, orderBy }),
+    ownerPrisma.shift.findMany({ where, orderBy }),
+    ownerPrisma.device.findMany({ where, orderBy }),
+    ownerPrisma.deviceUserMap.findMany({ where, orderBy }),
+    ownerPrisma.punchLog.findMany({ where, orderBy }),
+    ownerPrisma.attendanceDay.findMany({ where, orderBy }),
+    ownerPrisma.leaveRequest.findMany({ where, orderBy }),
+    ownerPrisma.leaveBalance.findMany({ where, orderBy }),
+    ownerPrisma.auditLog.findMany({ where, orderBy }),
+    ownerPrisma.invoice.findMany({ where, orderBy }),
+    ownerPrisma.tenantModule.findMany({ where, orderBy }),
+    ownerPrisma.roleDefinition.findMany({ where, orderBy }),
+    ownerPrisma.roleGrant.findMany({ where, orderBy }),
+    ownerPrisma.userRole.findMany({ where, orderBy }),
+    ownerPrisma.fieldGrant.findMany({ where, orderBy }),
+    ownerPrisma.job.findMany({ where, orderBy }),
+    ownerPrisma.jobSchedule.findMany({ where, orderBy }),
+    ownerPrisma.notification.findMany({ where, orderBy }),
+    ownerPrisma.notificationPreference.findMany({ where, orderBy }),
+    ownerPrisma.notificationDelivery.findMany({ where, orderBy }),
+    ownerPrisma.notificationTemplateOverride.findMany({ where, orderBy }),
+    ownerPrisma.notificationUserSetting.findMany({ where, orderBy }),
+    ownerPrisma.notificationDigest.findMany({ where, orderBy }),
+    ownerPrisma.policyVersion.findMany({ where, orderBy }),
+    ownerPrisma.periodLock.findMany({ where, orderBy }),
+    ownerPrisma.employeeEducation.findMany({ where, orderBy }),
+    ownerPrisma.bankAccount.findMany({ where, orderBy }),
+    ownerPrisma.statutoryIdentifier.findMany({ where, orderBy }),
+    ownerPrisma.dependentContact.findMany({ where, orderBy }),
+    ownerPrisma.employeeCodeCounter.findMany({ where, orderBy }),
+    ownerPrisma.employmentEvent.findMany({ where, orderBy }),
+    ownerPrisma.reportingLine.findMany({ where, orderBy }),
+    ownerPrisma.documentType.findMany({ where, orderBy }),
+    ownerPrisma.document.findMany({ where, orderBy }),
+    ownerPrisma.documentReminder.findMany({ where, orderBy }),
+    ownerPrisma.approvalChain.findMany({ where, orderBy }),
+    ownerPrisma.approvalRequest.findMany({ where, orderBy }),
+    ownerPrisma.approvalStep.findMany({ where, orderBy }),
+    ownerPrisma.delegation.findMany({ where, orderBy }),
+    ownerPrisma.tenant.findUnique({ where: { id: tenantId } }),
+  ]);
+  return JSON.stringify({
+    tenant,
+    users,
+    employees,
+    departments,
+    designations,
+    legalEntities,
+    branches,
+    costCentres,
+    shifts,
+    devices,
+    deviceUserMaps,
+    punchLogs,
+    attendanceDays,
+    leaveRequests,
+    leaveBalances,
+    auditLogs,
+    invoices,
+    tenantModules,
+    roleDefinitions,
+    roleGrants,
+    userRoles,
+    fieldGrants,
+    jobs,
+    jobSchedules,
+    notifications,
+    notificationPreferences,
+    notificationDeliveries,
+    notificationTemplateOverrides,
+    notificationUserSettings,
+    notificationDigests,
+    policyVersions,
+    periodLocks,
+    employeeEducation,
+    bankAccounts,
+    statutoryIdentifiers,
+    dependentContacts,
+    employeeCodeCounters,
+    employmentEvents,
+    reportingLines,
+    documentTypes,
+    documents,
+    documentReminders,
+    approvalChains,
+    approvalRequests,
+    approvalSteps,
+    delegations,
+  });
+};
+
+/**
+ * Ledger rows have no foreign keys, so a cleanup that cannot get its lock (a stuck session elsewhere) must not
+ * stop the rest of the cleanup; the global teardown's TRUNCATE removes whatever is left.
+ */
+const tryDeleteLedgerRows: typeof deleteLedgerRows = async (table, remove) => {
+  try {
+    await deleteLedgerRows(table, remove);
+  } catch (err) {
+    const firstLine = (err as Error).message.split(/\r?\n/)[0];
+    console.warn(`[integration] could not clear ${table} rows (left for the teardown truncate): ${firstLine}`);
+  }
+};
+
+/** Best-effort removal in foreign-key order. The global teardown truncate is the backstop. */
+export const deleteTenants = async (tenantIds: readonly string[]): Promise<void> => {
+  if (tenantIds.length === 0) return;
+  const where = { tenantId: { in: [...tenantIds] } };
+  const users = await ownerPrisma.user.findMany({ where, select: { id: true } });
+  const userIds = users.map((user) => user.id);
+
+  await tryDeleteLedgerRows("PunchLog", (tx) => tx.punchLog.deleteMany({ where }));
+  await ownerPrisma.job.deleteMany({ where });
+  await ownerPrisma.jobSchedule.deleteMany({ where });
+  await ownerPrisma.importBatch.deleteMany({ where });
+  await ownerPrisma.deviceUserMap.deleteMany({ where });
+  await ownerPrisma.attendanceDay.deleteMany({ where });
+  await ownerPrisma.leaveRequest.deleteMany({ where });
+  await ownerPrisma.leaveBalance.deleteMany({ where });
+  await ownerPrisma.shift.deleteMany({ where });
+  await ownerPrisma.refreshToken.deleteMany({ where: { userId: { in: userIds } } });
+  await ownerPrisma.passwordResetToken.deleteMany({ where: { userId: { in: userIds } } });
+  await ownerPrisma.mfaChallenge.deleteMany({ where: { userId: { in: userIds } } });
+  await ownerPrisma.mfaRecoveryCode.deleteMany({ where: { userId: { in: userIds } } });
+  await ownerPrisma.mfaFactor.deleteMany({ where: { userId: { in: userIds } } });
+  await tryDeleteLedgerRows("AuditLog", (tx) =>
+    tx.auditLog.deleteMany({ where: { OR: [{ tenantId: { in: [...tenantIds] } }, { actorUserId: { in: userIds } }] } }),
+  );
+  await ownerPrisma.notificationDelivery.deleteMany({ where });
+  await ownerPrisma.notificationDigest.deleteMany({ where });
+  await ownerPrisma.notificationUserSetting.deleteMany({ where });
+  await ownerPrisma.notification.deleteMany({ where });
+  await ownerPrisma.notificationPreference.deleteMany({ where });
+  await ownerPrisma.notificationTemplateOverride.deleteMany({ where });
+  await ownerPrisma.policyVersion.deleteMany({ where });
+  await ownerPrisma.periodLock.deleteMany({ where });
+  await ownerPrisma.fieldGrant.deleteMany({ where });
+  await ownerPrisma.userRole.deleteMany({ where });
+  await ownerPrisma.roleGrant.deleteMany({ where });
+  await ownerPrisma.roleDefinition.deleteMany({ where });
+  await ownerPrisma.delegation.deleteMany({ where });
+  await ownerPrisma.user.deleteMany({ where });
+  await ownerPrisma.employeeEducation.deleteMany({ where });
+  await ownerPrisma.bankAccount.deleteMany({ where });
+  await ownerPrisma.statutoryIdentifier.deleteMany({ where });
+  await ownerPrisma.dependentContact.deleteMany({ where });
+  await ownerPrisma.employeeCodeCounter.deleteMany({ where });
+  // Spec 46: tasks before their bundles, form items before their joinings, versions before their templates.
+  await ownerPrisma.task.deleteMany({ where });
+  await ownerPrisma.taskBundle.deleteMany({ where });
+  await ownerPrisma.joiningFormItem.deleteMany({ where });
+  await ownerPrisma.employeeJoining.deleteMany({ where });
+  await ownerPrisma.onboardingTemplateVersion.deleteMany({ where });
+  await ownerPrisma.onboardingTemplate.deleteMany({ where });
+  await ownerPrisma.employmentEvent.deleteMany({ where });
+  await ownerPrisma.reportingLine.deleteMany({ where });
+  await ownerPrisma.documentReminder.deleteMany({ where });
+  await ownerPrisma.document.deleteMany({ where });
+  await ownerPrisma.documentType.deleteMany({ where });
+  await ownerPrisma.approvalStep.deleteMany({ where });
+  await ownerPrisma.approvalRequest.deleteMany({ where });
+  await ownerPrisma.profileChange.deleteMany({ where });
+  await ownerPrisma.resignation.deleteMany({ where });
+  await ownerPrisma.approvalChain.deleteMany({ where });
+  await ownerPrisma.department.updateMany({ where, data: { headEmployeeId: null } });
+  await ownerPrisma.employee.updateMany({ where, data: { managerId: null } });
+  await ownerPrisma.employee.deleteMany({ where });
+  await ownerPrisma.branch.deleteMany({ where });
+  await ownerPrisma.costCentre.deleteMany({ where });
+  await ownerPrisma.legalEntity.deleteMany({ where });
+  await ownerPrisma.department.deleteMany({ where });
+  await ownerPrisma.designation.deleteMany({ where });
+  await ownerPrisma.device.deleteMany({ where });
+  await ownerPrisma.invoice.deleteMany({ where });
+  await ownerPrisma.tenantModule.deleteMany({ where });
+  await ownerPrisma.tenant.deleteMany({ where: { id: { in: [...tenantIds] } } });
+};
+
+/** Call from `afterAll`: removes every tenant and platform admin this file created, then disconnects. */
+export const cleanupCreated = async (): Promise<void> => {
+  try {
+    const platformIds = [...created.platformUserIds];
+    await deleteTenants([...created.tenantIds]);
+    if (platformIds.length > 0) {
+      await ownerPrisma.refreshToken.deleteMany({ where: { userId: { in: platformIds } } });
+      await ownerPrisma.passwordResetToken.deleteMany({ where: { userId: { in: platformIds } } });
+      await ownerPrisma.mfaChallenge.deleteMany({ where: { userId: { in: platformIds } } });
+      await ownerPrisma.mfaRecoveryCode.deleteMany({ where: { userId: { in: platformIds } } });
+      await ownerPrisma.mfaFactor.deleteMany({ where: { userId: { in: platformIds } } });
+      await tryDeleteLedgerRows("AuditLog", (tx) => tx.auditLog.deleteMany({ where: { actorUserId: { in: platformIds } } }));
+      await ownerPrisma.user.deleteMany({ where: { id: { in: platformIds } } });
+    }
+    created.tenantIds.clear();
+    created.platformUserIds.clear();
+  } finally {
+    await ownerPrisma.$disconnect();
+  }
+};

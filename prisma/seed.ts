@@ -1,0 +1,347 @@
+import "dotenv/config";
+import bcrypt from "bcrypt";
+import { ModuleCode, Role } from "@hrms/shared";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { EmployeeStatus, PrismaClient } from "../apps/api/src/generated/prisma/client.js";
+import { SYSTEM_GRANTOR, seedRoleTemplates } from "../apps/api/src/lib/access/role-seed.js";
+import { PRIMARY_ROLE_TEMPLATE } from "../apps/api/src/lib/access/role-templates.js";
+import { employmentEventsSchedule, projectionOf, recordJoin } from "../apps/api/src/modules/core-hr/employment-join.js";
+import { documentExpirySchedule, seedDocumentTypes } from "../apps/api/src/modules/documents/document-type-defaults.js";
+import { digestSchedule } from "../apps/api/src/modules/notifications/digest-schedule.js";
+import { onboardingTaskScanSchedule } from "../apps/api/src/modules/onboarding/onboarding-schedules.js";
+
+// The seed crosses tenants (creates the platform admin and the demo tenant), so it runs as `hrms_platform`.
+const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL_PLATFORM });
+const prisma = new PrismaClient({ adapter });
+
+const SALT_ROUNDS = 12;
+const DEMO_PASSWORD = "Demo@1234"; // seed-only fixture data, not a real credential
+
+const MODULES: { code: ModuleCode; name: string; description: string }[] = [
+  { code: ModuleCode.CoreHr, name: "Core HR", description: "Employees, departments, designations" },
+  { code: ModuleCode.Attendance, name: "Attendance", description: "Device punches, attendance register" },
+  { code: ModuleCode.Ess, name: "Employee Self-Service", description: "Leave requests, employee profile" },
+  { code: ModuleCode.Reports, name: "Reports", description: "Cross-module reporting and exports" },
+];
+
+const DEPARTMENTS = ["Production", "Quality", "HR & Admin"] as const;
+
+const DESIGNATIONS = ["Line Supervisor", "Machine Operator", "Helper", "QA Analyst", "Admin Executive"] as const;
+
+type SeedEmployee = {
+  code: string;
+  name: string;
+  email: string;
+  department: (typeof DEPARTMENTS)[number];
+  designation: (typeof DESIGNATIONS)[number];
+  managerCode: string | null;
+  joinedAt: string;
+  status?: EmployeeStatus;
+};
+
+const EMPLOYEES: SeedEmployee[] = [
+  { code: "ACM-0001", name: "Priya Sharma", email: "priya@acmetextiles.in", department: "HR & Admin", designation: "Admin Executive", managerCode: null, joinedAt: "2019-04-01" },
+  { code: "ACM-0002", name: "Neha Kapoor", email: "neha@acmetextiles.in", department: "HR & Admin", designation: "Admin Executive", managerCode: "ACM-0001", joinedAt: "2020-06-15" },
+  { code: "ACM-0019", name: "Vikram Singh", email: "vikram@acmetextiles.in", department: "HR & Admin", designation: "Admin Executive", managerCode: "ACM-0001", joinedAt: "2021-01-10", status: EmployeeStatus.exited },
+  { code: "ACM-0010", name: "Rahul Verma", email: "rahul@acmetextiles.in", department: "Production", designation: "Line Supervisor", managerCode: "ACM-0001", joinedAt: "2018-09-01" },
+  { code: "ACM-0142", name: "Arjun Mehta", email: "arjun@acmetextiles.in", department: "Production", designation: "Line Supervisor", managerCode: "ACM-0010", joinedAt: "2020-02-20" },
+  { code: "ACM-0201", name: "Sanjay Kumar", email: "sanjay@acmetextiles.in", department: "Production", designation: "Machine Operator", managerCode: "ACM-0142", joinedAt: "2021-07-05" },
+  { code: "ACM-0248", name: "Pooja Nair", email: "pooja@acmetextiles.in", department: "Production", designation: "Helper", managerCode: "ACM-0142", joinedAt: "2022-03-18" },
+  { code: "ACM-0210", name: "Ramesh Yadav", email: "ramesh@acmetextiles.in", department: "Production", designation: "Machine Operator", managerCode: "ACM-0142", joinedAt: "2021-11-01" },
+  { code: "ACM-0215", name: "Suresh Pillai", email: "suresh@acmetextiles.in", department: "Production", designation: "Helper", managerCode: "ACM-0010", joinedAt: "2022-05-12" },
+  { code: "ACM-0220", name: "Deepak Joshi", email: "deepak@acmetextiles.in", department: "Production", designation: "Machine Operator", managerCode: "ACM-0010", joinedAt: "2020-10-09" },
+  { code: "ACM-0225", name: "Anita Desai", email: "anita@acmetextiles.in", department: "Production", designation: "Helper", managerCode: "ACM-0142", joinedAt: "2023-01-23" },
+  { code: "ACM-0087", name: "Kavya Iyer", email: "kavya@acmetextiles.in", department: "Quality", designation: "QA Analyst", managerCode: "ACM-0010", joinedAt: "2019-08-14" },
+  { code: "ACM-0090", name: "Rohit Malhotra", email: "rohit@acmetextiles.in", department: "Quality", designation: "QA Analyst", managerCode: "ACM-0087", joinedAt: "2021-04-02" },
+  { code: "ACM-0095", name: "Sneha Reddy", email: "sneha@acmetextiles.in", department: "Quality", designation: "QA Analyst", managerCode: "ACM-0087", joinedAt: "2022-09-27" },
+  { code: "ACM-0100", name: "Farah Sheikh", email: "farah@acmetextiles.in", department: "Quality", designation: "QA Analyst", managerCode: "ACM-0010", joinedAt: "2023-06-30" },
+];
+
+const TENANT_USERS: { role: Role; employeeCode: string }[] = [
+  { role: Role.TenantAdmin, employeeCode: "ACM-0001" },
+  { role: Role.Hr, employeeCode: "ACM-0002" },
+  { role: Role.Manager, employeeCode: "ACM-0010" },
+  { role: Role.Employee, employeeCode: "ACM-0201" },
+];
+
+async function seedPlatformAdmin() {
+  const email = process.env.SEED_PLATFORM_ADMIN_EMAIL;
+  const password = process.env.SEED_PLATFORM_ADMIN_PASSWORD;
+  if (!email || !password) {
+    throw new Error("SEED_PLATFORM_ADMIN_EMAIL and SEED_PLATFORM_ADMIN_PASSWORD must be set to seed the platform_admin user");
+  }
+  const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
+
+  // tenantId is null for platform_admin, and Postgres does not treat two NULLs as
+  // duplicates under a unique index — upsert on the compound key can't detect
+  // an existing row, so look it up manually to stay idempotent.
+  const existing = await prisma.user.findFirst({ where: { tenantId: null, role: Role.PlatformAdmin } });
+  if (existing) {
+    await prisma.user.update({ where: { id: existing.id }, data: { email, password: passwordHash } });
+  } else {
+    await prisma.user.create({ data: { tenantId: null, email, password: passwordHash, role: Role.PlatformAdmin, status: "active" } });
+  }
+}
+
+async function seedModules() {
+  for (const mod of MODULES) {
+    await prisma.module.upsert({
+      where: { code: mod.code },
+      update: { name: mod.name, description: mod.description },
+      create: mod,
+    });
+  }
+}
+
+async function seedTenant() {
+  return prisma.tenant.upsert({
+    where: { slug: "acme-textiles" },
+    update: {},
+    create: { name: "Acme Textiles", slug: "acme-textiles", timezone: "Asia/Kolkata" },
+  });
+}
+
+async function seedTenantModules(tenantId: string) {
+  const startsAt = new Date();
+  const endsAt = new Date(startsAt);
+  endsAt.setFullYear(endsAt.getFullYear() + 1);
+
+  for (const mod of MODULES) {
+    await prisma.tenantModule.upsert({
+      where: { tenantId_moduleCode: { tenantId, moduleCode: mod.code } },
+      update: { status: "active", seatLimit: 300 },
+      create: { tenantId, moduleCode: mod.code, seatLimit: 300, startsAt, endsAt, status: "active" },
+    });
+  }
+}
+
+async function seedDepartments(tenantId: string) {
+  const map = new Map<string, string>();
+  for (const name of DEPARTMENTS) {
+    const department = await prisma.department.upsert({
+      where: { tenantId_name: { tenantId, name } },
+      update: {},
+      create: { tenantId, name },
+    });
+    map.set(name, department.id);
+  }
+  return map;
+}
+
+async function seedDesignations(tenantId: string) {
+  const map = new Map<string, string>();
+  for (const name of DESIGNATIONS) {
+    const designation = await prisma.designation.upsert({
+      where: { tenantId_name: { tenantId, name } },
+      update: {},
+      create: { tenantId, name },
+    });
+    map.set(name, designation.id);
+  }
+  return map;
+}
+
+// Every employee needs a legal entity (spec 24), so the demo tenant gets one named after the company.
+async function seedLegalEntity(tenantId: string, name: string) {
+  return prisma.legalEntity.upsert({
+    where: { tenantId_name: { tenantId, name } },
+    update: {},
+    create: { tenantId, name },
+  });
+}
+
+async function seedEmployees(
+  tenantId: string,
+  legalEntityId: string,
+  departmentIds: Map<string, string>,
+  designationIds: Map<string, string>,
+) {
+  const employeeIds = new Map<string, string>();
+
+  for (const emp of EMPLOYEES) {
+    const employee = await prisma.employee.upsert({
+      where: { tenantId_code: { tenantId, code: emp.code } },
+      update: {
+        name: emp.name,
+        email: emp.email,
+        departmentId: departmentIds.get(emp.department),
+        designationId: designationIds.get(emp.designation),
+        status: emp.status ?? EmployeeStatus.active,
+      },
+      create: {
+        tenantId,
+        legalEntityId,
+        code: emp.code,
+        name: emp.name,
+        email: emp.email,
+        joinedAt: new Date(emp.joinedAt),
+        departmentId: departmentIds.get(emp.department),
+        designationId: designationIds.get(emp.designation),
+        status: emp.status ?? EmployeeStatus.active,
+      },
+    });
+    employeeIds.set(emp.code, employee.id);
+  }
+
+  // Second pass: managerId references another employee, so it's set only
+  // once every employee in this batch already exists.
+  for (const emp of EMPLOYEES) {
+    if (!emp.managerCode) continue;
+    await prisma.employee.update({
+      where: { id: employeeIds.get(emp.code) },
+      data: { managerId: employeeIds.get(emp.managerCode) },
+    });
+  }
+
+  return employeeIds;
+}
+
+// Spec 35: an employee's history starts with a join event and, with a manager, a primary reporting line — team
+// scope reads the lines. Written once per employee (an employee with any event already has their history), so a
+// re-run never doubles them; the tenant's daily schedule for future-dated events likewise.
+async function seedEmploymentHistory(tenantId: string, timezone: string, employeeIds: Map<string, string>) {
+  for (const employeeId of employeeIds.values()) {
+    const hasHistory = await prisma.employmentEvent.findFirst({ where: { employeeId }, select: { id: true } });
+    if (hasHistory) continue;
+    const employee = await prisma.employee.findUniqueOrThrow({ where: { id: employeeId } });
+    await recordJoin(prisma, {
+      tenantId,
+      employeeId,
+      joinedAt: employee.joinedAt.toISOString().slice(0, 10),
+      values: projectionOf(employee),
+      actorUserId: SYSTEM_GRANTOR,
+    });
+  }
+
+  const schedule = employmentEventsSchedule(tenantId, timezone);
+  const scheduled = await prisma.jobSchedule.findFirst({ where: { tenantId, type: schedule.type }, select: { id: true } });
+  if (!scheduled) await prisma.jobSchedule.create({ data: schedule });
+}
+
+// Spec 36: the default document types (an existing code is left alone) and the daily expiry scan, once.
+async function seedDocumentStore(tenantId: string, timezone: string) {
+  await seedDocumentTypes(prisma, tenantId);
+  const schedule = documentExpirySchedule(tenantId, timezone);
+  const scheduled = await prisma.jobSchedule.findFirst({ where: { tenantId, type: schedule.type }, select: { id: true } });
+  if (!scheduled) await prisma.jobSchedule.create({ data: schedule });
+
+  // Spec 45: the 15-minute digest tick, once.
+  const digest = digestSchedule(tenantId, timezone);
+  const digestScheduled = await prisma.jobSchedule.findFirst({ where: { tenantId, type: digest.type }, select: { id: true } });
+  if (!digestScheduled) await prisma.jobSchedule.create({ data: digest });
+
+  // Spec 46: the daily onboarding scan, once.
+  const onboarding = onboardingTaskScanSchedule(tenantId, timezone);
+  const onboardingScheduled = await prisma.jobSchedule.findFirst({ where: { tenantId, type: onboarding.type }, select: { id: true } });
+  if (!onboardingScheduled) await prisma.jobSchedule.create({ data: onboarding });
+}
+
+async function seedTenantUsers(tenantId: string, employeeIds: Map<string, string>) {
+  const passwordHash = await bcrypt.hash(DEMO_PASSWORD, SALT_ROUNDS);
+
+  for (const user of TENANT_USERS) {
+    const employeeId = employeeIds.get(user.employeeCode);
+    const seedEmployee = EMPLOYEES.find((emp) => emp.code === user.employeeCode);
+    if (!employeeId || !seedEmployee) {
+      throw new Error(`No seeded employee found for code ${user.employeeCode}`);
+    }
+
+    // `email` is unique across tenants, ignoring case (spec 31), so there is no compound key to upsert on.
+    const existing = await prisma.user.findFirst({
+      where: { tenantId, email: { equals: seedEmployee.email, mode: "insensitive" } },
+      select: { id: true },
+    });
+    if (existing) {
+      await prisma.user.update({ where: { id: existing.id }, data: { role: user.role, employeeId, status: "active" } });
+    } else {
+      await prisma.user.create({
+        data: { tenantId, email: seedEmployee.email, password: passwordHash, role: user.role, employeeId, status: "active" },
+      });
+    }
+  }
+}
+
+// The 13 role templates for the demo tenant, and one UserRole per demo login (spec 25). Re-running the
+// seed must not overwrite a tenant's edits, so the templates are only copied if they are not there yet.
+async function seedRoles(tenantId: string) {
+  const existing = await prisma.roleDefinition.findMany({ where: { tenantId }, select: { id: true, code: true } });
+  const roleIds = existing.length > 0 ? new Map(existing.map((role) => [role.code, role.id])) : await seedRoleTemplates(prisma, tenantId);
+
+  for (const seedUser of TENANT_USERS) {
+    const seedEmployee = EMPLOYEES.find((emp) => emp.code === seedUser.employeeCode);
+    const user = seedEmployee
+      ? await prisma.user.findFirst({
+          where: { tenantId, email: { equals: seedEmployee.email, mode: "insensitive" } },
+          select: { id: true },
+        })
+      : null;
+    const roleId = roleIds.get(PRIMARY_ROLE_TEMPLATE[seedUser.role as keyof typeof PRIMARY_ROLE_TEMPLATE]);
+    if (!user || !roleId) throw new Error(`No user or role to seed for ${seedUser.employeeCode}`);
+
+    const held = await prisma.userRole.findFirst({ where: { userId: user.id, roleId }, select: { id: true } });
+    if (!held) await prisma.userRole.create({ data: { tenantId, userId: user.id, roleId, grantedBy: SYSTEM_GRANTOR } });
+  }
+}
+
+async function seedShift(tenantId: string) {
+  await prisma.shift.upsert({
+    where: { tenantId_name: { tenantId, name: "General" } },
+    update: {},
+    create: {
+      tenantId,
+      name: "General",
+      startTime: "09:00",
+      endTime: "18:00",
+      graceMinutes: 15,
+      halfDayMinutes: 240,
+    },
+  });
+}
+
+// Demo data (a tenant whose users share a known password) is created only against a local database, or when
+// SEED_DEMO_DATA=true is set on purpose. Anything else gets the platform admin and the module catalogue only.
+// Decided by the database host, not NODE_ENV, because `prisma db seed` may run with NODE_ENV unset.
+const demoDataAllowed = (): boolean => {
+  if (process.env.SEED_DEMO_DATA === "true") return true;
+  if (process.env.SEED_DEMO_DATA === "false") return false;
+  try {
+    const host = new URL(process.env.DATABASE_URL_PLATFORM ?? "").hostname;
+    return host === "localhost" || host === "127.0.0.1" || host === "::1";
+  } catch {
+    return false;
+  }
+};
+
+async function main() {
+  await seedPlatformAdmin();
+  await seedModules();
+
+  if (!demoDataAllowed()) {
+    console.log("[seed] Not a local database: demo tenant and demo users skipped (set SEED_DEMO_DATA=true to force).");
+    return;
+  }
+
+  const tenant = await seedTenant();
+  await seedTenantModules(tenant.id);
+
+  const departmentIds = await seedDepartments(tenant.id);
+  const designationIds = await seedDesignations(tenant.id);
+  const legalEntity = await seedLegalEntity(tenant.id, tenant.name);
+  const employeeIds = await seedEmployees(tenant.id, legalEntity.id, departmentIds, designationIds);
+  await seedEmploymentHistory(tenant.id, tenant.timezone, employeeIds);
+  await seedDocumentStore(tenant.id, tenant.timezone);
+  await seedTenantUsers(tenant.id, employeeIds);
+  await seedRoles(tenant.id);
+  await seedShift(tenant.id);
+
+  console.log("Seed complete.");
+}
+
+main()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+  });

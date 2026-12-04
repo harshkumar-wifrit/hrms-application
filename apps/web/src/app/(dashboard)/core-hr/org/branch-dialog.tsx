@@ -1,0 +1,163 @@
+"use client";
+
+import { useState, type FormEvent } from "react";
+import { toast } from "sonner";
+import {
+  branchCreateSchema,
+  branchEditSchema,
+  type BranchFormInput,
+  type BranchItem,
+  type LegalEntityItem,
+} from "@hrms/shared";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { apiClient } from "@/lib/api-client";
+import { Field } from "../../settings/field";
+import { classifySubmitFailure, OrgUnitDialog } from "./org-unit-dialog";
+
+type FieldName = "legalEntityId" | "name" | "code" | "address";
+type FieldErrors = Partial<Record<FieldName, string>>;
+
+const isFieldName = (value: string): value is FieldName =>
+  value === "legalEntityId" || value === "name" || value === "code" || value === "address";
+
+const BASE_PATH = "/api/core-hr/branches";
+
+/**
+ * Add (no `item`) or edit (`item`). Four fields, so a Dialog. The legal entity is chosen once, when the
+ * branch is created — employees are attached to the pair, so it is shown but not editable afterwards.
+ */
+export function BranchDialog({
+  item,
+  entities,
+  onClose,
+  onSaved,
+  onGone,
+}: {
+  item: BranchItem | null;
+  /** Active legal entities the branch can be created under. */
+  entities: LegalEntityItem[];
+  onClose: () => void;
+  onSaved: (saved: BranchItem) => void;
+  onGone: () => void;
+}) {
+  // A company with a single entity doesn't need to be asked.
+  const [legalEntityId, setLegalEntityId] = useState(item?.legalEntity.id ?? (entities.length === 1 ? entities[0]!.id : ""));
+  const [name, setName] = useState(item?.name ?? "");
+  const [code, setCode] = useState(item?.code ?? "");
+  const [address, setAddress] = useState(item?.address ?? "");
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setFormError(null);
+
+    const input: BranchFormInput = { legalEntityId, name, code, address };
+    const parsed = item ? branchEditSchema.safeParse(input) : branchCreateSchema.safeParse(input);
+    if (!parsed.success) {
+      const errors: FieldErrors = {};
+      for (const issue of parsed.error.issues) {
+        const key = issue.path[0];
+        if (typeof key === "string" && isFieldName(key)) errors[key] ??= issue.message;
+      }
+      setFieldErrors(errors);
+      return;
+    }
+    setFieldErrors({});
+    setIsSubmitting(true);
+
+    try {
+      const response = item
+        ? await apiClient<{ item: BranchItem }>(`${BASE_PATH}/${item.id}`, { method: "PATCH", body: parsed.data })
+        : await apiClient<{ item: BranchItem }>(BASE_PATH, { method: "POST", body: parsed.data });
+      toast.success(item ? "Branch updated" : "Branch added", { description: "Change recorded in the audit log." });
+      onSaved(response.item);
+      onClose();
+    } catch (err) {
+      const failure = classifySubmitFailure(err);
+      if (failure.kind === "field" && isFieldName(failure.field)) {
+        setFieldErrors({ [failure.field]: failure.message });
+      } else if (failure.kind === "gone") {
+        toast.error("This branch no longer exists.");
+        onGone();
+        onClose();
+      } else {
+        setFormError(failure.kind === "form" ? failure.message : "Check the form and try again.");
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  return (
+    <OrgUnitDialog
+      title={item ? "Edit branch" : "Add branch"}
+      description="A location of one legal entity."
+      formError={formError}
+      isSubmitting={isSubmitting}
+      onClose={onClose}
+      onSubmit={handleSubmit}
+    >
+      {item ? (
+        <div className="space-y-1.5">
+          <p className="text-sm font-medium">Legal entity</p>
+          <p className="text-sm text-muted-foreground">{item.legalEntity.name}</p>
+        </div>
+      ) : (
+        <Field id="br-entity" label="Legal entity" error={fieldErrors.legalEntityId}>
+          <Select value={legalEntityId} onValueChange={(next) => setLegalEntityId(String(next))}>
+            <SelectTrigger id="br-entity" className="w-full" aria-invalid={Boolean(fieldErrors.legalEntityId)}>
+              <SelectValue>
+                {(value: string) => entities.find((entity) => entity.id === value)?.name ?? "Select a legal entity"}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {entities.map((entity) => (
+                <SelectItem key={entity.id} value={entity.id}>
+                  {entity.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      )}
+
+      <div className="grid grid-cols-3 gap-3">
+        <Field id="br-name" label="Name" hint="Unique within the entity." error={fieldErrors.name} className="col-span-2 space-y-1.5">
+          <Input
+            id="br-name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            aria-invalid={Boolean(fieldErrors.name)}
+            aria-describedby={fieldErrors.name ? "br-name-error" : undefined}
+            autoFocus
+          />
+        </Field>
+        <Field id="br-code" label="Code" error={fieldErrors.code}>
+          <Input
+            id="br-code"
+            value={code}
+            onChange={(event) => setCode(event.target.value)}
+            aria-invalid={Boolean(fieldErrors.code)}
+            aria-describedby={fieldErrors.code ? "br-code-error" : undefined}
+            className="font-mono"
+          />
+        </Field>
+      </div>
+
+      <Field id="br-address" label="Address" error={fieldErrors.address}>
+        <Textarea
+          id="br-address"
+          value={address}
+          onChange={(event) => setAddress(event.target.value)}
+          rows={2}
+          aria-invalid={Boolean(fieldErrors.address)}
+          aria-describedby={fieldErrors.address ? "br-address-error" : undefined}
+        />
+      </Field>
+    </OrgUnitDialog>
+  );
+}

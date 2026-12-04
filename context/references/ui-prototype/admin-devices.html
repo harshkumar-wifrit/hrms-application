@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Devices · Platform</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /admin/devices. Only pre-registered SNs are accepted by /iclock/* — the SN resolves the tenant.
+     "Unknown SN" tab lists handshakes from unregistered serials (rejected + rate-limited), so ops can register real ones. -->
+<body data-scope="platform" data-nav="admin-devices" data-roles="super_admin" data-title="Devices" data-crumb="Platform">
+<div id="page" hidden>
+  <div class="page-header">
+    <div><h1>Biometric devices</h1><p>ADMS push devices. Server URL for device setup: <span class="mono">http://att.hrms.example.in/iclock/</span></p></div>
+    <button class="btn" data-open="dlg-reg"><i data-lucide="plus"></i> Register device</button>
+  </div>
+
+  <div data-tabs>
+    <div class="tabs-list" role="tablist">
+      <button role="tab" data-tab="reg" aria-selected="true">Registered <span class="badge badge-secondary">8</span></button>
+      <button role="tab" data-tab="unk">Unknown SNs <span class="badge badge-warning">2</span></button>
+    </div>
+
+    <div data-panel="reg" class="card flush">
+      <div class="table-toolbar"><div class="input-icon" style="width:240px"><i data-lucide="search"></i><input class="input" placeholder="Search SN or name" aria-label="Search" /></div>
+        <select class="select" style="width:190px" aria-label="Tenant"><option>All tenants</option><option>Acme Textiles</option><option>Shree Packaging</option></select>
+        <select class="select" style="width:140px" aria-label="Status"><option>All statuses</option><option>Online</option><option>Offline</option></select></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Serial number</th><th>Name</th><th>Tenant</th><th>Firmware</th><th>Last seen</th><th class="right">Punches 24h</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="mono">CQZ7224560123</td><td>Gate-1</td><td>Acme Textiles</td><td class="small">Ver 6.60 Apr 2024</td><td>1 min ago</td><td class="right num">386</td><td><span class="badge badge-success">Online</span></td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td></tr>
+          <tr><td class="mono">CQZ7224560188</td><td>Canteen</td><td>Acme Textiles</td><td class="small">Ver 6.60 Apr 2024</td><td>6 h ago</td><td class="right num">41</td><td><span class="badge badge-danger">Offline</span></td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td></tr>
+          <tr><td class="mono">BJ2C194860442</td><td>Warehouse</td><td>Acme Textiles</td><td class="small">Ver 8.0.4</td><td>46 min ago</td><td class="right num">58</td><td><span class="badge badge-warning">Delayed</span></td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td></tr>
+          <tr><td class="mono">CQZ7231100017</td><td>Main gate</td><td>Shree Packaging</td><td class="small">Ver 6.60 Apr 2024</td><td>30 s ago</td><td class="right num">297</td><td><span class="badge badge-success">Online</span></td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td></tr>
+        </tbody></table></div>
+    </div>
+
+    <div data-panel="unk" class="card flush">
+      <div class="alert alert-warning" style="border-radius:0;border-width:0 0 1px 0"><i data-lucide="shield-alert"></i><div class="alert-desc">These serials contacted <span class="mono">/iclock/cdata</span> but are not registered. Their data was rejected. SNs are not secret — only register devices you've verified with the client.</div></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Serial number</th><th>Source IP</th><th>First seen</th><th class="right">Attempts</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="mono">CQZ7224560201</td><td class="mono">103.21.58.14</td><td>Today 08:02</td><td class="right num">37</td><td class="right"><button class="btn btn-sm btn-outline" data-open="dlg-reg">Register</button> <button class="btn btn-ghost btn-sm">Dismiss</button></td></tr>
+          <tr><td class="mono">AAAA0000000000</td><td class="mono">45.9.20.113</td><td>Yesterday</td><td class="right num">1,204</td><td class="right"><span class="badge badge-danger">Rate-limited</span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+
+  <dialog id="dlg-reg">
+    <form data-toast="Device registered" data-toast-desc="CQZ7224560201 → Acme Textiles. Punches will be accepted on next upload.">
+      <div class="dialog-header"><h2>Register device</h2><p>Links a serial number to one tenant.</p></div>
+      <div class="dialog-body form-grid">
+        <div class="field full"><label class="label" for="r-sn">Serial number</label><input class="input mono" id="r-sn" value="CQZ7224560201" required /><span class="hint">Must be unique across the platform.</span></div>
+        <div class="field full"><label class="label" for="r-t">Tenant</label><select class="select" id="r-t"><option>Acme Textiles Pvt Ltd</option><option>Shree Packaging</option><option>Kaveri Logistics</option></select></div>
+        <div class="field"><label class="label" for="r-n">Name</label><input class="input" id="r-n" placeholder="Gate-2" /></div>
+        <div class="field"><label class="label" for="r-l">Location</label><input class="input" id="r-l" placeholder="Unit 2, Bhiwandi" /></div>
+        <div class="field full"><label class="label" for="r-tz">Device timezone</label><select class="select" id="r-tz"><option>Same as tenant (Asia/Kolkata)</option><option>UTC</option></select></div>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Register</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

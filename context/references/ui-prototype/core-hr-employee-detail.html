@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Arjun Mehta · HRMS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /(dashboard)/core-hr/employees/[id]. Lookup is by id AND session tenantId (tenant extension) → other tenants' ids 404.
+     Tabs: Overview · Job · Documents (S3 presigned upload/download) · Attendance (needs attendance module) · Leave · Audit. -->
+<body data-nav="employees" data-module="core_hr" data-roles="tenant_admin hr manager" data-title="Arjun Mehta" data-crumb="Core HR/Employees">
+<div id="page" hidden>
+  <div class="card" style="margin-bottom:1rem">
+    <div class="card-content row-between" style="padding-top:1.25rem">
+      <div class="row" style="gap:1rem">
+        <span class="avatar avatar-lg">AM</span>
+        <div>
+          <div class="row wrap"><h1>Arjun Mehta</h1><span class="badge badge-success">Active</span></div>
+          <p class="muted">Line Supervisor · Production · <span class="mono">ACM-0142</span></p>
+          <div class="row small muted mt-1 wrap"><span class="row" style="gap:.25rem"><i data-lucide="mail"></i> arjun@acmetextiles.in</span><span class="row" style="gap:.25rem"><i data-lucide="phone"></i> +91 98200 11422</span><span class="row" style="gap:.25rem"><i data-lucide="calendar"></i> Joined 14 Jun 2021</span></div>
+        </div>
+      </div>
+      <div class="row" data-roles="tenant_admin hr">
+        <button class="btn btn-outline"><i data-lucide="key-round"></i> Resend invite</button>
+        <button class="btn"><i data-lucide="pencil"></i> Edit</button>
+      </div>
+    </div>
+  </div>
+
+  <div data-tabs>
+    <div class="tabs-list" role="tablist">
+      <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+      <button role="tab" data-tab="docs">Documents <span class="badge badge-secondary">4</span></button>
+      <button role="tab" data-tab="att" data-module-only="attendance">Attendance</button>
+      <button role="tab" data-tab="leave" data-module-only="attendance">Leave</button>
+      <button role="tab" data-tab="audit" data-roles="tenant_admin hr">Audit trail</button>
+    </div>
+
+    <div data-panel="overview" class="grid cols-2">
+      <div class="card"><div class="card-header"><div class="card-title">Personal</div></div>
+        <div class="card-content"><dl class="desc">
+          <dt>Date of birth</dt><dd>12 Mar 1990</dd>
+          <dt>Gender</dt><dd>Male</dd>
+          <dt>Personal email</dt><dd>arjun.m@gmail.com</dd>
+          <dt>Address</dt><dd>Flat 4B, Shanti Nagar, Bhiwandi, MH 421302</dd>
+          <dt>Emergency contact</dt><dd>Sunita Mehta · +91 98200 55210</dd>
+        </dl></div></div>
+      <div class="card"><div class="card-header"><div class="card-title">Job</div></div>
+        <div class="card-content"><dl class="desc">
+          <dt>Department</dt><dd>Production</dd>
+          <dt>Designation</dt><dd>Line Supervisor</dd>
+          <dt>Reporting manager</dt><dd><a class="btn-link" href="#">Rahul Verma</a></dd>
+          <dt>Direct reports</dt><dd>14</dd>
+          <dt>Shift</dt><dd>Morning A · 06:00–14:00 · 10 min grace</dd>
+          <dt>Device user ID</dt><dd class="mono">1042 · Gate-1, Canteen</dd>
+          <dt>ESS login</dt><dd><span class="badge badge-success">Active</span> last sign-in today 06:04</dd>
+        </dl></div></div>
+    </div>
+
+    <div data-panel="docs" class="card flush">
+      <div class="table-toolbar"><div class="grow small muted">Stored in S3 (ap-south-1). Downloads use short-lived links.</div>
+        <button class="btn btn-sm" data-roles="tenant_admin hr" data-open="dlg-upload"><i data-lucide="upload"></i> Upload</button></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Document</th><th>Type</th><th>Uploaded</th><th>By</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="row"><i data-lucide="file-text"></i> pan-card.pdf</td><td>PAN</td><td>14 Jun 2021</td><td>Priya Sharma</td><td class="right"><button class="btn btn-ghost btn-sm btn-icon" aria-label="Download"><i data-lucide="download"></i></button></td></tr>
+          <tr><td class="row"><i data-lucide="file-text"></i> aadhaar-masked.pdf</td><td>Aadhaar (masked)</td><td>14 Jun 2021</td><td>Priya Sharma</td><td class="right"><button class="btn btn-ghost btn-sm btn-icon" aria-label="Download"><i data-lucide="download"></i></button></td></tr>
+          <tr><td class="row"><i data-lucide="file-text"></i> offer-letter.pdf</td><td>Offer letter</td><td>02 Jun 2021</td><td>Neha Kapoor</td><td class="right"><button class="btn btn-ghost btn-sm btn-icon" aria-label="Download"><i data-lucide="download"></i></button></td></tr>
+          <tr><td class="row"><i data-lucide="image"></i> photo.jpg</td><td>Photo</td><td>14 Jun 2021</td><td>Arjun Mehta</td><td class="right"><button class="btn btn-ghost btn-sm btn-icon" aria-label="Download"><i data-lucide="download"></i></button></td></tr>
+        </tbody></table></div>
+    </div>
+
+    <div data-panel="att" class="grid cols-3">
+      <div class="card"><div class="card-header"><div><div class="card-title">September 2026</div><div class="card-desc">17 present · 2 late · 1 absent · 1 leave</div></div></div>
+        <div class="card-content">
+          <div class="cal">
+            <div class="dow">M</div><div class="dow">T</div><div class="dow">W</div><div class="dow">T</div><div class="dow">F</div><div class="dow">S</div><div class="dow">S</div>
+            <div class="day" style="visibility:hidden"></div><div class="day P">1</div><div class="day P">2</div><div class="day P">3</div><div class="day L">4</div><div class="day P">5</div><div class="day H" title="Weekly off">6</div>
+            <div class="day P">7</div><div class="day P">8</div><div class="day P">9</div><div class="day P">10</div><div class="day LV">11</div><div class="day P">12</div><div class="day H" title="Weekly off">13</div>
+            <div class="day P">14</div><div class="day P">15</div><div class="day P">16</div><div class="day H" title="Holiday: Ganesh Chaturthi">17</div><div class="day P">18</div><div class="day L">19</div><div class="day H" title="Weekly off">20</div>
+            <div class="day P">21</div><div class="day P">22</div><div class="day P">23</div><div class="day A">24</div><div class="day P today">25</div><div class="day">26</div><div class="day H" title="Weekly off">27</div>
+            <div class="day">28</div><div class="day">29</div><div class="day">30</div>
+          </div>
+          <div class="legend"><span><i style="background:var(--success)"></i>Present</span><span><i style="background:var(--warning)"></i>Late</span><span><i style="background:var(--destructive)"></i>Absent</span><span><i style="background:var(--info)"></i>Leave</span></div>
+        </div></div>
+      <div class="card span-2 flush"><div class="card-header"><div class="card-title">Recent days</div><a class="btn btn-ghost btn-sm" href="attendance.html">Open register <i data-lucide="arrow-right"></i></a></div>
+        <div class="card-content"><div class="table-wrap"><table class="table">
+          <thead><tr><th>Date</th><th>In</th><th>Out</th><th>Hours</th><th>Status</th><th>Source</th></tr></thead>
+          <tbody>
+            <tr><td>Fri 25 Sep</td><td class="num">05:58</td><td class="muted">—</td><td class="muted">—</td><td><span class="badge badge-success">Present</span></td><td>Device · Gate-1</td></tr>
+            <tr><td>Thu 24 Sep</td><td class="muted">—</td><td class="muted">—</td><td class="num">0:00</td><td><span class="badge badge-danger">Absent</span></td><td>—</td></tr>
+            <tr><td>Wed 23 Sep</td><td class="num">06:02</td><td class="num">14:11</td><td class="num">8:09</td><td><span class="badge badge-success">Present</span></td><td>Device · Gate-1</td></tr>
+            <tr><td>Sat 19 Sep</td><td class="num">06:21</td><td class="num">14:05</td><td class="num">7:44</td><td><span class="badge badge-warning">Late · 21 m</span></td><td>Device · Gate-1</td></tr>
+            <tr><td>Fri 18 Sep</td><td class="num">06:00</td><td class="num">14:00</td><td class="num">8:00</td><td><span class="badge badge-success">Present</span> <span class="badge badge-outline" title="Corrected by Priya Sharma">Corrected</span></td><td>HR correction</td></tr>
+          </tbody></table></div></div></div>
+    </div>
+
+    <div data-panel="leave" class="grid cols-3">
+      <div class="card"><div class="card-content stack" style="padding-top:1.25rem"><div class="row-between"><span class="label">Casual</span><span class="num">4 / 8</span></div><div class="progress"><span style="width:50%"></span></div></div></div>
+      <div class="card"><div class="card-content stack" style="padding-top:1.25rem"><div class="row-between"><span class="label">Sick</span><span class="num">6 / 7</span></div><div class="progress"><span style="width:86%"></span></div></div></div>
+      <div class="card"><div class="card-content stack" style="padding-top:1.25rem"><div class="row-between"><span class="label">Earned</span><span class="num">11.5 / 18</span></div><div class="progress"><span style="width:64%"></span></div><span class="hint">Accrues 1.5 on the 1st of each month</span></div></div>
+    </div>
+
+    <div data-panel="audit" class="card flush">
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Change</th></tr></thead>
+        <tbody>
+          <tr><td class="num">18 Sep 2026 17:40</td><td>Priya Sharma</td><td><span class="badge badge-outline">attendance.correct</span></td><td class="small">18 Sep: status <s class="muted">Absent</s> → Present · reason "Device offline, verified with supervisor"</td></tr>
+          <tr><td class="num">01 Apr 2026 09:12</td><td>Neha Kapoor</td><td><span class="badge badge-outline">employee.update</span></td><td class="small">designation <s class="muted">Senior Operator</s> → Line Supervisor</td></tr>
+          <tr><td class="num">14 Jun 2021 11:03</td><td>Priya Sharma</td><td><span class="badge badge-outline">employee.create</span></td><td class="small">Created via CSV import <span class="mono">batch_0003</span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+
+  <dialog id="dlg-upload">
+    <form data-toast="Document uploaded">
+      <div class="dialog-header"><h2>Upload document</h2><p>PDF, JPG or PNG up to 10 MB.</p></div>
+      <div class="dialog-body stack-lg">
+        <div class="field"><label class="label" for="d-type">Type</label><select class="select" id="d-type"><option>PAN</option><option>Aadhaar (masked)</option><option>Offer letter</option><option>Other</option></select></div>
+        <label class="dropzone"><i data-lucide="upload-cloud"></i><span><b>Click to choose</b> or drag a file here</span><input type="file" hidden /></label>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Upload</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

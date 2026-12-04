@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Employees · HRMS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /(dashboard)/core-hr/employees. Server-side pagination + filters via searchParams.
+     Components: DataTable (TanStack) · Input · Select · DropdownMenu · Sheet (add/edit form, Zod-validated) · Badge.
+     Manager: read-only, list limited to direct + indirect reports; no add/import/export actions. -->
+<body data-nav="employees" data-module="core_hr" data-roles="tenant_admin hr manager" data-title="Employees" data-crumb="Core HR">
+<div id="page" hidden>
+  <div class="page-header">
+    <div>
+      <h1>Employees</h1>
+      <p>248 active · 6 on notice · 31 exited</p>
+    </div>
+    <div class="row" data-roles="tenant_admin hr">
+      <a class="btn btn-outline" href="core-hr-import.html"><i data-lucide="file-up"></i> Import CSV</a>
+      <button class="btn" data-open="sheet-emp"><i data-lucide="user-plus"></i> Add employee</button>
+    </div>
+  </div>
+
+  <div class="card flush">
+    <div class="table-toolbar">
+      <div class="input-icon" style="width:260px;max-width:100%"><i data-lucide="search"></i><input class="input" placeholder="Search name, code or email" aria-label="Search employees" /></div>
+      <select class="select" style="width:170px" aria-label="Department"><option>All departments</option><option>Production</option><option>Quality</option><option>Sales</option><option>Accounts</option><option>HR & Admin</option></select>
+      <select class="select" style="width:140px" aria-label="Status"><option>Active</option><option>On notice</option><option>Exited</option><option>All statuses</option></select>
+      <select class="select" style="width:150px" aria-label="Shift"><option>All shifts</option><option>General</option><option>Morning A</option><option>Night C</option></select>
+      <div class="grow"></div>
+      <div class="row" id="bulk-bar" hidden data-roles="tenant_admin hr"><span class="small muted">3 selected</span><button class="btn btn-outline btn-sm">Assign shift</button><button class="btn btn-outline btn-sm">Change manager</button></div>
+      <button class="btn btn-outline btn-sm" data-roles="tenant_admin hr" data-toast="Export started" data-toast-desc="employees-2026-09-25.csv will download shortly"><i data-lucide="download"></i> Export</button>
+      <button class="btn btn-ghost btn-sm btn-icon" aria-label="Column settings"><i data-lucide="settings-2"></i></button>
+    </div>
+
+    <div data-states>
+      <div data-state="data">
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr>
+              <th class="check"><input type="checkbox" class="checkbox" aria-label="Select all" data-select-all="bulk-bar" /></th>
+              <th>Employee</th><th>Code</th><th>Department</th><th>Designation</th><th>Manager</th><th>Shift</th><th>Status</th><th></th>
+            </tr></thead>
+            <tbody>
+              <tr>
+                <td class="check"><input type="checkbox" class="checkbox" aria-label="Select Arjun Mehta" /></td>
+                <td><a class="person" href="core-hr-employee-detail.html"><span class="avatar">AM</span><div><div class="name">Arjun Mehta</div><div class="sub">arjun@acmetextiles.in</div></div></a></td>
+                <td class="mono">ACM-0142</td><td>Production</td><td>Line Supervisor</td><td>Rahul Verma</td><td>Morning A</td>
+                <td><span class="badge badge-success">Active</span></td>
+                <td class="right"><div class="dropdown"><button class="btn btn-ghost btn-icon btn-sm" data-dropdown-trigger aria-label="Actions for Arjun Mehta"><i data-lucide="ellipsis"></i></button>
+                  <div class="dropdown-menu"><a class="item" href="core-hr-employee-detail.html"><i data-lucide="eye"></i> View profile</a><button class="item" data-open="sheet-emp" data-roles="tenant_admin hr"><i data-lucide="pencil"></i> Edit</button><a class="item" href="attendance.html"><i data-lucide="calendar-check"></i> Attendance</a><hr data-roles="tenant_admin hr"/><button class="item danger" data-open="dlg-exit" data-roles="tenant_admin hr"><i data-lucide="user-minus"></i> Mark as exited</button></div></div></td>
+              </tr>
+              <tr>
+                <td class="check"><input type="checkbox" class="checkbox" aria-label="Select Kavya Iyer" /></td>
+                <td><a class="person" href="core-hr-employee-detail.html"><span class="avatar">KI</span><div><div class="name">Kavya Iyer</div><div class="sub">kavya@acmetextiles.in</div></div></a></td>
+                <td class="mono">ACM-0087</td><td>Quality</td><td>QA Analyst</td><td>Rahul Verma</td><td>General</td>
+                <td><span class="badge badge-success">Active</span></td>
+                <td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td>
+              </tr>
+              <tr>
+                <td class="check"><input type="checkbox" class="checkbox" aria-label="Select Sanjay Kumar" /></td>
+                <td><a class="person" href="core-hr-employee-detail.html"><span class="avatar">SK</span><div><div class="name">Sanjay Kumar</div><div class="sub">sanjay@acmetextiles.in</div></div></a></td>
+                <td class="mono">ACM-0201</td><td>Production</td><td>Machine Operator</td><td>Arjun Mehta</td><td>Night C</td>
+                <td><span class="badge badge-success">Active</span></td>
+                <td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td>
+              </tr>
+              <tr>
+                <td class="check"><input type="checkbox" class="checkbox" aria-label="Select Meera Das" /></td>
+                <td><a class="person" href="core-hr-employee-detail.html"><span class="avatar">MD</span><div><div class="name">Meera Das</div><div class="sub">meera@acmetextiles.in</div></div></a></td>
+                <td class="mono">ACM-0056</td><td>Accounts</td><td>Senior Accountant</td><td>Neha Kapoor</td><td>General</td>
+                <td><span class="badge badge-warning">On notice</span></td>
+                <td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td>
+              </tr>
+              <tr>
+                <td class="check"><input type="checkbox" class="checkbox" aria-label="Select Imran Shaikh" /></td>
+                <td><a class="person" href="core-hr-employee-detail.html"><span class="avatar">IS</span><div><div class="name">Imran Shaikh</div><div class="sub">imran@acmetextiles.in</div></div></a></td>
+                <td class="mono">ACM-0233</td><td>Sales</td><td>Area Sales Manager</td><td>Neha Kapoor</td><td>General</td>
+                <td><span class="badge badge-success">Active</span></td>
+                <td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td>
+              </tr>
+              <tr>
+                <td class="check"><input type="checkbox" class="checkbox" aria-label="Select Pooja Nair" /></td>
+                <td><a class="person" href="core-hr-employee-detail.html"><span class="avatar">PN</span><div><div class="name">Pooja Nair</div><div class="sub">— no login</div></div></a></td>
+                <td class="mono">ACM-0248</td><td>Production</td><td>Helper</td><td>Arjun Mehta</td><td>Morning A</td>
+                <td><span class="badge badge-success">Active</span></td>
+                <td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td>
+              </tr>
+              <tr>
+                <td class="check"><input type="checkbox" class="checkbox" aria-label="Select Vikram Singh" /></td>
+                <td><a class="person" href="core-hr-employee-detail.html"><span class="avatar">VS</span><div><div class="name">Vikram Singh</div><div class="sub">vikram@acmetextiles.in</div></div></a></td>
+                <td class="mono">ACM-0019</td><td>HR & Admin</td><td>Admin Executive</td><td>Priya Sharma</td><td>General</td>
+                <td><span class="badge badge-secondary">Exited</span></td>
+                <td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="table-footer">
+          <span>Showing 1–25 of 248</span>
+          <div class="row">
+            <select class="select" style="width:auto;height:32px" aria-label="Rows per page"><option>25 / page</option><option>50 / page</option><option>100 / page</option></select>
+            <button class="btn btn-outline btn-sm btn-icon" aria-label="Previous page" disabled><i data-lucide="chevron-left"></i></button>
+            <span>Page 1 of 10</span>
+            <button class="btn btn-outline btn-sm btn-icon" aria-label="Next page"><i data-lucide="chevron-right"></i></button>
+          </div>
+        </div>
+      </div>
+
+      <div data-state="loading" class="card-content stack" style="padding:1.25rem">
+        <div class="row"><div class="skeleton" style="width:32px;height:32px;border-radius:50%"></div><div class="skeleton grow"></div><div class="skeleton" style="width:80px"></div></div>
+        <div class="row"><div class="skeleton" style="width:32px;height:32px;border-radius:50%"></div><div class="skeleton grow"></div><div class="skeleton" style="width:80px"></div></div>
+        <div class="row"><div class="skeleton" style="width:32px;height:32px;border-radius:50%"></div><div class="skeleton grow"></div><div class="skeleton" style="width:80px"></div></div>
+        <div class="row"><div class="skeleton" style="width:32px;height:32px;border-radius:50%"></div><div class="skeleton grow"></div><div class="skeleton" style="width:80px"></div></div>
+        <div class="row"><div class="skeleton" style="width:32px;height:32px;border-radius:50%"></div><div class="skeleton grow"></div><div class="skeleton" style="width:80px"></div></div>
+      </div>
+
+      <div data-state="empty" class="empty">
+        <div class="empty-icon"><i data-lucide="users"></i></div>
+        <h3>No employees yet</h3>
+        <p>Add people one by one, or import your whole team from a spreadsheet.</p>
+        <div class="row mt-2" data-roles="tenant_admin hr"><button class="btn btn-outline" data-open="sheet-emp">Add employee</button><a class="btn" href="core-hr-import.html"><i data-lucide="file-up"></i> Import CSV</a></div>
+      </div>
+
+      <div data-state="error" class="empty">
+        <div class="empty-icon"><i data-lucide="cloud-alert"></i></div>
+        <h3>Couldn't load employees</h3>
+        <p>Please try again. If it keeps happening, contact support with reference <span class="mono">req_7f3a92</span>.</p>
+        <button class="btn btn-outline mt-2" onclick="location.reload()"><i data-lucide="refresh-cw"></i> Retry</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / edit employee — Sheet with RHF + Zod. Server action wrapped in withTenant(handler, { module: 'core_hr', permission: 'employee:write' }) and writes audit_logs. -->
+  <dialog class="sheet" id="sheet-emp" aria-labelledby="sheet-emp-title">
+    <form data-toast="Employee saved" data-toast-desc="Change recorded in the audit log." style="display:contents">
+      <div class="dialog-header row-between" style="padding-bottom:1rem;border-bottom:1px solid var(--border)">
+        <div><h2 id="sheet-emp-title">Add employee</h2><p>Fields marked * are required.</p></div>
+        <button type="button" class="btn btn-ghost btn-icon" data-close aria-label="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div class="dialog-body stack-lg">
+        <h4 class="muted">Personal</h4>
+        <div class="form-grid">
+          <div class="field full"><label class="label" for="e-name">Full name *</label><input class="input" id="e-name" required /></div>
+          <div class="field"><label class="label" for="e-code">Employee code *</label><input class="input" id="e-code" value="ACM-0249" aria-invalid="true" /><span class="error-text">Code ACM-0249 is already used in your company.</span></div>
+          <div class="field"><label class="label" for="e-doj">Date of joining *</label><input class="input" id="e-doj" type="date" /></div>
+          <div class="field full"><label class="label" for="e-email">Work email</label><input class="input" id="e-email" type="email" /><span class="hint">Leave blank for staff who only use the biometric device.</span></div>
+          <div class="field"><label class="label" for="e-phone">Mobile</label><input class="input" id="e-phone" placeholder="+91" /></div>
+        </div>
+        <hr class="sep" />
+        <h4 class="muted">Job</h4>
+        <div class="form-grid">
+          <div class="field"><label class="label" for="e-dept">Department *</label><select class="select" id="e-dept"><option>Production</option><option>Quality</option><option>Sales</option><option>Accounts</option></select></div>
+          <div class="field"><label class="label" for="e-desig">Designation *</label><select class="select" id="e-desig"><option>Machine Operator</option><option>Line Supervisor</option><option>Helper</option></select></div>
+          <div class="field"><label class="label" for="e-mgr">Reporting manager</label><select class="select" id="e-mgr"><option>Arjun Mehta</option><option>Rahul Verma</option><option>— None —</option></select></div>
+          <div class="field"><label class="label" for="e-shift">Shift *</label><select class="select" id="e-shift"><option>General (09:30–18:30)</option><option>Morning A (06:00–14:00)</option><option>Night C (22:00–06:00)</option></select></div>
+          <div class="field full"><label class="label" for="e-dev">Device user ID</label><input class="input mono" id="e-dev" placeholder="e.g. 1042" /><span class="hint">The number enrolled on the biometric device. Can be mapped later under Devices.</span></div>
+        </div>
+        <hr class="sep" />
+        <label class="row-between"><span><span class="label">Invite to ESS</span><br /><span class="hint">Sends a login link to the work email.</span></span><span class="switch"><input type="checkbox" checked /><span></span></span></label>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Save employee</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-exit" role="alertdialog">
+    <form data-toast="Arjun Mehta marked as exited">
+      <div class="dialog-header"><h2>Mark Arjun Mehta as exited?</h2><p>Their login will be disabled on the last working day. Attendance and leave history is kept.</p></div>
+      <div class="dialog-body form-grid">
+        <div class="field"><label class="label" for="x-lwd">Last working day</label><input class="input" type="date" id="x-lwd" /></div>
+        <div class="field"><label class="label" for="x-r">Reason</label><select class="select" id="x-r"><option>Resigned</option><option>Terminated</option><option>Retired</option></select></div>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-destructive">Mark as exited</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

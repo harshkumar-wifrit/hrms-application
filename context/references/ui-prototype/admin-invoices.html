@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Invoices · Platform</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /admin/invoices. MVP = manual invoices (invoices table). Status changes are audited. Razorpay replaces this in Phase 2. -->
+<body data-scope="platform" data-nav="invoices" data-roles="super_admin" data-title="Invoices" data-crumb="Platform">
+<div id="page" hidden>
+  <div class="page-header">
+    <div><h1>Invoices</h1><p>Manual invoicing. Online payments arrive in Phase 2.</p></div>
+    <button class="btn" data-open="dlg-inv"><i data-lucide="plus"></i> New invoice</button>
+  </div>
+
+  <div class="grid cols-3" style="margin-bottom:1rem">
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Billed FY 2026-27</div><div class="value">₹1,02,000</div></div></div>
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Outstanding</div><div class="value" style="color:var(--warning)">₹24,000</div><div class="delta">1 invoice</div></div></div>
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Overdue</div><div class="value">₹0</div></div></div>
+  </div>
+
+  <div class="card flush">
+    <div class="table-toolbar"><select class="select" style="width:190px" aria-label="Tenant"><option>All tenants</option><option>Acme Textiles</option><option>Shree Packaging</option></select>
+      <select class="select" style="width:150px" aria-label="Status"><option>All statuses</option><option>Draft</option><option>Sent</option><option>Paid</option><option>Void</option></select></div>
+    <div class="table-wrap"><table class="table">
+      <thead><tr><th>Invoice</th><th>Tenant</th><th>Period</th><th class="right">Amount (₹)</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="mono">INV-2026-0006</td><td>Kaveri Logistics</td><td>Oct 2026 – Mar 2027</td><td class="right num">24,000</td><td><span class="badge badge-info">Sent</span></td>
+          <td class="right"><div class="dropdown"><button class="btn btn-ghost btn-icon btn-sm" data-dropdown-trigger aria-label="Actions"><i data-lucide="ellipsis"></i></button>
+            <div class="dropdown-menu"><button class="item" data-toast="Marked as paid"><i data-lucide="check"></i> Mark as paid</button><button class="item"><i data-lucide="download"></i> Download PDF</button><hr /><button class="item danger"><i data-lucide="ban"></i> Void</button></div></div></td></tr>
+        <tr><td class="mono">INV-2026-0005</td><td>Shree Packaging</td><td>FY 2026-27</td><td class="right num">42,000</td><td><span class="badge badge-success">Paid</span></td><td></td></tr>
+        <tr><td class="mono">INV-2026-0004</td><td>Acme Textiles</td><td>FY 2026-27</td><td class="right num">36,000</td><td><span class="badge badge-success">Paid</span></td><td></td></tr>
+        <tr><td class="mono">INV-2026-0003</td><td>Delta Foods</td><td>Q1 2026</td><td class="right num">9,000</td><td><span class="badge badge-secondary">Void</span></td><td></td></tr>
+      </tbody></table></div>
+  </div>
+
+  <dialog id="dlg-inv">
+    <form data-toast="Invoice created" data-toast-desc="Saved as draft.">
+      <div class="dialog-header"><h2>New invoice</h2><p>Line items are pre-filled from the tenant's active modules.</p></div>
+      <div class="dialog-body stack-lg">
+        <div class="form-grid">
+          <div class="field full"><label class="label" for="v-t">Tenant</label><select class="select" id="v-t"><option>Acme Textiles Pvt Ltd</option></select></div>
+          <div class="field"><label class="label" for="v-f">Period from</label><input class="input" type="date" id="v-f" /></div>
+          <div class="field"><label class="label" for="v-to">Period to</label><input class="input" type="date" id="v-to" /></div>
+        </div>
+        <table class="table">
+          <thead><tr><th>Module</th><th class="right">Amount (₹)</th></tr></thead>
+          <tbody><tr><td>Reports · Standard</td><td class="right"><input class="input num" style="width:120px;text-align:right" value="8000" aria-label="Amount" /></td></tr></tbody>
+        </table>
+        <div class="row-between"><span class="muted">Total (excl. GST)</span><b class="num">₹8,000</b></div>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Save draft</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

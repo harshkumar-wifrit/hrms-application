@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Company & users · HRMS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /(dashboard)/settings. Tenant Admin only. Tabs: Company · Users · Roles & permissions (read-only matrix in MVP, fixed roles) · Subscription (read-only) · Audit log.
+     The RBAC matrix below is a DRAFT for Phase 0 sign-off — source of truth will be src/lib/rbac.ts. -->
+<body data-nav="settings" data-roles="tenant_admin" data-title="Company & users" data-crumb="Administration">
+<div id="page" hidden>
+  <div class="page-header"><div><h1>Company & users</h1><p>Settings for Acme Textiles Pvt Ltd.</p></div></div>
+
+  <div data-tabs>
+    <div class="tabs-list" role="tablist">
+      <button role="tab" data-tab="co" aria-selected="true">Company</button>
+      <button role="tab" data-tab="users">Users</button>
+      <button role="tab" data-tab="rbac">Roles & permissions</button>
+      <button role="tab" data-tab="sub">Subscription</button>
+      <button role="tab" data-tab="audit">Audit log</button>
+    </div>
+
+    <div data-panel="co" class="card" style="max-width:760px">
+      <form data-toast="Settings saved">
+        <div class="card-content form-grid" style="padding-top:1.25rem">
+          <div class="field full"><label class="label" for="c-n">Company name</label><input class="input" id="c-n" value="Acme Textiles Pvt Ltd" /></div>
+          <div class="field"><label class="label" for="c-tz">Timezone</label><select class="select" id="c-tz"><option>Asia/Kolkata (IST, UTC+5:30)</option></select><span class="hint">Used for shifts, the daily finalizer and all displayed times.</span></div>
+          <div class="field"><label class="label" for="c-fy">Leave year starts</label><select class="select" id="c-fy"><option>January</option><option>April</option></select></div>
+          <div class="field"><label class="label" for="c-code">Employee code prefix</label><input class="input" id="c-code" value="ACM-" /></div>
+          <div class="field"><label class="label" for="c-web">Web check-in</label><select class="select" id="c-web"><option>Allowed for everyone</option><option>Only for selected employees</option><option>Disabled — devices only</option></select></div>
+        </div>
+        <div class="card-footer"><span class="small muted">Last changed by Neha Kapoor · 2 Sep</span><button class="btn">Save changes</button></div>
+      </form>
+    </div>
+
+    <div data-panel="users" class="card flush">
+      <div class="table-toolbar"><div class="input-icon" style="width:240px"><i data-lucide="search"></i><input class="input" placeholder="Search users" aria-label="Search users" /></div>
+        <select class="select" style="width:150px" aria-label="Role"><option>All roles</option><option>Tenant Admin</option><option>HR</option><option>Manager</option><option>Employee</option></select><div class="grow"></div>
+        <button class="btn btn-sm" data-open="dlg-invite"><i data-lucide="mail-plus"></i> Invite user</button></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>User</th><th>Role</th><th>Linked employee</th><th>Last sign-in</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          <tr><td><div class="person"><span class="avatar">NK</span><div><div class="name">Neha Kapoor</div><div class="sub">neha@acmetextiles.in</div></div></div></td><td><span class="badge">Tenant Admin</span></td><td>ACM-0002</td><td>Today 09:14</td><td><span class="badge badge-success">Active</span></td><td></td></tr>
+          <tr><td><div class="person"><span class="avatar">PS</span><div><div class="name">Priya Sharma</div><div class="sub">priya@acmetextiles.in</div></div></div></td><td><span class="badge badge-secondary">HR</span></td><td>ACM-0011</td><td>Today 09:31</td><td><span class="badge badge-success">Active</span></td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td></tr>
+          <tr><td><div class="person"><span class="avatar">RV</span><div><div class="name">Rahul Verma</div><div class="sub">rahul@acmetextiles.in</div></div></div></td><td><span class="badge badge-secondary">Manager</span></td><td>ACM-0024</td><td>Yesterday</td><td><span class="badge badge-success">Active</span></td><td class="right"><button class="btn btn-ghost btn-icon btn-sm" aria-label="Actions"><i data-lucide="ellipsis"></i></button></td></tr>
+          <tr><td><div class="person"><span class="avatar">NJ</span><div><div class="name">Nikhil Joshi</div><div class="sub">nikhil@acmetextiles.in</div></div></div></td><td><span class="badge badge-outline">Employee</span></td><td>ACM-0249</td><td class="muted">Never</td><td><span class="badge badge-warning">Invited</span></td><td class="right"><button class="btn btn-ghost btn-sm">Resend</button></td></tr>
+        </tbody></table></div>
+    </div>
+
+    <div data-panel="rbac" class="card flush">
+      <div class="alert alert-info" style="border-radius:0;border-width:0 0 1px 0"><i data-lucide="info"></i><div class="alert-desc">Roles are fixed in this release. "Team" = direct and indirect reports. "Self" = own record only. Every action is also checked on the server.</div></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Permission</th><th>Tenant Admin</th><th>HR</th><th>Manager</th><th>Employee</th></tr></thead>
+        <tbody>
+          <tr><td>employee:read</td><td>All</td><td>All</td><td>Team</td><td>Self</td></tr>
+          <tr><td>employee:write · import</td><td><i data-lucide="check"></i></td><td><i data-lucide="check"></i></td><td class="muted">—</td><td class="muted">—</td></tr>
+          <tr><td>attendance:read</td><td>All</td><td>All</td><td>Team</td><td>Self</td></tr>
+          <tr><td>attendance:correct</td><td><i data-lucide="check"></i></td><td><i data-lucide="check"></i></td><td class="muted">—</td><td class="muted">Request only</td></tr>
+          <tr><td>attendance:check-in (web)</td><td>Self</td><td>Self</td><td>Self</td><td>Self</td></tr>
+          <tr><td>leave:apply</td><td>Self</td><td>Self</td><td>Self</td><td>Self</td></tr>
+          <tr><td>leave:approve</td><td>All</td><td>All</td><td>Team</td><td class="muted">—</td></tr>
+          <tr><td>leave:policy · shift · holiday</td><td><i data-lucide="check"></i></td><td><i data-lucide="check"></i></td><td class="muted">—</td><td class="muted">—</td></tr>
+          <tr><td>device:map-users · upload CSV</td><td><i data-lucide="check"></i></td><td><i data-lucide="check"></i></td><td class="muted">—</td><td class="muted">—</td></tr>
+          <tr><td>report:view · export</td><td>All</td><td>All</td><td>Team</td><td class="muted">—</td></tr>
+          <tr><td>settings · users · roles</td><td><i data-lucide="check"></i></td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+        </tbody></table></div>
+    </div>
+
+    <div data-panel="sub" class="card flush">
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Module</th><th>Status</th><th>Valid until</th><th>Seats</th></tr></thead>
+        <tbody>
+          <tr><td>Core HR</td><td><span class="badge badge-success">Active</span></td><td>31 Mar 2027</td><td class="num">248 / 300</td></tr>
+          <tr><td>Attendance & Leave</td><td><span class="badge badge-success">Active</span></td><td>31 Mar 2027</td><td class="num">248 / 300</td></tr>
+          <tr><td>Employee Self-Service</td><td><span class="badge badge-success">Active</span></td><td>31 Mar 2027</td><td class="num">198 / 300</td></tr>
+          <tr><td>Reports</td><td><span class="badge badge-warning">Expires in 14 days</span></td><td>9 Oct 2026</td><td class="muted">—</td></tr>
+        </tbody></table></div>
+      <div class="card-footer"><span class="small muted">To add modules or seats, contact your account manager.</span></div>
+    </div>
+
+    <div data-panel="audit" class="card flush">
+      <div class="table-toolbar"><select class="select" style="width:170px" aria-label="Entity"><option>All entities</option><option>employee</option><option>attendance_day</option><option>leave_request</option><option>device_user_map</option></select>
+        <select class="select" style="width:170px" aria-label="Actor"><option>Anyone</option><option>Priya Sharma</option></select><input class="input" type="date" style="width:160px" aria-label="Date" /></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Record</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="num">25 Sep 10:21</td><td>Rahul Verma</td><td><span class="badge badge-outline">leave.approve</span></td><td>Leave · Arjun Mehta · 20 Oct</td><td class="right"><button class="btn btn-ghost btn-sm">Diff</button></td></tr>
+          <tr><td class="num">25 Sep 09:47</td><td>Priya Sharma</td><td><span class="badge badge-outline">device_map.create</span></td><td>1058 → Anjali Gupta</td><td class="right"><button class="btn btn-ghost btn-sm">Diff</button></td></tr>
+          <tr><td class="num">24 Sep 17:02</td><td>Priya Sharma</td><td><span class="badge badge-outline">attendance.correct</span></td><td>Ravi Bhosale · 23 Sep</td><td class="right"><button class="btn btn-ghost btn-sm">Diff</button></td></tr>
+          <tr><td class="num">24 Sep 11:30</td><td>Neha Kapoor</td><td><span class="badge badge-outline">shift.update</span></td><td>General · grace 10 → 15</td><td class="right"><button class="btn btn-ghost btn-sm">Diff</button></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+
+  <dialog id="dlg-invite">
+    <form data-toast="Invite sent">
+      <div class="dialog-header"><h2>Invite user</h2><p>They'll get an email to set a password.</p></div>
+      <div class="dialog-body form-grid">
+        <div class="field full"><label class="label" for="i-e">Email</label><input class="input" id="i-e" type="email" required /></div>
+        <div class="field"><label class="label" for="i-r">Role</label><select class="select" id="i-r"><option>Employee</option><option>Manager</option><option>HR</option><option>Tenant Admin</option></select></div>
+        <div class="field"><label class="label" for="i-emp">Link to employee</label><select class="select" id="i-emp"><option>Nikhil Joshi · ACM-0249</option><option>— none —</option></select></div>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Send invite</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

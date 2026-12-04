@@ -1,0 +1,46 @@
+{
+  "name": "hrms-application",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "postinstall": "prisma generate",
+    "dev": "npm run db:local -- start && concurrently -n web,api,worker \"npm run dev --workspace=apps/web\" \"npm run dev --workspace=apps/api\" \"npm run worker:dev --workspace=apps/api\"",
+    "worker": "npm run worker --workspace=apps/api",
+    "build": "prisma generate && npm run build --workspace=packages/shared && npm run build --workspace=apps/web && npm run build --workspace=apps/api",
+    "test": "npm run test --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test:integration": "npm run test:integration --workspace=apps/api",
+    "test:integration:neon": "npm run test:integration:neon --workspace=apps/api",
+    "db:migrate": "prisma migrate dev",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "db:studio": "prisma studio",
+    "db:seed": "prisma db seed",
+    "db:provision-roles": "tsx prisma/provision-roles.ts",
+    "db:local": "tsx apps/api/src/dev-support/db-local.ts"
+  },
+  "devDependencies": {
+    "concurrently": "9.2.5",
+    "dotenv": "18.0.4",
+    "prisma": "^7.10.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "unrs-resolver@1.12.2": true,
+    "prisma@7.10.1": true,
+    "@prisma/engines@7.10.1": true,
+    "bcrypt@6.0.0": true
+  },
+  "overrides": {
+    "body-parser": "2.4.0",
+    "effect": "3.22.1",
+    "source-map-js": "1.2.4",
+    "systeminformation": "5.33.26",
+    "cross-spawn": "7.1.2",
+    "fast-uri": "3.1.9",
+    "ip-address": "10.7.7",
+    "vite": "8.4.0"
+  }
+}

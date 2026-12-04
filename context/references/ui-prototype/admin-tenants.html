@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tenants · Platform</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /admin/tenants. Super Admin only (platform scope — NOT withTenant; uses a separate withPlatformAdmin guard).
+     Shows counts and subscription status only — never tenant HR records. -->
+<body data-scope="platform" data-nav="tenants" data-roles="super_admin" data-title="Tenants" data-crumb="Platform">
+<div id="page" hidden>
+  <div class="page-header">
+    <div><h1>Tenants</h1><p>Client firms on the platform.</p></div>
+    <button class="btn" data-open="dlg-tenant"><i data-lucide="plus"></i> New tenant</button>
+  </div>
+
+  <div class="grid cols-4" style="margin-bottom:1rem">
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Active tenants</div><div class="value">3</div></div></div>
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Employees (all tenants)</div><div class="value">612</div></div></div>
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Devices online</div><div class="value">6 / 8</div></div></div>
+    <div class="card stat"><div class="card-content" style="padding-top:1.25rem"><div class="label">Expiring in 30 days</div><div class="value" style="color:var(--warning)">2</div><div class="delta">module subscriptions</div></div></div>
+  </div>
+
+  <div class="card flush">
+    <div class="table-toolbar"><div class="input-icon" style="width:260px"><i data-lucide="search"></i><input class="input" placeholder="Search tenants" aria-label="Search tenants" /></div>
+      <select class="select" style="width:150px" aria-label="Status"><option>All statuses</option><option>Active</option><option>Trial</option><option>Suspended</option><option>Offboarding</option></select></div>
+    <div data-states>
+      <div data-state="data" class="table-wrap"><table class="table">
+        <thead><tr><th>Tenant</th><th>Modules</th><th class="right">Employees</th><th>Devices</th><th>Next expiry</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          <tr><td><a class="person" href="admin-tenant-detail.html"><span class="avatar">AT</span><div><div class="name">Acme Textiles Pvt Ltd</div><div class="sub">Bhiwandi, MH · since Apr 2026</div></div></a></td>
+            <td><div class="row wrap" style="gap:.25rem"><span class="badge badge-secondary">Core HR</span><span class="badge badge-secondary">Attendance</span><span class="badge badge-secondary">ESS</span><span class="badge badge-warning">Reports</span></div></td>
+            <td class="right num">248</td><td>2 / 3 online</td><td>9 Oct 2026</td><td><span class="badge badge-success">Active</span></td>
+            <td class="right"><a class="btn btn-ghost btn-sm" href="admin-tenant-detail.html">Manage <i data-lucide="chevron-right"></i></a></td></tr>
+          <tr><td><a class="person" href="admin-tenant-detail.html"><span class="avatar">SP</span><div><div class="name">Shree Packaging</div><div class="sub">Pune, MH · since Jul 2026</div></div></a></td>
+            <td><div class="row wrap" style="gap:.25rem"><span class="badge badge-secondary">Core HR</span><span class="badge badge-secondary">Attendance</span></div></td>
+            <td class="right num">184</td><td>3 / 3 online</td><td>30 Jun 2027</td><td><span class="badge badge-success">Active</span></td>
+            <td class="right"><a class="btn btn-ghost btn-sm" href="admin-tenant-detail.html">Manage <i data-lucide="chevron-right"></i></a></td></tr>
+          <tr><td><a class="person" href="admin-tenant-detail.html"><span class="avatar">KL</span><div><div class="name">Kaveri Logistics</div><div class="sub">Bengaluru, KA · since Sep 2026</div></div></a></td>
+            <td><div class="row wrap" style="gap:.25rem"><span class="badge badge-secondary">Core HR</span></div></td>
+            <td class="right num">180</td><td class="muted">None</td><td>15 Oct 2026</td><td><span class="badge badge-info">Trial</span></td>
+            <td class="right"><a class="btn btn-ghost btn-sm" href="admin-tenant-detail.html">Manage <i data-lucide="chevron-right"></i></a></td></tr>
+          <tr><td><div class="person"><span class="avatar">DF</span><div><div class="name">Delta Foods</div><div class="sub">Nashik, MH</div></div></div></td>
+            <td class="muted">—</td><td class="right num">0</td><td class="muted">—</td><td class="muted">—</td><td><span class="badge badge-danger">Suspended</span></td>
+            <td class="right"><a class="btn btn-ghost btn-sm" href="admin-tenant-detail.html">Manage <i data-lucide="chevron-right"></i></a></td></tr>
+        </tbody></table></div>
+      <div data-state="loading" class="stack" style="padding:1.25rem"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
+      <div data-state="empty" class="empty"><div class="empty-icon"><i data-lucide="building-2"></i></div><h3>No tenants yet</h3><p>Create the first client firm to start onboarding.</p><button class="btn mt-2" data-open="dlg-tenant">New tenant</button></div>
+      <div data-state="error" class="empty"><div class="empty-icon"><i data-lucide="cloud-alert"></i></div><h3>Couldn't load tenants</h3><button class="btn btn-outline mt-2" onclick="location.reload()">Retry</button></div>
+    </div>
+  </div>
+
+  <dialog id="dlg-tenant">
+    <form data-toast="Tenant created" data-toast-desc="Admin invite sent. Enable modules on the next screen.">
+      <div class="dialog-header"><h2>New tenant</h2><p>Creates the company and invites its first Tenant Admin.</p></div>
+      <div class="dialog-body form-grid">
+        <div class="field full"><label class="label" for="t-n">Company name</label><input class="input" id="t-n" required /></div>
+        <div class="field"><label class="label" for="t-tz">Timezone</label><select class="select" id="t-tz"><option>Asia/Kolkata</option></select></div>
+        <div class="field"><label class="label" for="t-s">Status</label><select class="select" id="t-s"><option>Trial</option><option>Active</option></select></div>
+        <div class="field full"><label class="label" for="t-a">Tenant Admin email</label><input class="input" id="t-a" type="email" required /></div>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Create tenant</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

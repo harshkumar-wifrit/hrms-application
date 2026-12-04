@@ -1,0 +1,76 @@
+# Quality gates for every push and pull request (Wave 0 W0-3, Spec 42 §4, PRD §14 "Automated pipeline").
+# NOT YET RUN ON GITHUB. Every step was run locally on 2026-12-01 except the gitleaks action (see
+# context/spec-42-progress.md). The negative checks Spec 42 requires (a failing test, a high-severity dependency and
+# a planted fake secret each fail the pipeline) still need a real GitHub run before the CI gate can pass.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # gitleaks scans the commits in the push / pull request, which needs the history.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Lint (api, web)
+        run: npm run lint
+      - name: Unit tests (api, web)
+        run: npm run test
+      - name: PRD traceability check (every Done row has a test file naming its ID)
+        run: node scripts/verify-traceability.mjs
+      - name: Build (shared, web, api)
+        run: npm run build
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:4000
+      - name: Production dependency audit (fails on high or critical)
+        run: npm audit --omit=dev --audit-level=high
+      - name: Secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  integration:
+    # The real-Postgres suite against the embedded Postgres 18 the runner starts itself (no secrets needed). Spec 42
+    # names a Neon test branch here; using the embedded server instead is a recorded decision pending owner sign-off,
+    # and `npm run test:integration:neon` remains the pre-merge check for migration / RLS / pooler changes.
+    # The runner's exit code is reliable since the Spec 42 fix in global-setup.ts (it used to exit 0 on failure).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: quality
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Integration tests (embedded Postgres 18)
+        run: npm run test:integration
+        # The runner has no .env, and lib/env.ts refuses to start without these. Test-only values for a throwaway
+        # database, NOT secrets (the unit tests default to the same ones). EMAIL_PROVIDER=log: nothing is ever sent.
+        # Database URLs are set by the harness itself (setup-env.ts).
+        env:
+          JWT_ACCESS_SECRET: ci-test-only-access-secret
+          JWT_REFRESH_SECRET: ci-test-only-refresh-secret
+          WEB_ORIGIN: http://localhost:3000
+          FIELD_ENCRYPTION_KEYS: "v1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+          FIELD_HASH_KEY: "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+          EMAIL_PROVIDER: log

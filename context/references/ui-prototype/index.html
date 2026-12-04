@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Screen map · HRMS prototype</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+  <style>
+    .screen { display: flex; gap: .75rem; padding: 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); transition: border-color .15s; }
+    .screen:hover { border-color: var(--primary); }
+    .screen .empty-icon { width: 36px; height: 36px; margin: 0; flex-shrink: 0; }
+    .screen .empty-icon svg { width: 18px; height: 18px; }
+  </style>
+</head>
+<body data-shell="none">
+  <div class="content" style="margin:0 auto;max-width:1100px;padding-top:2.5rem;padding-bottom:6rem">
+    <div class="page-header">
+      <div>
+        <span class="badge badge-secondary">UI prototype · Phase 0</span>
+        <h1 class="mt-2">Modular HRMS — screen map</h1>
+        <p>Static reference for layout, components and states. Use the dark bar at the bottom to switch role, toggle tenant modules and preview loading / empty / error states.</p>
+      </div>
+      <a class="btn" href="login.html"><i data-lucide="log-in"></i> Start at login</a>
+    </div>
+
+    <h2 class="mt-6">Auth</h2>
+    <div class="grid cols-3 mt-2">
+      <a class="screen" href="login.html"><div class="empty-icon"><i data-lucide="log-in"></i></div><div><h4>Login</h4><p class="small muted">/(auth)/login · all roles</p></div></a>
+    </div>
+
+    <h2 class="mt-6">Tenant app <span class="small muted">— /(dashboard)</span></h2>
+    <div class="grid cols-3 mt-2">
+      <a class="screen" href="dashboard.html"><div class="empty-icon"><i data-lucide="layout-dashboard"></i></div><div><h4>Dashboard</h4><p class="small muted">KPIs, today's attendance, pending approvals · Admin/HR/Manager</p></div></a>
+      <a class="screen" href="core-hr-employees.html"><div class="empty-icon"><i data-lucide="users"></i></div><div><h4>Employees</h4><p class="small muted">Data table, filters, add-employee sheet · core_hr</p></div></a>
+      <a class="screen" href="core-hr-employee-detail.html"><div class="empty-icon"><i data-lucide="id-card"></i></div><div><h4>Employee detail</h4><p class="small muted">Profile tabs, documents (S3), audit trail · core_hr</p></div></a>
+      <a class="screen" href="core-hr-org.html"><div class="empty-icon"><i data-lucide="network"></i></div><div><h4>Departments & designations</h4><p class="small muted">Simple master lists · core_hr</p></div></a>
+      <a class="screen" href="core-hr-import.html"><div class="empty-icon"><i data-lucide="file-up"></i></div><div><h4>CSV bulk import</h4><p class="small muted">Upload → validate → confirm stepper · core_hr</p></div></a>
+      <a class="screen" href="attendance.html"><div class="empty-icon"><i data-lucide="calendar-check"></i></div><div><h4>Attendance</h4><p class="small muted">Daily register, correction dialog, raw punches · attendance</p></div></a>
+      <a class="screen" href="leave.html"><div class="empty-icon"><i data-lucide="plane"></i></div><div><h4>Leave</h4><p class="small muted">Approval queue, balances · attendance</p></div></a>
+      <a class="screen" href="attendance-devices.html"><div class="empty-icon"><i data-lucide="fingerprint"></i></div><div><h4>Devices & mapping</h4><p class="small muted">Device health, user mapping, unmapped users, CSV fallback · attendance</p></div></a>
+      <a class="screen" href="attendance-settings.html"><div class="empty-icon"><i data-lucide="clock"></i></div><div><h4>Shifts & policies</h4><p class="small muted">Shifts, leave types, holiday calendar · attendance</p></div></a>
+      <a class="screen" href="reports.html"><div class="empty-icon"><i data-lucide="chart-column"></i></div><div><h4>Reports</h4><p class="small muted">Charts + CSV export · reports</p></div></a>
+      <a class="screen" href="settings.html"><div class="empty-icon"><i data-lucide="settings"></i></div><div><h4>Company & users</h4><p class="small muted">Company settings, users, RBAC matrix, audit log · Tenant Admin</p></div></a>
+      <a class="screen" href="ess.html"><div class="empty-icon"><i data-lucide="smartphone"></i></div><div><h4>ESS — My workspace</h4><p class="small muted">Mobile-first check-in, balances, requests · ess</p></div></a>
+    </div>
+
+    <h2 class="mt-6">Platform console <span class="small muted">— /admin (Super Admin)</span></h2>
+    <div class="grid cols-3 mt-2">
+      <a class="screen" href="admin-tenants.html"><div class="empty-icon"><i data-lucide="building-2"></i></div><div><h4>Tenants</h4><p class="small muted">List + create tenant</p></div></a>
+      <a class="screen" href="admin-tenant-detail.html"><div class="empty-icon"><i data-lucide="toggle-right"></i></div><div><h4>Tenant detail</h4><p class="small muted">Module toggles, subscription terms, offboarding</p></div></a>
+      <a class="screen" href="admin-devices.html"><div class="empty-icon"><i data-lucide="fingerprint"></i></div><div><h4>Devices</h4><p class="small muted">Register SN → tenant, health</p></div></a>
+      <a class="screen" href="admin-invoices.html"><div class="empty-icon"><i data-lucide="receipt-indian-rupee"></i></div><div><h4>Invoices</h4><p class="small muted">Manual invoicing (MVP)</p></div></a>
+    </div>
+
+    <h2 class="mt-6">Reference</h2>
+    <div class="grid cols-3 mt-2">
+      <a class="screen" href="states.html"><div class="empty-icon"><i data-lucide="component"></i></div><div><h4>Components & states</h4><p class="small muted">Buttons, badges, forms, empty / loading / error / locked / 403</p></div></a>
+    </div>
+  </div>
+</body>
+</html>

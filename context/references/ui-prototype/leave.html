@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Leave · HRMS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /(dashboard)/attendance/leave. MVP = single-level approval (reporting manager; HR can act on anyone).
+     Approve/reject writes leave_requests + leave_balances + audit_logs in one transaction.
+     Tabs: Approvals · All requests · Balances (HR/Admin). -->
+<body data-nav="leave" data-module="attendance" data-roles="tenant_admin hr manager" data-title="Leave" data-crumb="Attendance & Leave">
+<div id="page" hidden>
+  <div class="page-header">
+    <div><h1>Leave</h1><p>Approve requests and track balances.</p></div>
+    <button class="btn btn-outline" data-roles="tenant_admin hr" data-open="dlg-adjust"><i data-lucide="sliders-horizontal"></i> Adjust balance</button>
+  </div>
+
+  <div data-tabs>
+    <div class="tabs-list" role="tablist">
+      <button role="tab" data-tab="pending" aria-selected="true">Pending <span class="badge badge-warning">4</span></button>
+      <button role="tab" data-tab="all">All requests</button>
+      <button role="tab" data-tab="bal" data-roles="tenant_admin hr">Balances</button>
+      <button role="tab" data-tab="cal">Team calendar</button>
+    </div>
+
+    <div data-panel="pending" class="card flush">
+      <div data-states>
+        <div data-state="data" class="table-wrap"><table class="table">
+          <thead><tr><th>Employee</th><th>Type</th><th>Dates</th><th>Days</th><th>Reason</th><th>Balance after</th><th></th></tr></thead>
+          <tbody>
+            <tr><td><div class="person"><span class="avatar">KI</span><div><div class="name">Kavya Iyer</div><div class="sub">Quality · applied 12 min ago</div></div></div></td>
+              <td><span class="badge badge-outline">Casual</span></td><td>Tue 29 – Wed 30 Sep</td><td class="num">2</td><td class="small" style="max-width:220px">Family function in Pune</td><td class="num">2 / 8</td>
+              <td class="right" style="white-space:nowrap"><button class="btn btn-outline btn-sm" data-open="dlg-reject">Reject</button> <button class="btn btn-sm" data-toast="Leave approved" data-toast-desc="Kavya Iyer has been notified.">Approve</button></td></tr>
+            <tr><td><div class="person"><span class="avatar">SK</span><div><div class="name">Sanjay Kumar</div><div class="sub">Production · applied 2 h ago</div></div></div></td>
+              <td><span class="badge badge-outline">Sick</span></td><td>Fri 25 Sep</td><td class="num">1</td><td class="small">Fever</td><td class="num">5 / 7</td>
+              <td class="right" style="white-space:nowrap"><button class="btn btn-outline btn-sm" data-open="dlg-reject">Reject</button> <button class="btn btn-sm" data-toast="Leave approved">Approve</button></td></tr>
+            <tr><td><div class="person"><span class="avatar">MD</span><div><div class="name">Meera Das</div><div class="sub">Accounts · applied yesterday</div></div></div></td>
+              <td><span class="badge badge-outline">Earned</span></td><td>Mon 5 – Fri 9 Oct</td><td class="num">5</td><td class="small">Vacation</td><td class="num">6.5 / 18</td>
+              <td class="right" style="white-space:nowrap"><button class="btn btn-outline btn-sm" data-open="dlg-reject">Reject</button> <button class="btn btn-sm" data-toast="Leave approved">Approve</button></td></tr>
+            <tr><td><div class="person"><span class="avatar">RB</span><div><div class="name">Ravi Bhosale</div><div class="sub">Production · applied 3 days ago</div></div></div></td>
+              <td><span class="badge badge-outline">Casual</span></td><td>Mon 12 Oct</td><td class="num">1</td><td class="small">Personal work</td><td class="num"><span class="error-text">−1 / 8</span></td>
+              <td class="right" style="white-space:nowrap"><button class="btn btn-outline btn-sm" data-open="dlg-reject">Reject</button> <button class="btn btn-sm" disabled title="Insufficient balance">Approve</button></td></tr>
+          </tbody></table></div>
+        <div data-state="loading" class="stack" style="padding:1.25rem"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
+        <div data-state="empty" class="empty"><div class="empty-icon"><i data-lucide="check-check"></i></div><h3>All caught up</h3><p>No leave requests are waiting for your approval.</p></div>
+        <div data-state="error" class="empty"><div class="empty-icon"><i data-lucide="cloud-alert"></i></div><h3>Couldn't load requests</h3><button class="btn btn-outline mt-2" onclick="location.reload()">Retry</button></div>
+      </div>
+    </div>
+
+    <div data-panel="all" class="card flush">
+      <div class="table-toolbar"><select class="select" style="width:150px" aria-label="Status"><option>All statuses</option><option>Pending</option><option>Approved</option><option>Rejected</option><option>Cancelled</option></select>
+        <select class="select" style="width:150px" aria-label="Type"><option>All types</option><option>Casual</option><option>Sick</option><option>Earned</option></select><input class="input" type="month" value="2026-09" style="width:170px" aria-label="Month" /></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Employee</th><th>Type</th><th>Dates</th><th>Days</th><th>Status</th><th>Decided by</th></tr></thead>
+        <tbody>
+          <tr><td>Imran Shaikh</td><td>Earned</td><td>15–16 Sep</td><td class="num">2</td><td><span class="badge badge-success">Approved</span></td><td>Neha Kapoor</td></tr>
+          <tr><td>Arjun Mehta</td><td>Casual</td><td>11 Sep</td><td class="num">1</td><td><span class="badge badge-success">Approved</span></td><td>Rahul Verma</td></tr>
+          <tr><td>Pooja Nair</td><td>Casual</td><td>8 Sep</td><td class="num">1</td><td><span class="badge badge-danger">Rejected</span></td><td>Arjun Mehta</td></tr>
+          <tr><td>Vikram Singh</td><td>Sick</td><td>2–3 Sep</td><td class="num">2</td><td><span class="badge badge-secondary">Cancelled</span></td><td>—</td></tr>
+        </tbody></table></div>
+    </div>
+
+    <div data-panel="bal" class="card flush">
+      <div class="table-toolbar"><div class="input-icon" style="width:240px"><i data-lucide="search"></i><input class="input" placeholder="Search employee" aria-label="Search" /></div><div class="grow"></div><span class="small muted">Next accrual: 1 Oct 2026</span></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Employee</th><th class="right">Casual</th><th class="right">Sick</th><th class="right">Earned</th><th class="right">LOP (YTD)</th></tr></thead>
+        <tbody>
+          <tr><td>Arjun Mehta</td><td class="right num">4 / 8</td><td class="right num">6 / 7</td><td class="right num">11.5 / 18</td><td class="right num">1</td></tr>
+          <tr><td>Kavya Iyer</td><td class="right num">4 / 8</td><td class="right num">7 / 7</td><td class="right num">9 / 18</td><td class="right num">0</td></tr>
+          <tr><td>Meera Das</td><td class="right num">2 / 8</td><td class="right num">3 / 7</td><td class="right num">11.5 / 18</td><td class="right num">0</td></tr>
+          <tr><td>Ravi Bhosale</td><td class="right num"><span class="error-text">0 / 8</span></td><td class="right num">1 / 7</td><td class="right num">3 / 18</td><td class="right num">4</td></tr>
+        </tbody></table></div>
+    </div>
+
+    <div data-panel="cal" class="card"><div class="card-header"><div><div class="card-title">Who's away — October 2026</div><div class="card-desc">Approved and pending leave for your team</div></div></div>
+      <div class="card-content"><div class="table-wrap"><table class="table">
+        <thead><tr><th>Employee</th><th>Week 1</th><th>Week 2</th><th>Week 3</th><th>Week 4</th></tr></thead>
+        <tbody>
+          <tr><td>Meera Das</td><td><span class="badge badge-warning">5–9 Earned · pending</span></td><td></td><td></td><td></td></tr>
+          <tr><td>Kavya Iyer</td><td></td><td></td><td><span class="badge badge-info">20 Casual</span></td><td></td></tr>
+          <tr><td>All</td><td><span class="badge badge-outline">2 Oct · Gandhi Jayanti</span></td><td></td><td><span class="badge badge-outline">20 Oct · Dussehra</span></td><td></td></tr>
+        </tbody></table></div></div></div>
+  </div>
+
+  <dialog id="dlg-reject">
+    <form data-toast="Leave rejected" data-toast-desc="The employee has been notified with your reason.">
+      <div class="dialog-header"><h2>Reject leave request?</h2><p>Kavya Iyer · Casual · 29–30 Sep</p></div>
+      <div class="dialog-body"><div class="field"><label class="label" for="rj">Reason *</label><textarea class="textarea" id="rj" required placeholder="Shared with the employee"></textarea></div></div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn btn-destructive">Reject</button></div>
+    </form>
+  </dialog>
+  <dialog id="dlg-adjust">
+    <form data-toast="Balance adjusted" data-toast-desc="Recorded in audit log.">
+      <div class="dialog-header"><h2>Adjust leave balance</h2><p>Manual credit or debit. Always audited.</p></div>
+      <div class="dialog-body form-grid">
+        <div class="field full"><label class="label" for="aj-e">Employee</label><select class="select" id="aj-e"><option>Ravi Bhosale</option><option>Arjun Mehta</option></select></div>
+        <div class="field"><label class="label" for="aj-t">Leave type</label><select class="select" id="aj-t"><option>Casual</option><option>Sick</option><option>Earned</option></select></div>
+        <div class="field"><label class="label" for="aj-d">Days (+/−)</label><input class="input" id="aj-d" type="number" step="0.5" value="1" /></div>
+        <div class="field full"><label class="label" for="aj-r">Reason *</label><input class="input" id="aj-r" required /></div>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Save</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>

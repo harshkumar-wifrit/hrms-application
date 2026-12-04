@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dashboard · HRMS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<!-- Route: /(dashboard)/page.tsx (Server Component). GSAP entry animation allowed on KPI cards only (useGSAP, reduced-motion aware).
+     Widgets are module-aware: each card is hidden when its module is disabled. Manager sees only their team. -->
+<body data-nav="dashboard" data-roles="tenant_admin hr manager" data-title="Dashboard">
+<div id="page" hidden>
+  <div class="page-header">
+    <div>
+      <h1>Good morning, Priya</h1>
+      <p>Friday, 25 September 2026 · General shift 09:30–18:30</p>
+    </div>
+    <div class="row">
+      <a class="btn btn-outline" href="reports.html" data-module-only="reports"><i data-lucide="download"></i> Export</a>
+      <button class="btn" data-open="dlg-add" data-roles="tenant_admin hr" data-module-only="core_hr"><i data-lucide="user-plus"></i> Add employee</button>
+    </div>
+  </div>
+
+  <div class="alert alert-warning" style="margin-bottom:1rem" data-roles="tenant_admin">
+    <i data-lucide="triangle-alert"></i>
+    <div class="grow"><div class="alert-title">Reports module expires on 9 Oct 2026</div><div class="alert-desc">After expiry, reports will be locked for all users. Contact your account manager to renew.</div></div>
+  </div>
+
+  <div data-states>
+    <div data-state="data" class="stack-lg">
+      <div class="grid cols-4" data-module-only="attendance">
+        <div class="card stat"><div class="card-content" style="padding-top:1.25rem">
+          <div class="label">Present today <i data-lucide="user-check"></i></div><div class="value">212</div><div class="delta up">85.5% of 248 · +2.1% vs last Fri</div></div></div>
+        <div class="card stat"><div class="card-content" style="padding-top:1.25rem">
+          <div class="label">Late arrivals <i data-lucide="alarm-clock"></i></div><div class="value">18</div><div class="delta down">+5 vs yesterday</div></div></div>
+        <div class="card stat"><div class="card-content" style="padding-top:1.25rem">
+          <div class="label">On leave <i data-lucide="plane"></i></div><div class="value">11</div><div class="delta">4 requests pending</div></div></div>
+        <div class="card stat"><div class="card-content" style="padding-top:1.25rem">
+          <div class="label">Not punched in <i data-lucide="user-x"></i></div><div class="value">25</div><div class="delta">3 unmapped device users</div></div></div>
+      </div>
+
+      <div class="grid cols-3">
+        <div class="card span-2" data-module-only="attendance">
+          <div class="card-header"><div><div class="card-title">Attendance — last 2 weeks</div><div class="card-desc">Working days only · Sundays and holidays excluded</div></div>
+            <div class="segmented" data-segmented><button aria-pressed="true">14d</button><button aria-pressed="false">30d</button><button aria-pressed="false">90d</button></div></div>
+          <div class="card-content">
+            <div class="chart" data-chart='{"type":"bar","stacked":true,"annotateLast":true,"label":"Daily attendance by status, last two weeks","labels":["10","11","12","14","15","16","18","19","21","22","23","24","25"],"tips":["Thu 10 Sep","Fri 11 Sep","Sat 12 Sep","Mon 14 Sep","Tue 15 Sep","Wed 16 Sep","Fri 18 Sep","Sat 19 Sep","Mon 21 Sep","Tue 22 Sep","Wed 23 Sep","Thu 24 Sep","Fri 25 Sep"],"rate":{"label":"Attendance","of":[0,1]},"series":[{"name":"On time","color":"var(--chart-1)","data":[204,208,190,203,207,204,205,185,207,206,200,196,194]},{"name":"Late","color":"var(--chart-2)","data":[14,12,22,16,11,13,15,24,12,14,17,16,18]},{"name":"On leave","color":"var(--chart-4)","data":[9,10,7,12,11,9,8,6,10,12,11,13,11]},{"name":"Absent","color":"var(--chart-3)","data":[21,18,29,17,19,22,20,33,19,16,20,23,25]}]}'></div>
+          </div>
+        </div>
+        <div class="card" data-module-only="attendance">
+          <div class="card-header"><div><div class="card-title">Today by status</div><div class="card-desc">As of 10:42 IST</div></div></div>
+          <div class="card-content">
+            <div class="chart" data-chart='{"type":"donut","center":"248","centerLabel":"employees","series":[{"name":"Present","value":194,"color":"var(--chart-1)"},{"name":"Late","value":18,"color":"var(--chart-2)"},{"name":"Absent","value":25,"color":"var(--chart-3)"},{"name":"Leave","value":11,"color":"var(--chart-4)"}]}'></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid cols-2">
+        <div class="card" data-module-only="attendance">
+          <div class="card-header"><div><div class="card-title">Pending leave approvals</div><div class="card-desc">Requests waiting on you</div></div><a class="btn btn-ghost btn-sm" href="leave.html">View all <i data-lucide="arrow-right"></i></a></div>
+          <div class="card-content" style="padding-top:0">
+            <table class="table"><tbody>
+              <tr><td><div class="person"><span class="avatar">KI</span><div><div class="name">Kavya Iyer</div><div class="sub">Casual · 29–30 Sep · 2 days</div></div></div></td>
+                <td class="right"><button class="btn btn-outline btn-sm" data-toast="Leave rejected">Reject</button> <button class="btn btn-sm" data-toast="Leave approved" data-toast-desc="Kavya Iyer · 2 days casual leave">Approve</button></td></tr>
+              <tr><td><div class="person"><span class="avatar">SK</span><div><div class="name">Sanjay Kumar</div><div class="sub">Sick · 25 Sep · 1 day</div></div></div></td>
+                <td class="right"><button class="btn btn-outline btn-sm">Reject</button> <button class="btn btn-sm" data-toast="Leave approved">Approve</button></td></tr>
+              <tr><td><div class="person"><span class="avatar">MD</span><div><div class="name">Meera Das</div><div class="sub">Earned · 5–9 Oct · 5 days</div></div></div></td>
+                <td class="right"><button class="btn btn-outline btn-sm">Reject</button> <button class="btn btn-sm" data-toast="Leave approved">Approve</button></td></tr>
+            </tbody></table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><div><div class="card-title">Needs attention</div><div class="card-desc">Things HR should fix today</div></div></div>
+          <div class="card-content stack" style="padding-top:0">
+            <a class="alert" href="attendance-devices.html" data-module-only="attendance"><i data-lucide="fingerprint"></i><div class="grow"><div class="alert-title">3 unmapped device users</div><div class="alert-desc">Punches from Gate-1 can't be linked to employees</div></div><i data-lucide="chevron-right"></i></a>
+            <a class="alert" href="attendance-devices.html" data-module-only="attendance"><i data-lucide="wifi-off"></i><div class="grow"><div class="alert-title">Canteen device offline for 6 h</div><div class="alert-desc">Last seen 04:12 IST · punches will sync when it reconnects</div></div><i data-lucide="chevron-right"></i></a>
+            <a class="alert" href="attendance.html" data-module-only="attendance"><i data-lucide="clock-alert"></i><div class="grow"><div class="alert-title">7 missing punch-outs yesterday</div><div class="alert-desc">Review and correct before the month closes</div></div><i data-lucide="chevron-right"></i></a>
+            <a class="alert" href="core-hr-employees.html" data-module-only="core_hr"><i data-lucide="file-warning"></i><div class="grow"><div class="alert-title">12 employees missing documents</div><div class="alert-desc">PAN / Aadhaar not uploaded</div></div><i data-lucide="chevron-right"></i></a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div data-state="loading" class="stack-lg">
+      <div class="grid cols-4">
+        <div class="card"><div class="card-content stack" style="padding-top:1.25rem"><div class="skeleton" style="width:50%"></div><div class="skeleton" style="height:28px;width:40%"></div><div class="skeleton" style="width:70%"></div></div></div>
+        <div class="card"><div class="card-content stack" style="padding-top:1.25rem"><div class="skeleton" style="width:50%"></div><div class="skeleton" style="height:28px;width:40%"></div><div class="skeleton" style="width:70%"></div></div></div>
+        <div class="card"><div class="card-content stack" style="padding-top:1.25rem"><div class="skeleton" style="width:50%"></div><div class="skeleton" style="height:28px;width:40%"></div><div class="skeleton" style="width:70%"></div></div></div>
+        <div class="card"><div class="card-content stack" style="padding-top:1.25rem"><div class="skeleton" style="width:50%"></div><div class="skeleton" style="height:28px;width:40%"></div><div class="skeleton" style="width:70%"></div></div></div>
+      </div>
+      <div class="card"><div class="card-content" style="padding-top:1.25rem"><div class="skeleton" style="height:240px"></div></div></div>
+    </div>
+
+    <div data-state="empty">
+      <div class="card"><div class="empty" style="padding:4rem 1.5rem">
+        <div class="empty-icon"><i data-lucide="rocket"></i></div>
+        <h2>Let's set up your company</h2>
+        <p>Add employees and a shift to start seeing attendance here. You can import everyone at once from a CSV.</p>
+        <div class="row mt-2"><a class="btn btn-outline" href="attendance-settings.html">Create a shift</a><a class="btn" href="core-hr-import.html"><i data-lucide="file-up"></i> Import employees</a></div>
+      </div></div>
+    </div>
+
+    <div data-state="error">
+      <div class="card"><div class="empty" style="padding:4rem 1.5rem">
+        <div class="empty-icon"><i data-lucide="cloud-alert"></i></div>
+        <h2>Couldn't load the dashboard</h2>
+        <p>Something went wrong on our side. Your data is safe. Try again in a moment.</p>
+        <button class="btn btn-outline mt-2" onclick="location.reload()"><i data-lucide="refresh-cw"></i> Retry</button>
+      </div></div>
+    </div>
+  </div>
+
+  <dialog id="dlg-add">
+    <form data-toast="Employee created" data-toast-desc="An invite was sent to the work email.">
+      <div class="dialog-header"><h2>Quick add employee</h2><p>You can fill the rest of the profile later.</p></div>
+      <div class="dialog-body form-grid">
+        <div class="field"><label class="label" for="qa-n">Full name</label><input class="input" id="qa-n" required /></div>
+        <div class="field"><label class="label" for="qa-c">Employee code</label><input class="input" id="qa-c" placeholder="ACM-0249" /></div>
+        <div class="field full"><label class="label" for="qa-e">Work email</label><input class="input" id="qa-e" type="email" /></div>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn btn-outline" data-close>Cancel</button><button class="btn">Create</button></div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>
