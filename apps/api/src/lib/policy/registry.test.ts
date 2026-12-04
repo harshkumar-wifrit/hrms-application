@@ -50,10 +50,10 @@ describe("registerPolicyType (PLT-007: typed, registered in code)", () => {
     );
   });
 
-  it("registers the product's real types: employee_id_format (spec 33) and probation_period (spec 46)", () => {
+  it("registers the product's real types: employee_id_format (spec 33), notice_period (spec 47), probation_period (spec 46) and optional_holiday_eligibility (spec 48)", () => {
     // The test types above are registered by this file only; the product's own list is this one (sorted by label).
     expect(getPolicyType(EMPLOYEE_ID_FORMAT)?.label).toBe("Employee ID format");
-    expect(listPolicyTypes().filter((type) => !type.type.startsWith("test_")).map((type) => type.type)).toEqual([EMPLOYEE_ID_FORMAT, "notice_period", "probation_period"]);
+    expect(listPolicyTypes().filter((type) => !type.type.startsWith("test_")).map((type) => type.type)).toEqual([EMPLOYEE_ID_FORMAT, "notice_period", "optional_holiday_eligibility", "probation_period"]);
   });
 });
 

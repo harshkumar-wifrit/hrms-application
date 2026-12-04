@@ -37,6 +37,7 @@ import { loadTimeline, loadTimelines, refreshProjection, syncPrimaryLines, tenan
 import { PROJECTION_SELECT, projectionOf } from "./employment-join.js";
 import { projectionAsOf, type EventChanges, type Projection } from "./employment-timeline.js";
 import { lockOrgUnit } from "./org-structure-service.js";
+import { revalidatePicksAfterEmploymentChange } from "../holidays/optional-picks.js";
 
 export type HistoryContext = { tenantId: string; actorUserId: string; access: Access };
 
@@ -298,6 +299,12 @@ export const recordEmploymentEventInTransaction = async (
     diff: eventAuditDiff(input.type, effectiveDate, changes, movedFrom),
     reason: input.reason,
   });
+  // Spec 48: a change of branch, entity, department, designation or status can make the employee's future
+  // optional-holiday picks invalid (another calendar, no longer eligible, no longer employed); they are revoked here, in
+  // this transaction, with the reason. Consumed picks are never touched.
+  if (changes.branchId || changes.legalEntityId || changes.departmentId || changes.designationId || changes.status) {
+    await revalidatePicksAfterEmploymentChange(tx, { tenantId: ctx.tenantId, actorUserId: ctx.actorUserId }, employeeId);
+  }
   return { id: created.id, movedFrom };
 };
 

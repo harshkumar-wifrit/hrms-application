@@ -24,3 +24,4 @@ export * from "./delegations.ts";
 export * from "./self-service.ts";
 export * from "./employee-onboarding.ts";
 export * from "./onboarding.ts";
+export * from "./holidays.ts";

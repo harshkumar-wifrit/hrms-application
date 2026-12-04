@@ -90,3 +90,29 @@ export const findLockContaining = async (
   });
   return lock ? toLockedPeriod(lock) : null;
 };
+
+/**
+ * The latest closed period (either kind) that overlaps `from`..`to` (inclusive, `YYYY-MM-DD`) for any of `entityIds`,
+ * or for every entity (a lock with no entity). `entityIds` null = a change that is not about particular entities (a
+ * company-wide holiday calendar), so a lock on any entity counts. What a change to a range of days asks (spec 48:
+ * holiday calendars, their assignments and picks), and only about the days it really changes.
+ */
+export const findLockOverlapping = async (
+  tenantId: string,
+  entityIds: readonly string[] | null,
+  from: string,
+  to: string,
+  db: LockReader = tenantPrisma,
+): Promise<LockedPeriod | null> => {
+  const lock = await db.periodLock.findFirst({
+    where: {
+      tenantId,
+      reopenedAt: null,
+      periodStart: { lte: dateOfIso(to) },
+      periodEnd: { gte: dateOfIso(from) },
+      ...(entityIds === null ? {} : { OR: [{ legalEntityId: null }, { legalEntityId: { in: [...entityIds] } }] }),
+    },
+    orderBy: { periodEnd: "desc" },
+  });
+  return lock ? toLockedPeriod(lock) : null;
+};

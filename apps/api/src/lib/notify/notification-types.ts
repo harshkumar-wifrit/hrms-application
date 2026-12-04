@@ -469,6 +469,29 @@ export const NOTIFICATION_TYPES = define([
     immediate: false,
     sampleData: { employeeName: "Ishita Bose", joiningDate: "20 Dec 2026" },
   },
+  // Spec 48: a future optional-holiday pick was revoked — by HR with a reason, or because a transfer, an eligibility
+  // change or the holiday becoming mandatory made it invalid. Sent to the employee only; the allowance is freed.
+  {
+    type: "HOLIDAY-PICK-REVOKED",
+    name: "Optional holiday pick revoked",
+    description: "An optional holiday you picked no longer applies to you; the pick was revoked and your allowance freed.",
+    owner: "Holidays (spec 48)",
+    category: "general",
+    channels: ["in_app", "email"],
+    variables: ["holidayName", "holidayDate", "reason"],
+    templates: {
+      in_app: { subject: "Optional holiday revoked: {{holidayName}}", body: "Your pick of {{holidayName}} on {{holidayDate}} was revoked: {{reason}}. You can pick another optional holiday." },
+      email: {
+        subject: "Optional holiday revoked: {{holidayName}}",
+        body: "Your pick of {{holidayName}} on {{holidayDate}} was revoked: {{reason}}.\n\nThat day is a working day for you unless you pick it again. Open the portal to see your holidays.",
+      },
+    },
+    doNotSendWhen: "The pick was cancelled by the employee, or the holiday date has already passed.",
+    priority: "P1",
+    deliveryPriority: "normal",
+    immediate: true,
+    sampleData: { holidayName: "Regional festival", holidayDate: "14 Jan 2027", reason: "A different holiday calendar applies on 14 Jan 2027" },
+  },
 ]);
 
 /**

@@ -9,6 +9,7 @@
 // Phase 1 registers exactly one real type, `employee_id_format`; there are no placeholders.
 import { z, type ZodType } from "zod";
 import type { PolicyScopeType } from "@hrms/shared";
+import type { TenantTransactionClient } from "../tenant-scope.js";
 
 export type PolicyConfig = Record<string, unknown>;
 
@@ -28,7 +29,16 @@ export type PolicyTypeDefinition<TConfig extends PolicyConfig = PolicyConfig> = 
   defaults: TConfig;
   /** One line about a config, for the list and the timeline. */
   describe: (config: TConfig) => string;
+  /**
+   * Optional: ids inside a config that must name this tenant's records (departments, designations…). Called with the
+   * tenant-scoped client whenever a draft is saved or published, so another tenant's id is simply "not found". Returns
+   * the first problem (the field as `config.<path>`), or null.
+   */
+  checkReferences?: (db: PolicyReferenceReader, config: TConfig) => Promise<{ field: string; message: string } | null>;
 };
+
+/** What `checkReferences` may read: the tenant-scoped client or a transaction of it. */
+export type PolicyReferenceReader = Pick<TenantTransactionClient, "department" | "designation" | "branch" | "legalEntity">;
 
 const TYPE_NAME = /^[a-z][a-z0-9_]*$/;
 

@@ -61,6 +61,10 @@ export const PERMISSION_KEYS = [
   // statutory or medical items also needs that group's write permission.
   "onboarding:configure",
   "onboarding:manage",
+  // Holiday calendars per location (spec 48, LVE-007; PRD §7 "G (HR policies)"): calendars, holidays, branch and company
+  // default assignments, publishing, and resolving employees' optional-holiday picks. Seeing one's own calendar and
+  // picking one's own optional holidays needs no extra permission.
+  "holiday:manage",
   // Field-level protection (spec 27): salary, bank, statutory_id, medical, disciplinary. A general profile
   // permission (employee:read, etc.) never implies these.
   "field:salary:read",
