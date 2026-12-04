@@ -65,6 +65,8 @@ export const TENANT_NAV: NavGroupDef[] = [
       { id: "ess-staff", label: "My workspace", href: "/employee", icon: "circle-user-round", visibleWhen: (s) => reachesOthers(s), module: ModuleCode.Ess, built: true },
       // Everyone has an inbox (spec 30): it holds only their own notifications, so it needs no permission and no module.
       { id: "requests", label: "Requests", href: "/requests", icon: "list-checks", visibleWhen: () => true, built: true },
+      // Spec 48: the employee's own holiday calendar and optional picks (no permission: their own data only).
+      { id: "my-leave", label: "Holidays", href: "/ess/leave", icon: "plane", visibleWhen: (s) => !!s.user.employeeId, built: true },
       { id: "resignation", label: "Resignation", href: "/ess/resignation", icon: "file-text", visibleWhen: (s) => !!s.user.employeeId, built: true },
       { id: "notifications", label: "Notifications", href: "/notifications", icon: "bell", visibleWhen: () => true, built: true },
       // Spec 46: the joiner's own form (before and just after day one), and every module task the user owns (TSK-006).
@@ -139,7 +141,8 @@ export const TENANT_NAV: NavGroupDef[] = [
         href: "/attendance",
         icon: "calendar-check",
         visibleWhen: (s) => reachesOthers(s, "attendance:read"),
-        built: true,
+        // No /attendance pages exist yet (specs 16–20 paused, PRD-1): a live link here was a 404, and prefetched on every page.
+        built: false,
       },
       { id: "leave", label: "Leave", href: "/leave", icon: "plane", visibleWhen: (s) => hasPermission(s, "leave:approve"), built: false },
       {
@@ -148,6 +151,16 @@ export const TENANT_NAV: NavGroupDef[] = [
         href: "/attendance/devices",
         icon: "fingerprint",
         visibleWhen: (s) => hasPermission(s, "device:map-users"),
+        // No /attendance pages exist yet (specs 16–20 paused, PRD-1): a live link here was a 404, and prefetched on every page.
+        built: false,
+      },
+      // Spec 48: holiday calendars per location (`holiday:manage`); later attendance settings join it as tabs.
+      {
+        id: "attendance-settings",
+        label: "Attendance settings",
+        href: "/attendance/settings",
+        icon: "settings",
+        visibleWhen: (s) => hasPermission(s, "holiday:manage"),
         built: true,
       },
       {

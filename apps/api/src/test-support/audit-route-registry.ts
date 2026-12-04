@@ -39,6 +39,21 @@ export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
   "POST /api/resignations/mine/:id/resubmit": audited("resignations/service", "resignation.resubmit", "Resignation", "resignation.int.test.ts"),
   "POST /api/resignations/managed/:id/acceptance": audited("resignations/service", "resignation.prepare_acceptance", "Resignation", "resignation.int.test.ts"),
   "PUT /api/resignations/employees/:id/notice-override": audited("resignations/service", "employee.notice_override_update", "Employee", "resignation.int.test.ts"),
+  // ── Holiday calendars (spec 48) ──
+  "POST /api/holidays/calendars": audited("holidays/calendar-service", "holiday.calendar.created", "HolidayCalendar", "holidays-routes.int.test.ts"),
+  "PATCH /api/holidays/calendars/:id": audited("holidays/calendar-service", "holiday.calendar.updated", "HolidayCalendar", "holidays-routes.int.test.ts"),
+  "POST /api/holidays/calendars/:id/publish": audited("holidays/calendar-service", "holiday.calendar.published", "HolidayCalendar", "holidays-routes.int.test.ts"),
+  "POST /api/holidays/calendars/:id/copy": audited("holidays/calendar-service", "holiday.calendar.created", "HolidayCalendar", "holidays-routes.int.test.ts"),
+  "POST /api/holidays/calendars/:id/holidays": audited("holidays/calendar-service", "holiday.created", "Holiday", "holidays-routes.int.test.ts"),
+  "POST /api/holidays/calendars/:id/assignments": audited("holidays/calendar-service", "holiday.branch.assigned|holiday.default.changed", "HolidayCalendarAssignment", "holidays-routes.int.test.ts"),
+  "POST /api/holidays/calendars/:id/import/preview": exempt("Validates an uploaded CSV against the calendar and returns the row errors; writes nothing (the confirm writes holiday.imported).", "LVE-007; spec 48 / spec 41 preview"),
+  "POST /api/holidays/calendars/:id/import/confirm": audited("holidays/holiday-import", "holiday.imported", "HolidayCalendar", "holidays-routes.int.test.ts"),
+  "PATCH /api/holidays/holidays/:id": audited("holidays/calendar-service", "holiday.updated", "Holiday", "holidays-routes.int.test.ts"),
+  "DELETE /api/holidays/holidays/:id": audited("holidays/calendar-service", "holiday.deleted", "Holiday", "holidays-routes.int.test.ts"),
+  "PATCH /api/holidays/assignments/:id": audited("holidays/calendar-service", "holiday.branch.unassigned|holiday.default.changed", "HolidayCalendarAssignment", "holidays-routes.int.test.ts"),
+  "POST /api/holidays/picks/:id/revoke": audited("holidays/optional-picks", "holiday.optional.revoked", "EmployeeOptionalHoliday", "holidays-routes.int.test.ts"),
+  "POST /api/holidays/me/picks": audited("holidays/optional-picks", "holiday.optional.picked", "EmployeeOptionalHoliday", "holidays-routes.int.test.ts"),
+  "POST /api/holidays/me/picks/:id/cancel": audited("holidays/optional-picks", "holiday.optional.cancelled", "EmployeeOptionalHoliday", "holidays-routes.int.test.ts"),
   // ── Authentication and sessions (spec 31) ──
   "POST /api/auth/login": audited("auth/sign-in", "auth.login|auth.login_failed|auth.lockout", "User", "auth-hardening.int.test.ts", "auth"),
   "POST /api/auth/refresh": audited("auth/service", "auth.refresh_reuse", "User", "sessions.int.test.ts", "auth"),
@@ -191,6 +206,9 @@ export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
 /** Where each `service` above lives (relative to apps/api/src), so the test can check it really writes the action. */
 export const AUDIT_SERVICE_FILES: Record<string, string> = {
   "resignations/service": "modules/resignations/service.ts",
+  "holidays/calendar-service": "modules/holidays/calendar-service.ts",
+  "holidays/holiday-import": "modules/holidays/holiday-import.ts",
+  "holidays/optional-picks": "modules/holidays/optional-picks.ts",
   "auth/sign-in": "modules/auth/sign-in.ts",
   "core-hr/employee-onboarding-service": "modules/core-hr/employee-onboarding-service.ts",
   "auth/service": "modules/auth/service.ts",

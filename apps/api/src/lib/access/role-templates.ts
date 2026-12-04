@@ -98,6 +98,8 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "policy:configure": "all",
       // Spec 46: onboarding templates and the joining-form window. Not `onboarding:manage` (the spec gives that to HR).
       "onboarding:configure": "all",
+      // Spec 48: holiday calendars ("G (HR policies)").
+      "holiday:manage": "all",
     }),
   },
   {
@@ -163,6 +165,8 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       // Spec 46: onboarding templates and the joining-form window; joining verification, confirmation and cancellation.
       "onboarding:configure": "all",
       "onboarding:manage": "all",
+      // Spec 48: holiday calendars ("G (HR policies)").
+      "holiday:manage": "all",
     }),
   },
   {

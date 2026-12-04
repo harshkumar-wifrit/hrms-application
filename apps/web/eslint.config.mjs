@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Isolated build output (next.config.ts distDir = NEXT_DIST_DIR), git-ignored as `.next-*/`.
+    ".next-*/**",
   ]),
 ]);
 

@@ -37,9 +37,12 @@ const toTimelineEvent = (row: Prisma.EmploymentEventGetPayload<{ select: typeof 
 export const loadTimeline = async (db: Pick<Db, "employmentEvent">, employeeId: string): Promise<TimelineEvent[]> =>
   (await db.employmentEvent.findMany({ where: { employeeId }, select: EVENT_SELECT })).map(toTimelineEvent);
 
-/** Every listed employee's events, for reading many employees "as of" one date. */
-export const loadTimelines = async (employeeIds: readonly string[]): Promise<Map<string, TimelineEvent[]>> => {
-  const rows = await tenantPrisma.employmentEvent.findMany({
+/** Every listed employee's events, for reading many employees "as of" one date (inside `db`'s transaction when given). */
+export const loadTimelines = async (
+  employeeIds: readonly string[],
+  db: Pick<Db, "employmentEvent"> = tenantPrisma,
+): Promise<Map<string, TimelineEvent[]>> => {
+  const rows = await db.employmentEvent.findMany({
     where: { employeeId: { in: [...employeeIds] } },
     select: { ...EVENT_SELECT, employeeId: true },
   });
