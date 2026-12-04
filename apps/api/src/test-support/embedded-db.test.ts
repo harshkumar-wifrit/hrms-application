@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   EMBEDDED_DEFAULT_PORT,
@@ -67,10 +68,11 @@ describe("fix 02 embedded port", () => {
 describe("isolated embedded data directory", () => {
   it("allows a dedicated .test-db directory only under apps/api", () => {
     const apiRoot = process.cwd();
-    expect(embeddedDataDir({})).toBe(`${apiRoot}\\.test-db`);
-    expect(embeddedDataDir({ TEST_DB_DIR: `${apiRoot}\\.test-db-spec41-fresh` })).toBe(`${apiRoot}\\.test-db-spec41-fresh`);
-    expect(() => embeddedDataDir({ TEST_DB_DIR: `${apiRoot}\\.dev-db` })).toThrow(/dedicated .test-db directory/);
-    expect(() => embeddedDataDir({ TEST_DB_DIR: `${apiRoot}\\..\\outside` })).toThrow(/dedicated .test-db directory/);
+    expect(embeddedDataDir({})).toBe(path.join(apiRoot, ".test-db"));
+    const dedicated = path.join(apiRoot, ".test-db-spec41-fresh");
+    expect(embeddedDataDir({ TEST_DB_DIR: dedicated })).toBe(dedicated);
+    expect(() => embeddedDataDir({ TEST_DB_DIR: path.join(apiRoot, ".dev-db") })).toThrow(/dedicated .test-db directory/);
+    expect(() => embeddedDataDir({ TEST_DB_DIR: path.join(apiRoot, "..", "outside") })).toThrow(/dedicated .test-db directory/);
   });
 });
 
