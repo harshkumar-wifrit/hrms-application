@@ -4,7 +4,6 @@ import { useState } from "react";
 import { CircleAlert, Plus, X } from "lucide-react";
 import { toast } from "sonner";
 import {
-  INVITABLE_ROLES,
   ROLE_LABELS,
   type InvitableRole,
   type RoleAssignmentOptions,
@@ -34,12 +33,15 @@ const KINDS: readonly ScopeKind[] = ["department", "branch", "entity"];
 export function ManageRolesDialog({
   user,
   canChangeMainRole,
+  mainRoleOptions,
   onClose,
   onChanged,
 }: {
   user: SettingsUser;
-  /** `settings:manage` — the main-role select calls `PATCH /users/:id/role`, which needs it. */
+  /** `settings:manage` and `role:assign` — the main-role select calls `PATCH /users/:id/role`, which needs both (fix 09). */
   canChangeMainRole: boolean;
+  /** The main roles this admin may give or take (fix 09): without `role:manage`, none that manages roles. */
+  mainRoleOptions: readonly InvitableRole[];
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -270,7 +272,12 @@ export function ManageRolesDialog({
           )}
         </section>
 
-        {canChangeMainRole && (
+        {canChangeMainRole && !mainRoleOptions.includes(user.role as InvitableRole) && (
+          <p className="border-t pt-4 text-xs text-muted-foreground">
+            Only a Super Admin can change the main role of a {ROLE_LABELS[user.role]}.
+          </p>
+        )}
+        {canChangeMainRole && mainRoleOptions.includes(user.role as InvitableRole) && (
           <section aria-labelledby="main-role" className="space-y-2 border-t pt-4">
             <h3 id="main-role" className="text-sm font-medium">
               Main role
@@ -284,7 +291,7 @@ export function ManageRolesDialog({
                   <SelectValue>{(value: InvitableRole) => ROLE_LABELS[value]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {INVITABLE_ROLES.map((option) => (
+                  {mainRoleOptions.map((option) => (
                     <SelectItem key={option} value={option}>
                       {ROLE_LABELS[option]}
                     </SelectItem>

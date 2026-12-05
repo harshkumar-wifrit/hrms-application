@@ -4,7 +4,6 @@ import { useState, type FormEvent } from "react";
 import { CircleAlert } from "lucide-react";
 import { toast } from "sonner";
 import {
-  INVITABLE_ROLES,
   inviteUserSchema,
   ROLE_LABELS,
   type InvitableRole,
@@ -26,7 +25,16 @@ const FIELD_NAMES: readonly FieldName[] = ["name", "email", "role", "employeeId"
 const isFieldName = (value: string | undefined): value is FieldName => FIELD_NAMES.some((name) => name === value);
 
 /** Mounted fresh each time it opens, so its state always starts empty. */
-export function InviteUserDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+export function InviteUserDialog({
+  roleOptions,
+  onClose,
+  onSaved,
+}: {
+  /** The roles this admin may give (fix 09): without `role:manage`, none that manages roles. */
+  roleOptions: readonly InvitableRole[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<InvitableRole>("employee");
@@ -114,7 +122,7 @@ export function InviteUserDialog({ onClose, onSaved }: { onClose: () => void; on
                 <SelectValue>{(value: InvitableRole) => ROLE_LABELS[value]}</SelectValue>
               </SelectTrigger>
               <SelectContent>
-                {INVITABLE_ROLES.map((option) => (
+                {roleOptions.map((option) => (
                   <SelectItem key={option} value={option}>
                     {ROLE_LABELS[option]}
                   </SelectItem>

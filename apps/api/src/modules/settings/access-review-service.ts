@@ -1,6 +1,8 @@
 import type { AccessReviewItem, AccessReviewResponse, ConfirmAccessInput, RevokeRoleInput } from "@hrms/shared";
 import { writeAudit } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
+import { resolveRoleAdminAuthority } from "../../lib/access/access.js";
+import { assertMayManageRoles, lockRoleAdministration } from "../../lib/access/role-guards.js";
 import { isSensitivePermission } from "../../lib/access/sensitive-permissions.js";
 import { tenantPrisma, tenantTransaction } from "../../lib/tenant-scope.js";
 import { describeScopes } from "./role-labels.js";
@@ -101,10 +103,15 @@ export const listAccessReview = async (): Promise<AccessReviewResponse> => {
 /**
  * "I have looked at this and it is still right." Writes one audit row against the assignment — the history
  * of who confirmed what and when is the audit log, not a table of its own. Refused for your own access: a
- * review that lets people sign off themselves is not a review.
+ * review that lets people sign off themselves is not a review. The reviewer's `role:manage` is read again under the
+ * role-administration lock (decision 09-6): a confirmation from someone whose Super Admin role was taken away a
+ * moment ago would be an attestation by a person no longer allowed to give one.
  */
 export const confirmAccess = async (userRoleId: string, input: ConfirmAccessInput, ctx: ReviewContext): Promise<void> => {
   await tenantTransaction(async (tx) => {
+    await lockRoleAdministration(tx, ctx.tenantId);
+    assertMayManageRoles(await resolveRoleAdminAuthority(tx, ctx.actorUserId));
+
     const assignment = await tx.userRole.findUnique({
       where: { id: userRoleId },
       select: { id: true, userId: true },

@@ -22,7 +22,6 @@ import {
   type RolesMatrixResponse,
 } from "@hrms/shared";
 import { AppError } from "../../lib/errors.js";
-import { hasPermission } from "../../lib/access/rbac.js";
 import { withTenant } from "../../middleware/with-tenant.js";
 import * as accessReviewService from "./access-review-service.js";
 import * as auditExport from "./audit-export.js";
@@ -43,9 +42,6 @@ export const settingsRouter = Router();
 const guard = (handler: RequestHandler): RequestHandler => withTenant(handler, { permission: "settings:manage" });
 
 const context = (req: Request) => ({ tenantId: req.tenant!.tenantId, actorUserId: req.tenant!.userId });
-
-// Role administration also needs to know whether the caller may manage roles, or only assign them.
-const roleContext = (req: Request) => ({ ...context(req), canManageRoles: hasPermission(req.tenant!.access, "role:manage") });
 
 const parseBody = <T>(schema: ZodType<T>, body: unknown): T => {
   const parsed = schema.safeParse(body);
@@ -195,7 +191,7 @@ settingsRouter.get(
 settingsRouter.post(
   "/roles/:roleId/clone",
   roleGuard(async (req, res) => {
-    const item = await roleService.cloneRole(String(req.params.roleId), parseBody(cloneRoleSchema, req.body), roleContext(req));
+    const item = await roleService.cloneRole(String(req.params.roleId), parseBody(cloneRoleSchema, req.body), context(req));
     res.status(201).json({ item });
   }),
 );
@@ -203,7 +199,7 @@ settingsRouter.post(
 settingsRouter.patch(
   "/roles/:roleId/grants",
   roleGuard(async (req, res) => {
-    const item = await roleService.updateRoleGrants(String(req.params.roleId), parseBody(updateRoleGrantsSchema, req.body), roleContext(req));
+    const item = await roleService.updateRoleGrants(String(req.params.roleId), parseBody(updateRoleGrantsSchema, req.body), context(req));
     res.status(200).json({ item });
   }),
 );
@@ -212,7 +208,7 @@ settingsRouter.patch(
 settingsRouter.patch(
   "/roles/:roleId/mfa",
   roleGuard(async (req, res) => {
-    const item = await roleService.setRoleRequiresMfa(String(req.params.roleId), parseBody(setRoleMfaSchema, req.body), roleContext(req));
+    const item = await roleService.setRoleRequiresMfa(String(req.params.roleId), parseBody(setRoleMfaSchema, req.body), context(req));
     res.status(200).json({ item });
   }),
 );
@@ -220,7 +216,7 @@ settingsRouter.patch(
 settingsRouter.post(
   "/roles/:roleId/deactivate",
   roleGuard(async (req, res) => {
-    const item = await roleService.deactivateRole(String(req.params.roleId), parseBody(roleStatusChangeSchema, req.body), roleContext(req));
+    const item = await roleService.deactivateRole(String(req.params.roleId), parseBody(roleStatusChangeSchema, req.body), context(req));
     res.status(200).json({ item });
   }),
 );
@@ -228,7 +224,7 @@ settingsRouter.post(
 settingsRouter.post(
   "/roles/:roleId/reactivate",
   roleGuard(async (req, res) => {
-    const item = await roleService.reactivateRole(String(req.params.roleId), parseBody(roleStatusChangeSchema, req.body), roleContext(req));
+    const item = await roleService.reactivateRole(String(req.params.roleId), parseBody(roleStatusChangeSchema, req.body), context(req));
     res.status(200).json({ item });
   }),
 );
@@ -236,7 +232,7 @@ settingsRouter.post(
 settingsRouter.post(
   "/users/:id/roles",
   assignGuard(async (req, res) => {
-    const item = await roleService.assignRole(String(req.params.id), parseBody(assignRoleSchema, req.body), roleContext(req));
+    const item = await roleService.assignRole(String(req.params.id), parseBody(assignRoleSchema, req.body), context(req));
     res.status(201).json({ item });
   }),
 );
@@ -246,7 +242,7 @@ settingsRouter.post(
 settingsRouter.post(
   "/users/:id/roles/:userRoleId/revoke",
   assignGuard(async (req, res) => {
-    await roleService.revokeRole(String(req.params.id), String(req.params.userRoleId), parseBody(revokeRoleSchema, req.body), roleContext(req));
+    await roleService.revokeRole(String(req.params.id), String(req.params.userRoleId), parseBody(revokeRoleSchema, req.body), context(req));
     res.status(200).json({ ok: true });
   }),
 );
@@ -272,7 +268,7 @@ settingsRouter.post(
 settingsRouter.post(
   "/access-review/:userRoleId/revoke",
   roleGuard(async (req, res) => {
-    await accessReviewService.revokeAccess(String(req.params.userRoleId), parseBody(revokeRoleSchema, req.body), roleContext(req));
+    await accessReviewService.revokeAccess(String(req.params.userRoleId), parseBody(revokeRoleSchema, req.body), context(req));
     res.status(200).json({ ok: true });
   }),
 );

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   ALL_ROLES,
+  assignableMainRoles,
+  canDisableUser,
   auditExportPath,
   auditPath,
   hasAuditFilters,
@@ -228,5 +230,27 @@ describe("hasAuditFilters", () => {
     expect(hasAuditFilters(NO_AUDIT_FILTERS)).toBe(false);
     expect(hasAuditFilters({ ...NO_AUDIT_FILTERS, ip: "10.0.0.1" })).toBe(true);
     expect(hasAuditFilters({ ...NO_AUDIT_FILTERS, recordType: "Branch" })).toBe(true);
+  });
+});
+
+describe("fix 09: what the Users tab offers mirrors the API's role-administration rules", () => {
+  const chips = (...codes: string[]) => ({ roles: codes.map((roleCode, i) => ({ id: `c${i}`, roleId: `r${i}`, roleCode, roleName: roleCode, scope: null })) });
+  const superAdmin = { canManageUsers: true, canAssignRoles: true, canManageRoles: true };
+  const settingsAndAssign = { canManageUsers: true, canAssignRoles: true, canManageRoles: false };
+  const settingsOnly = { canManageUsers: true, canAssignRoles: false, canManageRoles: false };
+
+  it("offers Tenant Admin as a main role only to someone who can manage roles", () => {
+    expect(assignableMainRoles(true)).toContain("tenant_admin");
+    expect(assignableMainRoles(false)).not.toContain("tenant_admin");
+    expect(assignableMainRoles(false)).toEqual(expect.arrayContaining(["hr", "manager", "employee"]));
+  });
+
+  it("offers Disable on someone who administers roles only with the authority to take those roles away", () => {
+    expect(canDisableUser(chips("employee"), settingsOnly)).toBe(true);
+    expect(canDisableUser(chips("organization_admin"), settingsOnly)).toBe(false);
+    expect(canDisableUser(chips("organization_admin"), settingsAndAssign)).toBe(true);
+    expect(canDisableUser(chips("super_admin"), settingsAndAssign)).toBe(false);
+    expect(canDisableUser(chips("super_admin"), superAdmin)).toBe(true);
+    expect(canDisableUser(chips("employee"), { ...superAdmin, canManageUsers: false })).toBe(false);
   });
 });

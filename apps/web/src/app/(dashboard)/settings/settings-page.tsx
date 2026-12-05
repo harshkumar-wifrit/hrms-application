@@ -113,6 +113,7 @@ export function SettingsPage({
                 timeZone={timeZone}
                 canManageUsers={canManageCompany}
                 canAssignRoles={canAssignRoles}
+                canManageRoles={canManageRoles}
               />
             )}
           </TabsContent>

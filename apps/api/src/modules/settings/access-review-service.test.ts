@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { tx, tenantPrismaMock, writeAuditMock, revokeRoleMock } = vi.hoisted(() => {
+const { tx, tenantPrismaMock, writeAuditMock, revokeRoleMock, authorityMock, lockMock } = vi.hoisted(() => {
   const delegate = () => ({ findMany: vi.fn(), findUnique: vi.fn() });
   const tx = { userRole: delegate() };
   return {
@@ -16,6 +16,8 @@ const { tx, tenantPrismaMock, writeAuditMock, revokeRoleMock } = vi.hoisted(() =
     },
     writeAuditMock: vi.fn(),
     revokeRoleMock: vi.fn(),
+    authorityMock: vi.fn(),
+    lockMock: vi.fn(),
   };
 });
 
@@ -25,10 +27,16 @@ vi.mock("../../lib/tenant-scope.js", () => ({
 }));
 vi.mock("../../lib/audit.js", () => ({ writeAudit: writeAuditMock }));
 vi.mock("./role-service.js", () => ({ revokeRole: revokeRoleMock }));
+// The reviewer's live authority (decision 09-6) is read under the lock; here it is whatever a test says.
+vi.mock("../../lib/access/access.js", () => ({ resolveRoleAdminAuthority: authorityMock }));
+vi.mock("../../lib/access/role-guards.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/access/role-guards.js")>()),
+  lockRoleAdministration: lockMock,
+}));
 
 import { ACCESS_CONFIRM_ACTION, confirmAccess, listAccessReview, revokeAccess } from "./access-review-service.js";
 
-const ctx = { tenantId: "tenant-a", actorUserId: "admin-1", canManageRoles: true };
+const ctx = { tenantId: "tenant-a", actorUserId: "admin-1" };
 
 const person = (id: string, name: string) => ({ id, name: null, email: `${id}@acme.in`, employee: { name } });
 
@@ -63,6 +71,9 @@ beforeEach(() => {
   tenantPrismaMock.$transaction.mockClear();
   writeAuditMock.mockReset();
   revokeRoleMock.mockReset();
+  lockMock.mockReset();
+  authorityMock.mockReset();
+  authorityMock.mockResolvedValue({ canAssignRoles: true, canManageRoles: true });
 });
 
 describe("listAccessReview", () => {
@@ -201,6 +212,24 @@ describe("confirmAccess", () => {
     writeAuditMock.mockRejectedValue(new Error("audit down"));
 
     await expect(confirmAccess("ur-1", { note: null }, ctx)).rejects.toThrow("audit down");
+  });
+
+  it("decision 09-6: reads the reviewer's role:manage again after taking the role-administration lock", async () => {
+    tx.userRole.findUnique.mockResolvedValue({ id: "ur-1", userId: "u1" });
+
+    await confirmAccess("ur-1", { note: null }, ctx);
+
+    expect(lockMock).toHaveBeenCalledWith(tx, "tenant-a");
+    expect(authorityMock).toHaveBeenCalledWith(tx, "admin-1");
+    expect(authorityMock.mock.invocationCallOrder[0]!).toBeGreaterThan(lockMock.mock.invocationCallOrder[0]!);
+  });
+
+  it("decision 09-6: a reviewer who no longer holds role:manage is refused (403) and nothing is written", async () => {
+    tx.userRole.findUnique.mockResolvedValue({ id: "ur-1", userId: "u1" });
+    authorityMock.mockResolvedValue({ canAssignRoles: true, canManageRoles: false });
+
+    await expect(confirmAccess("ur-1", { note: null }, ctx)).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+    expect(writeAuditMock).not.toHaveBeenCalled();
   });
 });
 
