@@ -1,4 +1,4 @@
-import { reasonSchema, type PermissionScope } from "@hrms/shared";
+import { INVITABLE_ROLES, reasonSchema, type InvitableRole, type PermissionScope, type SettingsUser } from "@hrms/shared";
 /**
  * "UTC+5:30" for a zone at `now`. Daylight saving moves a zone's offset through the year, so the label
  * is for the moment it is read.
@@ -186,4 +186,33 @@ export function auditPath(filters: AuditFilters, page: number): string {
 export function auditExportPath(filters: AuditFilters): string {
   const query = auditParams(filters).toString();
   return query ? `/api/settings/audit/export?${query}` : "/api/settings/audit/export";
+}
+
+// Fix 09 — what the Users tab offers mirrors what the API allows. These are display rules only: the API decides,
+// from the live grants of the roles involved, and a refusal it sends back is shown as usual.
+
+/** Main roles whose standard role manages roles (Tenant Admin → Super Admin). Giving or taking one needs `role:manage`. */
+const ROLE_MANAGING_MAIN_ROLES: readonly InvitableRole[] = ["tenant_admin"];
+
+/** The main roles this admin may give, at invite or as a change: all of them with `role:manage`, else none that manage roles. */
+export function assignableMainRoles(canManageRoles: boolean): InvitableRole[] {
+  return INVITABLE_ROLES.filter((role) => canManageRoles || !ROLE_MANAGING_MAIN_ROLES.includes(role));
+}
+
+/**
+ * Whether to offer "Disable user" on this row. Needs `settings:manage`; someone holding a role that assigns roles
+ * (Organization Admin) also needs `role:assign`, and someone holding one that manages roles (Super Admin) needs
+ * `role:manage` — the same as taking those roles away.
+ */
+export function canDisableUser(
+  user: Pick<SettingsUser, "roles">,
+  authority: { canManageUsers: boolean; canAssignRoles: boolean; canManageRoles: boolean },
+): boolean {
+  if (!authority.canManageUsers) return false;
+  const codes = new Set(user.roles.map((chip) => chip.roleCode));
+  const managesRoles = codes.has("super_admin");
+  const assignsRoles = managesRoles || codes.has("organization_admin");
+  if (managesRoles && !authority.canManageRoles) return false;
+  if (assignsRoles && !authority.canAssignRoles) return false;
+  return true;
 }

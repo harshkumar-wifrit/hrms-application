@@ -337,7 +337,9 @@ describe("PLT-004 role administration", () => {
       const c = await createTenant();
       const only = (await createUser(c, Role.TenantAdmin)).user;
       // Super Admin alone holds settings:manage, so the acting admin here is a second login with a custom role carrying it.
-      const helperRole = await customRole(c, [["settings:manage", "all"]]);
+      // Since fix 09 a main-role change is role administration too, so the role also carries role:assign and role:manage
+      // (with settings:manage alone the change is now a 403 before the last-Super-Admin rule is reached).
+      const helperRole = await customRole(c, [["settings:manage", "all"], ["role:assign", "all"], ["role:manage", "all"]]);
       const helper = await bareUser(c);
       await give(c, helper.id, helperRole.id);
 

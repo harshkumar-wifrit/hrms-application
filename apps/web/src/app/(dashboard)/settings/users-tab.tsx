@@ -28,7 +28,7 @@ import { FailureView } from "./failure-view";
 import { InviteUserDialog } from "./invite-user-dialog";
 import { ManageRolesDialog } from "./manage-roles-dialog";
 import { RevokeSessionsDialog } from "./revoke-sessions-dialog";
-import { ALL_ROLES, matchesUser, roleFilterOptions, scopeTarget } from "./settings-format";
+import { ALL_ROLES, assignableMainRoles, canDisableUser, matchesUser, roleFilterOptions, scopeTarget } from "./settings-format";
 import { useApiResource } from "./use-api-resource";
 
 const STATUS_LABELS: Record<UserStatus, string> = {
@@ -95,6 +95,7 @@ function UserActions({
   isSelf,
   canManageUsers,
   canAssignRoles,
+  canDisable,
   onManageRoles,
   onDisable,
   onResend,
@@ -107,6 +108,8 @@ function UserActions({
   canManageUsers: boolean;
   /** `role:assign` — Manage roles. */
   canAssignRoles: boolean;
+  /** Whether this admin may disable this user (fix 09: someone who administers roles needs more than `settings:manage`). */
+  canDisable: boolean;
   onManageRoles: (user: SettingsUser) => void;
   onDisable: (user: SettingsUser) => void;
   onResend: (user: SettingsUser) => void;
@@ -136,7 +139,7 @@ function UserActions({
             {canManageUsers && user.mfaEnrolled && (
               <DropdownMenuItem onClick={() => onResetMfa(user)}>Reset two-factor authentication</DropdownMenuItem>
             )}
-            {canManageUsers && (
+            {canDisable && (
               <DropdownMenuItem variant="destructive" onClick={() => onDisable(user)}>
                 Disable user
               </DropdownMenuItem>
@@ -153,11 +156,14 @@ export function UsersTab({
   timeZone,
   canManageUsers,
   canAssignRoles,
+  canManageRoles,
 }: {
   currentUserId: string;
   timeZone: string;
   canManageUsers: boolean;
   canAssignRoles: boolean;
+  /** `role:manage` — needed to give or take a main role that manages roles, or to disable someone who does (fix 09). */
+  canManageRoles: boolean;
 }) {
   const { data, failure, reload } = useApiResource<SettingsUsersResponse>("/api/settings/users");
   const [search, setSearch] = useState("");
@@ -217,7 +223,8 @@ export function UsersTab({
           </SelectContent>
         </Select>
         <div className="grow" />
-        {canManageUsers && (
+        {/* An invite gives the new login a role, so it needs role:assign too (fix 09). */}
+        {canManageUsers && canAssignRoles && (
           <Button size="sm" onClick={() => setInviting(true)}>
             <MailPlus /> Invite user
           </Button>
@@ -249,6 +256,7 @@ export function UsersTab({
                       isSelf={isSelf}
                       canManageUsers={canManageUsers}
                       canAssignRoles={canAssignRoles}
+                      canDisable={canDisableUser(user, { canManageUsers, canAssignRoles, canManageRoles })}
                       onManageRoles={(target) => setManagingId(target.id)}
                       onDisable={setDisabling}
                       onResend={resendInvite}
@@ -313,6 +321,7 @@ export function UsersTab({
                           isSelf={isSelf}
                           canManageUsers={canManageUsers}
                           canAssignRoles={canAssignRoles}
+                          canDisable={canDisableUser(user, { canManageUsers, canAssignRoles, canManageRoles })}
                           onManageRoles={(target) => setManagingId(target.id)}
                           onDisable={setDisabling}
                           onResend={resendInvite}
@@ -334,11 +343,12 @@ export function UsersTab({
         accountant, say) does not need to be.
       </p>
 
-      {inviting && <InviteUserDialog onClose={() => setInviting(false)} onSaved={reload} />}
+      {inviting && <InviteUserDialog roleOptions={assignableMainRoles(canManageRoles)} onClose={() => setInviting(false)} onSaved={reload} />}
       {managing && (
         <ManageRolesDialog
           user={managing}
-          canChangeMainRole={canManageUsers}
+          canChangeMainRole={canManageUsers && canAssignRoles}
+          mainRoleOptions={assignableMainRoles(canManageRoles)}
           onClose={() => setManagingId(null)}
           onChanged={reload}
         />

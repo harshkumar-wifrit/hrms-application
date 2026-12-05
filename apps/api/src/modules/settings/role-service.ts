@@ -17,8 +17,11 @@ import { writeAudit, type AuditDiff } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
 import { notifyRoleChange } from "../../lib/notify/notify-role-change.js";
 import { isPermission, isTargetedScope, PERMISSIONS, type Scope } from "../../lib/access/rbac.js";
+import { resolveRoleAdminAuthority } from "../../lib/access/access.js";
 import {
   assertGrantsConflictFree,
+  assertMayAdministerRole,
+  assertMayManageRoles,
   assertNotLastSuperAdmin,
   assertUsersConflictFree,
   lockRoleAdministration,
@@ -29,17 +32,11 @@ import { isMfaMandatoryRole } from "../../lib/mfa/mandatory-roles.js";
 import { tenantPrisma, tenantTransaction } from "../../lib/tenant-scope.js";
 
 /**
- * `canManageRoles` is whether the actor holds `role:manage` (Super Admin). Someone who may only assign roles
- * (`role:assign`, Organization Admin) must not be able to hand out — or take away — a role that itself manages roles:
- * that would let them make themselves or an accomplice a Super Admin, which is exactly what the split between the
- * two permissions exists to prevent.
+ * Who is acting, in which tenant. What the actor may do in role administration is not carried here: every write
+ * below reads it again inside the role-administration lock (`resolveRoleAdminAuthority`, fix 09 and decision 09-6),
+ * so authority taken away by a write that committed first is never used.
  */
-export type RoleContext = { tenantId: string; actorUserId: string; canManageRoles: boolean };
-
-const MANAGES_ROLES_MESSAGE = "Only a Super Admin can give or take away a role that manages roles.";
-
-const grantsRoleManagement = (grants: readonly { permission: string; scope: string }[]): boolean =>
-  grants.some((grant) => grant.permission === "role:manage" && grant.scope !== "none");
+export type RoleContext = { tenantId: string; actorUserId: string };
 
 const roleNotFound = (): AppError => new AppError(404, "NOT_FOUND", "Role not found");
 const userNotFound = (): AppError => new AppError(404, "NOT_FOUND", "User not found");
@@ -190,6 +187,7 @@ export const assignRole = async (userId: string, input: AssignRoleInput, ctx: Ro
   try {
     return await tenantTransaction(async (tx) => {
       await lockRoleAdministration(tx, ctx.tenantId);
+      const authority = await resolveRoleAdminAuthority(tx, ctx.actorUserId);
 
       const user = await tx.user.findUnique({ where: { id: userId }, select: { id: true } });
       if (!user) throw userNotFound();
@@ -200,7 +198,7 @@ export const assignRole = async (userId: string, input: AssignRoleInput, ctx: Ro
       });
       if (!role) throw roleNotFound();
       if (role.status !== "active") throw fieldError("roleId", "That role is inactive");
-      if (!ctx.canManageRoles && grantsRoleManagement(role.grants)) throw new AppError(403, "FORBIDDEN", MANAGES_ROLES_MESSAGE);
+      assertMayAdministerRole(authority, role.grants);
 
       const targets = [
         ["scopeEntityId", input.scopeEntityId],
@@ -291,13 +289,14 @@ export const revokeRole = async (userId: string, userRoleId: string, input: Revo
 
   await tenantTransaction(async (tx) => {
     await lockRoleAdministration(tx, ctx.tenantId);
+    const authority = await resolveRoleAdminAuthority(tx, ctx.actorUserId);
 
     const current = await tx.userRole.findFirst({
       where: { id: userRoleId, userId },
       include: { role: { select: { id: true, code: true, name: true, grants: { select: { permission: true, scope: true } } } } },
     });
     if (!current) throw new AppError(404, "NOT_FOUND", "Role assignment not found");
-    if (!ctx.canManageRoles && grantsRoleManagement(current.role.grants)) throw new AppError(403, "FORBIDDEN", MANAGES_ROLES_MESSAGE);
+    assertMayAdministerRole(authority, current.role.grants);
 
     if (current.role.code === SUPER_ADMIN_ROLE_CODE) await assertNotLastSuperAdmin(tx, userId);
 
@@ -348,6 +347,7 @@ export const cloneRole = async (roleId: string, input: CloneRoleInput, ctx: Role
   try {
     return await tenantTransaction(async (tx) => {
       await lockRoleAdministration(tx, ctx.tenantId);
+      assertMayManageRoles(await resolveRoleAdminAuthority(tx, ctx.actorUserId));
 
       const source = await tx.roleDefinition.findUnique({
         where: { id: roleId },
@@ -421,6 +421,7 @@ export const cloneRole = async (roleId: string, input: CloneRoleInput, ctx: Role
 export const updateRoleGrants = async (roleId: string, input: UpdateRoleGrantsInput, ctx: RoleContext): Promise<TenantRole> => {
   return tenantTransaction(async (tx) => {
     await lockRoleAdministration(tx, ctx.tenantId);
+    assertMayManageRoles(await resolveRoleAdminAuthority(tx, ctx.actorUserId));
 
     const role = await tx.roleDefinition.findUnique({
       where: { id: roleId },
@@ -534,6 +535,7 @@ const changeRoleStatus = async (
 ): Promise<TenantRole> => {
   return tenantTransaction(async (tx) => {
     await lockRoleAdministration(tx, ctx.tenantId);
+    assertMayManageRoles(await resolveRoleAdminAuthority(tx, ctx.actorUserId));
 
     const role = await tx.roleDefinition.findUnique({
       where: { id: roleId },
@@ -591,6 +593,7 @@ const changeRoleStatus = async (
 export const setRoleRequiresMfa = async (roleId: string, input: SetRoleMfaInput, ctx: RoleContext): Promise<TenantRole> =>
   tenantTransaction(async (tx) => {
     await lockRoleAdministration(tx, ctx.tenantId);
+    assertMayManageRoles(await resolveRoleAdminAuthority(tx, ctx.actorUserId));
 
     const role = await tx.roleDefinition.findUnique({
       where: { id: roleId },

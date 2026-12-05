@@ -1,4 +1,4 @@
-import { buildAccess, type Access, type AccessAssignment, type Scope } from "./rbac.js";
+import { buildAccess, hasPermission, type Access, type AccessAssignment, type Scope } from "./rbac.js";
 import { tenantTransaction, type TenantTransactionClient } from "../tenant-scope.js";
 
 /**
@@ -50,3 +50,23 @@ export const resolveAccess = async (userId: string): Promise<Access> =>
     if (!user) return buildAccess({ userId, employeeId: null, assignments: [] });
     return loadAccess(tx, user);
   });
+
+/** What an actor may do in role administration: give and take roles (`role:assign`), and ones that manage roles (`role:manage`). */
+export type RoleAdminAuthority = { canAssignRoles: boolean; canManageRoles: boolean };
+
+/**
+ * The actor's role-administration authority, read again through `tx` — call it after `lockRoleAdministration`, so
+ * a revoke, role change or disable of the actor that committed while this request waited for the lock is seen
+ * (fix 09). The access `withTenant` resolved at the start of the request is not enough on its own: two admins
+ * acting on each other at once would otherwise each act on authority the other had just taken away. A login that
+ * is no longer active has none.
+ */
+export const resolveRoleAdminAuthority = async (
+  tx: Pick<TenantTransactionClient, "user" | "userRole" | "roleGrant">,
+  actorUserId: string,
+): Promise<RoleAdminAuthority> => {
+  const actor = await tx.user.findUnique({ where: { id: actorUserId }, select: { id: true, employeeId: true, status: true } });
+  if (!actor || actor.status !== "active") return { canAssignRoles: false, canManageRoles: false };
+  const access = await loadAccess(tx, actor);
+  return { canAssignRoles: hasPermission(access, "role:assign"), canManageRoles: hasPermission(access, "role:manage") };
+};

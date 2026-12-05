@@ -157,7 +157,7 @@ describeRoute({
   path: "/api/settings/users",
   operationId: "users.invite",
   summary: "Invite a user",
-  description: "Creates an `invited` login with an unusable placeholder password and emails the person a single-use link (valid 7 days) to choose their own. The email must be new across every company (400 on `email`).",
+  description: "Creates an `invited` login with an unusable placeholder password and emails the person a single-use link (valid 7 days) to choose their own. The email must be new across every company (400 on `email`). The invite gives the login a role, so it also needs `role:assign`, and `role:manage` for a role that manages roles (Tenant Admin) — 403 otherwise (fix 09).",
   tag: "users",
   guard: settingsGuard,
   request: { body: inviteUserSchema },
@@ -169,7 +169,9 @@ describeRoute({
   path: "/api/settings/users/:id/role",
   operationId: "users.changeRole",
   summary: "Change a user's primary role",
-  description: `Swaps the matching template role. ${reasonNote} You cannot change your own role (409), nor leave the tenant without an active Super Admin.`,
+  description:
+    `Swaps the matching template role. ${reasonNote} You cannot change your own role (409), nor leave the tenant without an active Super Admin (409). ` +
+    "Like assigning and revoking, it also needs `role:assign`, and `role:manage` when the old or the new role manages roles (Tenant Admin) — 403 otherwise, read from live grants (fix 09).",
   tag: "users",
   guard: settingsGuard,
   request: { params: { id: "The user's id" }, body: changeUserRoleSchema },
@@ -197,7 +199,9 @@ describeRoute({
   path: "/api/settings/users/:id/disable",
   operationId: "users.disable",
   summary: "Disable a user",
-  description: "Revokes every refresh token in the same transaction, and the user's live session ends on its next request. You cannot disable yourself (409).",
+  description:
+    "Revokes every refresh token in the same transaction, and the user's live session ends on its next request. You cannot disable yourself (409), nor the tenant's last active Super Admin (409). " +
+    "Someone who holds a role that assigns roles can only be disabled with `role:assign` as well, and someone who holds one that manages roles with `role:manage` — 403 otherwise (fix 09).",
   tag: "users",
   guard: settingsGuard,
   request: { params: { id: "The user's id" } },

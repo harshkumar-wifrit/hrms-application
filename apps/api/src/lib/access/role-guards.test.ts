@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { assertGrantsConflictFree, assertNotLastSuperAdmin, assertUsersConflictFree, lockRoleAdministration } from "./role-guards.js";
+import {
+  assertGrantsConflictFree,
+  assertMayAdministerRole,
+  assertMayDisableHolder,
+  assertMayManageRoles,
+  assertNotLastSuperAdmin,
+  assertUsersConflictFree,
+  grantsRoleManagement,
+  lockRoleAdministration,
+} from "./role-guards.js";
 
 const makeTx = () => ({
   userRole: { findMany: vi.fn(), count: vi.fn() },
@@ -110,7 +119,7 @@ describe("assertNotLastSuperAdmin", () => {
     });
   });
 
-  it("counts only other people, on an active role, whose login is not disabled", async () => {
+  it("fix 09: counts only other people, on an active role, whose login is active — an invited login cannot sign in either", async () => {
     const tx = makeTx();
     tx.userRole.count.mockResolvedValue(1);
 
@@ -119,7 +128,44 @@ describe("assertNotLastSuperAdmin", () => {
     expect(tx.userRole.count.mock.calls[0]?.[0].where).toEqual({
       userId: { not: "u1" },
       role: { code: "super_admin", status: "active" },
-      user: { status: { not: "disabled" } },
+      user: { status: "active" },
     });
+  });
+});
+
+describe("fix 09: who may administer which role", () => {
+  const SUPER_ADMIN = { canAssignRoles: true, canManageRoles: true };
+  const ORG_ADMIN = { canAssignRoles: true, canManageRoles: false };
+  const NEITHER = { canAssignRoles: false, canManageRoles: false };
+  const manages = [{ permission: "role:manage", scope: "all" }];
+  const assigns = [{ permission: "role:assign", scope: "all" }];
+  const plain = [{ permission: "employee:read", scope: "all" }];
+
+  it("grantsRoleManagement ignores a role:manage grant at scope none", () => {
+    expect(grantsRoleManagement(manages)).toBe(true);
+    expect(grantsRoleManagement([{ permission: "role:manage", scope: "none" }])).toBe(false);
+  });
+
+  it("assertMayAdministerRole: role:assign for any role, role:manage as well for a role that manages roles", () => {
+    expect(() => assertMayAdministerRole(NEITHER, plain)).toThrowError(expect.objectContaining({ status: 403, code: "FORBIDDEN" }));
+    expect(() => assertMayAdministerRole(ORG_ADMIN, plain)).not.toThrow();
+    expect(() => assertMayAdministerRole(ORG_ADMIN, assigns)).not.toThrow();
+    expect(() => assertMayAdministerRole(ORG_ADMIN, manages)).toThrowError(expect.objectContaining({ status: 403 }));
+    expect(() => assertMayAdministerRole(SUPER_ADMIN, manages)).not.toThrow();
+  });
+
+  it("decision 09-6 assertMayManageRoles: only role:manage passes — role:assign alone does not", () => {
+    expect(() => assertMayManageRoles(SUPER_ADMIN)).not.toThrow();
+    expect(() => assertMayManageRoles(ORG_ADMIN)).toThrowError(expect.objectContaining({ status: 403, code: "FORBIDDEN" }));
+    expect(() => assertMayManageRoles(NEITHER)).toThrowError(expect.objectContaining({ status: 403 }));
+  });
+
+  it("assertMayDisableHolder: anyone may be disabled on settings:manage unless they administer roles", () => {
+    expect(() => assertMayDisableHolder(NEITHER, plain)).not.toThrow();
+    expect(() => assertMayDisableHolder(NEITHER, [])).not.toThrow();
+    expect(() => assertMayDisableHolder(NEITHER, assigns)).toThrowError(expect.objectContaining({ status: 403 }));
+    expect(() => assertMayDisableHolder(ORG_ADMIN, assigns)).not.toThrow();
+    expect(() => assertMayDisableHolder(ORG_ADMIN, [...plain, ...manages])).toThrowError(expect.objectContaining({ status: 403 }));
+    expect(() => assertMayDisableHolder(SUPER_ADMIN, manages)).not.toThrow();
   });
 });

@@ -7,11 +7,63 @@
 import { AppError } from "../errors.js";
 import { assertNoSodConflict, findSodConflict, grantedPermissions, sodMessage } from "./sod.js";
 import type { TenantTransactionClient } from "../tenant-scope.js";
+import type { RoleAdminAuthority } from "./access.js";
 
 type Tx = Pick<TenantTransactionClient, "userRole" | "user" | "$executeRaw">;
 
 /** The code of the role the tenant's owners hold. Every tenant must keep at least one active holder. */
 export const SUPER_ADMIN_ROLE_CODE = "super_admin";
+
+type Grant = { permission: string; scope: string };
+
+export const ASSIGN_ROLES_MESSAGE = "You don't have permission to give or take away roles.";
+export const MANAGES_ROLES_MESSAGE = "Only a Super Admin can give or take away a role that manages roles.";
+
+const holds = (grants: readonly Grant[], permissions: readonly string[]): boolean =>
+  grants.some((grant) => permissions.includes(grant.permission) && grant.scope !== "none");
+
+/** Whether these grants include `role:manage` — the mark of a Super Admin or a copy of one. */
+export const grantsRoleManagement = (grants: readonly Grant[]): boolean => holds(grants, ["role:manage"]);
+
+/**
+ * Refuses (403) unless the actor may give — or take away — a role with these grants: `role:assign` for any role,
+ * and `role:manage` as well for a role that itself manages roles. Otherwise someone who may only assign roles
+ * could make themselves or an accomplice a Super Admin, which is what the split between the two permissions
+ * prevents. Every path that changes which roles a person holds uses this — assign, revoke, the main-role change
+ * and the role chosen at invite (fix 09) — with `authority` from `resolveRoleAdminAuthority` inside the lock.
+ */
+export const assertMayAdministerRole = (authority: RoleAdminAuthority, grants: readonly Grant[]): void => {
+  if (!authority.canAssignRoles) throw new AppError(403, "FORBIDDEN", ASSIGN_ROLES_MESSAGE);
+  if (!authority.canManageRoles && grantsRoleManagement(grants)) throw new AppError(403, "FORBIDDEN", MANAGES_ROLES_MESSAGE);
+};
+
+export const MANAGE_ROLES_MESSAGE = "You don't have permission to manage roles.";
+
+/**
+ * Refuses (403) unless the actor still holds `role:manage`: the permission the route guard checked, read again after
+ * `lockRoleAdministration` (decision 09-6). Editing, copying, (de)activating a role, changing its second-factor rule
+ * and confirming access in the review use it, so a Super Admin whose role was taken away by a write that committed
+ * while this request waited for the lock cannot finish one.
+ */
+export const assertMayManageRoles = (authority: RoleAdminAuthority): void => {
+  if (!authority.canManageRoles) throw new AppError(403, "FORBIDDEN", MANAGE_ROLES_MESSAGE);
+};
+
+/**
+ * Refuses (403) to disable someone who administers roles unless the actor could take those roles away from them:
+ * disabling a login removes everything it may do at once, so it needs at least the authority a revoke would. A
+ * person holding no role-administration grant is disabled on `settings:manage` alone, as before (fix 09).
+ * `heldGrants` are the grants of every active role the person holds.
+ */
+export const assertMayDisableHolder = (authority: RoleAdminAuthority, heldGrants: readonly Grant[]): void => {
+  if (!holds(heldGrants, ["role:assign", "role:manage"])) return;
+  if (!authority.canAssignRoles) {
+    throw new AppError(403, "FORBIDDEN", "You need permission to give and take away roles to disable someone who administers roles.");
+  }
+  if (!authority.canManageRoles && grantsRoleManagement(heldGrants)) {
+    throw new AppError(403, "FORBIDDEN", "Only a Super Admin can disable someone who manages roles.");
+  }
+};
 
 /**
  * Serialises role-administration writes within a tenant. Every check below is "read, then decide", so two
@@ -61,15 +113,17 @@ export const assertGrantsConflictFree = (grants: Iterable<{ permission: string; 
 };
 
 /**
- * Refuses (409) to take Super Admin from the last active login that holds it. A disabled login does not
- * count — it cannot sign in. `userId` is the person losing it.
+ * Refuses (409) to take Super Admin from the last active login that holds it — by revoking it, by changing the
+ * person's main role, or by disabling them. Only an `active` login counts: a disabled one cannot sign in, and
+ * neither can an invited one until they accept, which they may never do (fix 09; before it, an invited login
+ * counted). `userId` is the person losing it.
  */
 export const assertNotLastSuperAdmin = async (tx: Pick<Tx, "userRole">, userId: string): Promise<void> => {
   const others = await tx.userRole.count({
     where: {
       userId: { not: userId },
       role: { code: SUPER_ADMIN_ROLE_CODE, status: "active" },
-      user: { status: { not: "disabled" } },
+      user: { status: "active" },
     },
   });
   if (others === 0) {

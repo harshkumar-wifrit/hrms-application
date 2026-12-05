@@ -16,8 +16,16 @@ import { AppError } from "../../lib/errors.js";
 import { authScopeOf } from "../../lib/auth/auth-transaction.js";
 import { sendAuthLink } from "../../lib/auth/auth-notices.js";
 import { notifyRoleChange } from "../../lib/notify/notify-role-change.js";
-import { isPrimaryRole, swapPrimaryRole } from "../../lib/access/primary-role.js";
-import { assertNotLastSuperAdmin, assertUsersConflictFree, lockRoleAdministration } from "../../lib/access/role-guards.js";
+import { resolveRoleAdminAuthority, type RoleAdminAuthority } from "../../lib/access/access.js";
+import { isPrimaryRole, primaryRoleGrants, swapPrimaryRole } from "../../lib/access/primary-role.js";
+import {
+  assertMayAdministerRole,
+  assertMayDisableHolder,
+  assertNotLastSuperAdmin,
+  assertUsersConflictFree,
+  lockRoleAdministration,
+  SUPER_ADMIN_ROLE_CODE,
+} from "../../lib/access/role-guards.js";
 import { PRIMARY_ROLE_TEMPLATE } from "../../lib/access/role-templates.js";
 import { tenantPrisma, tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { buildRoleChips } from "./role-labels.js";
@@ -88,6 +96,19 @@ const EMAIL_TAKEN = "A login with this email already exists";
 /** Invite links an admin may send to one person per hour, resends included. */
 const MAX_INVITES_PER_HOUR = 5;
 
+/**
+ * Refuses (403) unless the actor may give or take away the template this primary role maps to — the same rule as
+ * assigning or revoking that role directly (fix 09). The grants are this tenant's live ones.
+ */
+const assertMayAdministerPrimaryRole = async (
+  tx: TenantTransactionClient,
+  tenantId: string,
+  authority: RoleAdminAuthority,
+  role: string,
+): Promise<void> => {
+  assertMayAdministerRole(authority, isPrimaryRole(role) ? await primaryRoleGrants(tx, tenantId, role) : []);
+};
+
 /** Runs inside the tenant context set up by withTenant — tenantPrisma scopes the query to it. */
 export const listUsers = async (): Promise<SettingsUser[]> => {
   const rows = await tenantPrisma.user.findMany({ include: USER_INCLUDE });
@@ -134,6 +155,12 @@ export const inviteUser = async (input: InviteUserInput, ctx: UserContext): Prom
 
   try {
     return await tenantTransaction(async (tx) => {
+      // An invite gives the new login a role, so it is role administration (fix 09): `role:assign`, and `role:manage`
+      // as well for a role that manages roles — otherwise a settings manager could invite a second Super Admin
+      // account of their own. Read inside the lock, so authority taken away a moment ago is not used.
+      await lockRoleAdministration(tx, ctx.tenantId);
+      await assertMayAdministerPrimaryRole(tx, ctx.tenantId, await resolveRoleAdminAuthority(tx, ctx.actorUserId), input.role);
+
       const clash = await tx.user.findFirst({ where: { email: { equals: input.email, mode: "insensitive" } } });
       if (clash) throw fieldError("email", EMAIL_TAKEN);
 
@@ -248,7 +275,9 @@ export const revokeUserSessions = async (id: string, ctx: UserContext): Promise<
  * the matching template role, which is what changes what they may do. Takes effect on their next request:
  * `withTenant` reads their roles from the database, not the token. An admin cannot change their own role,
  * the last Super Admin cannot be moved off Super Admin, and — like assigning a role — the result must not
- * let one person both halves of a segregation-of-duties pair.
+ * let one person both halves of a segregation-of-duties pair. The change takes one template away and gives
+ * another, so the actor needs the authority to do both — `role:assign`, plus `role:manage` when either role
+ * manages roles (fix 09) — read again inside the lock.
  */
 export const changeUserRole = async (id: string, input: ChangeUserRoleInput, ctx: UserContext): Promise<SettingsUser> => {
   if (id === ctx.actorUserId) {
@@ -257,12 +286,17 @@ export const changeUserRole = async (id: string, input: ChangeUserRoleInput, ctx
 
   return tenantTransaction(async (tx) => {
     await lockRoleAdministration(tx, ctx.tenantId);
+    const authority = await resolveRoleAdminAuthority(tx, ctx.actorUserId);
+    assertMayAdministerRole(authority, []);
 
     const current = await tx.user.findUnique({ where: { id }, include: USER_INCLUDE });
     if (!current) throw userNotFound();
 
     // Unchanged role is a no-op: no write, no audit row.
     if (current.role === input.role) return toSettingsUser(current, (await loadRoleChips(tx, [id])).get(id) ?? []);
+
+    await assertMayAdministerPrimaryRole(tx, ctx.tenantId, authority, current.role);
+    await assertMayAdministerPrimaryRole(tx, ctx.tenantId, authority, input.role);
 
     if (isPrimaryRole(current.role) && PRIMARY_ROLE_TEMPLATE[current.role] === "super_admin") {
       await assertNotLastSuperAdmin(tx, id);
@@ -305,6 +339,10 @@ export const changeUserRole = async (id: string, input: ChangeUserRoleInput, ctx
  * point: a disable that only blocked the next sign-in would leave an existing session working. After
  * this, `withTenant` refuses the user's access token immediately, the refresh endpoint refuses their
  * refresh token, and `/me` 401s — so their next request pushes them to /login.
+ *
+ * Disabling someone takes all their access at once, so it is guarded like taking their roles away (fix 09): under
+ * the role-administration lock, someone who administers roles can only be disabled by an actor who could revoke
+ * those roles, and the company's last active Super Admin cannot be disabled at all.
  */
 export const disableUser = async (id: string, ctx: UserContext): Promise<SettingsUser> => {
   if (id === ctx.actorUserId) {
@@ -312,10 +350,23 @@ export const disableUser = async (id: string, ctx: UserContext): Promise<Setting
   }
 
   return tenantTransaction(async (tx) => {
+    await lockRoleAdministration(tx, ctx.tenantId);
+
     const current = await tx.user.findUnique({ where: { id }, include: USER_INCLUDE });
     if (!current) throw userNotFound();
 
     if (current.status === UserStatus.Disabled) return toSettingsUser(current, (await loadRoleChips(tx, [id])).get(id) ?? []);
+
+    // Only active roles give anything, so only they make the person someone to protect.
+    const held = await tx.userRole.findMany({
+      where: { userId: id, role: { status: "active" } },
+      select: { role: { select: { code: true, grants: { select: { permission: true, scope: true } } } } },
+    });
+    assertMayDisableHolder(
+      await resolveRoleAdminAuthority(tx, ctx.actorUserId),
+      held.flatMap((row) => row.role.grants),
+    );
+    if (held.some((row) => row.role.code === SUPER_ADMIN_ROLE_CODE)) await assertNotLastSuperAdmin(tx, id);
 
     const updated = await tx.user.update({
       where: { id },
