@@ -105,14 +105,18 @@ export function ChoiceSelect<T extends string>({
 export function PersonalSheet({
   employeeId,
   personal,
+  mobile,
   onClose,
   onSaved,
 }: {
   employeeId: string;
   personal: EmployeePersonal;
+  /** The directory's mobile number, saved with this section (EMP-006 duplicate check applies). */
+  mobile: string | null;
   onClose: () => void;
   onSaved: (item: EmployeeDetail) => void;
 }) {
+  const [phone, setPhone] = useState(mobile ?? "");
   const [dateOfBirth, setDateOfBirth] = useState(personal.dateOfBirth ?? "");
   const [gender, setGender] = useState<EmployeePersonal["gender"] | "">(personal.gender ?? "");
   const [personalEmail, setPersonalEmail] = useState(personal.personalEmail ?? "");
@@ -132,6 +136,7 @@ export function PersonalSheet({
     const input: EmployeePersonalFormInput = {
       dateOfBirth,
       gender: gender || null,
+      phone,
       personalEmail,
       maritalStatus: maritalStatus || null,
       nationality,
@@ -173,6 +178,15 @@ export function PersonalSheet({
           <Input id="nationality" value={nationality} onChange={(event) => setNationality(event.target.value)} />
         </Field>
       </div>
+      <Field id="mobile" label="Mobile" error={fieldErrors.phone} optional>
+        <Input
+          id="mobile"
+          value={phone}
+          onChange={(event) => setPhone(event.target.value)}
+          placeholder="+91 98450 12345"
+          aria-invalid={Boolean(fieldErrors.phone)}
+        />
+      </Field>
       <Field id="personal-email" label="Personal email" error={fieldErrors.personalEmail} optional>
         <Input
           id="personal-email"

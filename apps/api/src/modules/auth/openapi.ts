@@ -8,6 +8,7 @@ import {
   loginSchema,
   mfaConfirmSchema,
   mfaProofSchema,
+  mfaSetupSchema,
   mfaVerifySchema,
   resetPasswordSchema,
 } from "./schema.js";
@@ -25,7 +26,10 @@ const sessionIdentity = {
   role: z.string().describe("The primary role label (landing page, display). Grants nothing: authority is read from the database on every request."),
   status: z.string(),
   tenantId: z.string().nullable(),
-  employeeId: z.string().nullable(),
+  owner: z
+    .boolean()
+    .describe("The organization owner — the company's initial Super Admin (decision OWN-1). Not an employee: `employeeId`, `employeeName` and `employeeCode` are always null for the owner. Display only."),
+  employeeId: z.string().nullable().describe("The employee record behind the login; null for a login with none, the organization owner included."),
   employeeName: z.string().nullable(),
   employeeCode: z.string().nullable(),
   mfa: sessionMfa,
@@ -261,7 +265,7 @@ describeRoute({
   responses: {
     200: {
       description: "Status.",
-      schema: z.object({ enrolled: z.boolean(), confirmedAt: isoTimestamp.nullable(), required: z.boolean(), recoveryCodesRemaining: z.number().int() }),
+      schema: z.object({ enrolled: z.boolean(), confirmedAt: isoTimestamp.nullable(), required: z.boolean(), recoveryCodesRemaining: z.number().int(), canTurnOff: z.boolean().describe("False for the organization owner (OWN-16), who replaces the factor instead.") }),
     },
   },
 });
@@ -273,10 +277,19 @@ describeRoute({
   summary: "Start setting up an authenticator app",
   description:
     "Generates a secret (replacing an unconfirmed earlier one) and returns it as a QR code and as the key to type in. " +
-    "Nothing is active until `confirm` succeeds. Refused (409) while a factor is already on. The secret is returned here and nowhere else. Rate limited per user.",
+    "Nothing is active until `confirm` succeeds. The secret is returned here and nowhere else. Rate limited per user. " +
+    "With an empty body this is a first set-up, refused (409) while a factor is already on. " +
+    "To REPLACE the authenticator that is on (decision OWN-16), send your password and a code or recovery code: the new secret is not stored, " +
+    "it comes back sealed in `replacementToken` (10 minutes), and the old factor keeps working until `confirm` swaps them — the account is never without a factor.",
   tag: "auth",
   guard: { kind: "session" },
-  responses: { 200: { description: "The secret to scan or type.", schema: z.object({ secret: z.string(), otpauthUri: z.string(), qrDataUrl: z.string() }) } },
+  request: { body: mfaSetupSchema, fieldExamples: { code: "123456", recoveryCode: undefined } },
+  responses: {
+    200: {
+      description: "The secret to scan or type.",
+      schema: z.object({ secret: z.string(), otpauthUri: z.string(), qrDataUrl: z.string(), replacementToken: z.string().optional() }),
+    },
+  },
   errors: [409, 429],
 });
 
@@ -286,7 +299,9 @@ describeRoute({
   operationId: "auth.mfaConfirm",
   summary: "Confirm set-up with the first code",
   description:
-    "A wrong code (400 on `code`) leaves the factor unconfirmed. The right one turns it on, audits `mfa.enable`, notifies you and returns the 10 recovery codes — the only time they are shown. Rate limited per user.",
+    "A wrong code (400 on `code`) leaves the factor unconfirmed. The right one turns it on, audits `mfa.enable`, notifies you and returns the 10 recovery codes — the only time they are shown. Rate limited per user. " +
+    "With the `replacementToken` from a replacement set-up, the first code from the NEW app swaps it in for the old one (audited `mfa.replace`) and returns new recovery codes; " +
+    "an expired or already-used token, or a factor that changed meanwhile, is a 409.",
   tag: "auth",
   guard: { kind: "session" },
   request: { body: mfaConfirmSchema, fieldExamples: { code: "123456" } },
@@ -300,7 +315,8 @@ describeRoute({
   operationId: "auth.mfaDisable",
   summary: "Turn two-factor authentication off",
   description:
-    "Needs your password AND a valid code (or a recovery code). A required role still needs a factor afterwards: you will be held to the set-up page. Audits `mfa.disable` and notifies you. Rate limited per user.",
+    "Needs your password AND a valid code (or a recovery code). A required role still needs a factor afterwards: you will be held to the set-up page. Audits `mfa.disable` and notifies you. Rate limited per user. " +
+    "Refused (409) for the organization owner (decision OWN-16), whose factor must stay on: the owner replaces it through `setup` with proof instead.",
   tag: "auth",
   guard: { kind: "session" },
   request: { body: mfaProofSchema, fieldExamples: { code: "123456", recoveryCode: undefined } },

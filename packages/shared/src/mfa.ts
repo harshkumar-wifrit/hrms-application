@@ -44,8 +44,11 @@ export const mfaVerifySchema = z
   .refine(exactlyOneProof, NEEDS_ONE_PROOF);
 export type MfaVerifyInput = z.infer<typeof mfaVerifySchema>;
 
-/** The first valid code that turns set-up into an active factor. */
-export const mfaConfirmSchema = z.object({ code: totpCodeSchema });
+/**
+ * The first valid code that turns set-up into an active factor. With `replacementToken` (from a replacement set-up, see
+ * `mfaSetupSchema`), the same code instead swaps the new authenticator in for the old one in a single step.
+ */
+export const mfaConfirmSchema = z.object({ code: totpCodeSchema, replacementToken: z.string().min(1).max(4000).optional() });
 export type MfaConfirmInput = z.infer<typeof mfaConfirmSchema>;
 
 /** Turning it off, or replacing the recovery codes: the password AND a code, so a stolen session alone cannot. */
@@ -58,6 +61,20 @@ export const mfaProofSchema = z
   .refine(exactlyOneProof, NEEDS_ONE_PROOF);
 export type MfaProofInput = z.infer<typeof mfaProofSchema>;
 
+/**
+ * `POST /api/auth/mfa/setup`. Empty for a first set-up. To REPLACE an authenticator that is on (a new phone, a lost one),
+ * the password and a code or recovery code, exactly as for `mfaProofSchema`: the old factor keeps working until the new
+ * one is confirmed, so there is never a moment when the password alone would let someone else enrol.
+ */
+export const mfaSetupSchema = z
+  .object({
+    password: z.string().min(1, "Enter your password").max(1000).optional(),
+    code: totpCodeSchema.optional(),
+    recoveryCode: recoveryCodeSchema.optional(),
+  })
+  .refine((value) => (value.password === undefined ? value.code === undefined && value.recoveryCode === undefined : exactlyOneProof(value)), NEEDS_ONE_PROOF);
+export type MfaSetupInput = z.infer<typeof mfaSetupSchema>;
+
 /** An administrator removing a locked-out person's factor. */
 export const mfaResetSchema = z.object({ reason: reasonSchema });
 export type MfaResetInput = z.infer<typeof mfaResetSchema>;
@@ -69,6 +86,8 @@ export type MfaStatus = {
   /** Their roles (or, for a platform admin, their account) require a factor. */
   required: boolean;
   recoveryCodesRemaining: number;
+  /** False for the organization owner (decision OWN-16): their factor stays on; they replace it instead. */
+  canTurnOff: boolean;
 };
 
 /** `POST /api/auth/mfa/setup` — shown once, to the person setting up. The secret is not kept anywhere they can read it again. */
@@ -78,6 +97,8 @@ export type MfaSetupResponse = {
   otpauthUri: string;
   /** A PNG data URL of the QR code. */
   qrDataUrl: string;
+  /** Replacement only: pass it back to `confirm` with the first code from the new app. Expires in 10 minutes. */
+  replacementToken?: string;
 };
 
 /** The recovery codes, in the one response that ever carries them. */

@@ -110,6 +110,11 @@ export type SettingsUser = {
   roles: UserRoleChip[];
   /** Has a second factor on (spec 32). Only the users list fills it. */
   mfaEnrolled?: boolean;
+  /**
+   * May the viewer change this person's roles, permissions, sessions and sign-in (PLT-004: a protected administrator needs
+   * authority over them). Only the users list fills it; the API refuses the write whatever the screen shows.
+   */
+  canAdminister?: boolean;
 };
 
 export type SettingsUsersResponse = { items: SettingsUser[] };

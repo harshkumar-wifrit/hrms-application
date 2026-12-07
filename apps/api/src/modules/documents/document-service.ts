@@ -37,6 +37,7 @@ import { documentStorageKey, getStorageProvider } from "../../lib/storage/storag
 import { tenantPrisma, tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { canSeeType, canUploadType, reachesAtAll, reachOf, sensitiveAccessFor, type Reach, type SensitiveAccess } from "./document-access.js";
 import { DOCUMENT_SCAN_JOB_TYPE } from "./document-type-defaults.js";
+import { assertMayChangeEmployeeAccount } from "../../lib/access/target-protection.js";
 
 export type DocumentContext = { tenantId: string; actorUserId: string; access: Access };
 
@@ -309,6 +310,9 @@ export const requestUpload = async (input: DocumentUploadRequest, ctx: DocumentC
   const storage = getStorageProvider();
 
   const row = await tenantTransaction(async (tx) => {
+    // PLT-004 / decision OWN-1: a protected administrator's record (and the owner's legacy record) is changed only by
+    // someone with authority over them; a person's own documents are theirs to upload.
+    if (input.employeeId !== ctx.access.employeeId) await assertMayChangeEmployeeAccount(tx, ctx, input.employeeId, "change the documents of");
     const created = await tx.document.create({
       data: {
         tenantId: ctx.tenantId,
@@ -430,6 +434,8 @@ export const removeDocument = async (id: string, input: DocumentRemoveInput, ctx
   if (!reach.manage.broad) throw new AppError(403, "FORBIDDEN", "You can't remove documents");
 
   const updated = await tenantTransaction(async (tx) => {
+    // PLT-004 / decision OWN-1: as for an upload, removing a document changes the record.
+    if (row.employeeId !== ctx.access.employeeId) await assertMayChangeEmployeeAccount(tx, ctx, row.employeeId, "change the documents of");
     const moved = await tx.document.updateMany({
       where: { id, status: { not: "removed" } },
       data: { status: "removed", removedBy: ctx.actorUserId, removedAt: new Date(), removeReason: input.reason },

@@ -37,6 +37,12 @@ vi.mock("../../lib/tenant-scope.js", () => ({
   tenantTransaction: (callback: (client: unknown) => unknown) => tenantPrismaMock.$transaction(callback),
 }));
 vi.mock("../../lib/audit.js", () => ({ writeAudit: writeAuditMock }));
+// Spec 78 §10: override revalidation runs inside these writes; it is tested in user-permission-service.test.ts and
+// user-permissions.int.test.ts. Here nobody holds an override, so it revokes nothing.
+vi.mock("./override-revalidation.js", () => ({
+  beginOverrideRevalidation: async (_tx: unknown, tenantId: string) => ({ tenantId, userIds: [], snapshot: null }),
+  finishOverrideRevalidation: async () => [],
+}));
 vi.mock("../../lib/notify/notify-role-change.js", () => ({ notifyRoleChange: notifyMock }));
 // The pure conflict check on a role's own grants runs for real; the checks that read other rows are stubbed
 // here and exercised against their own mocked reads in role-guards.test.ts.
@@ -49,6 +55,9 @@ vi.mock("../../lib/access/role-guards.js", async (importOriginal) => ({
 
 // The actor's live authority (fix 09) is read from the database inside the lock; here it is whatever a test says.
 vi.mock("../../lib/access/access.js", () => ({ resolveRoleAdminAuthority: authorityMock }));
+// PLT-004: the target's own protection reads the target's effective access (roles and overrides). It has its own unit
+// tests (target-protection.test.ts) and runs against real Postgres (target-protection.int.test.ts); here it is a no-op.
+vi.mock("../../lib/access/target-protection.js", () => ({ assertMayAdministerUserRoles: async () => undefined }));
 
 import { Prisma } from "../../generated/prisma/client.js";
 import { PERMISSIONS } from "../../lib/access/rbac.js";

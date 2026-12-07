@@ -13,5 +13,12 @@ export default async function JoiningRoute() {
       </div>
     );
   }
+  if (result.session.user.owner) {
+    return (
+      <div className="py-12">
+        <ForbiddenState variant="employees-only" />
+      </div>
+    );
+  }
   return <JoiningForm />;
 }

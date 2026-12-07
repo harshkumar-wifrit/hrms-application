@@ -1,17 +1,19 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, CalendarPlus, Copy } from "lucide-react";
+import { AlertTriangle, CalendarPlus, Copy, Download, FileDown, Upload } from "lucide-react";
 import type { HolidayCalendarListResponse, HolidayCalendarSummary } from "@hrms/shared";
 import { EmptyState, ErrorState, ForbiddenState, LoadingState } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useApiResource } from "@/app/(dashboard)/settings/use-api-resource";
 import { holidayYearOptions } from "@/lib/holiday-format";
 import { CalendarDetail } from "./calendar-detail";
-import { CopyCalendarDialog, CreateCalendarDialog } from "./calendar-dialogs";
+import { CopyCalendarDialog, CreateCalendarDialog, ExportCalendarDialog, ImportCalendarDialog } from "./calendar-dialogs";
+import { downloadHolidayCsv, holidayExportPath, holidayTemplatePath } from "./holiday-files";
 import { EligibilityCard } from "./eligibility-card";
 import type { HolidayOptions } from "./holiday-types";
 
@@ -38,19 +40,27 @@ function YearCalendars({ year, years, onYear, options }: { year: number; years: 
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [copying, setCopying] = useState<HolidayCalendarSummary | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [openImport, setOpenImport] = useState(false);
 
   if (selected) {
     return (
       <CalendarDetail
         calendarId={selected}
         options={options}
+        openImport={openImport}
         onBack={() => {
           setSelected(null);
+          setOpenImport(false);
           list.reload();
         }}
       />
     );
   }
+
+  const items = list.data?.items ?? [];
+  const exportCalendar = (calendar: HolidayCalendarSummary) => downloadHolidayCsv(holidayExportPath(calendar.id), `${calendar.name} exported`);
 
   return (
     <section className="flex flex-col gap-4" aria-labelledby="holiday-calendars-heading">
@@ -75,9 +85,30 @@ function YearCalendars({ year, years, onYear, options }: { year: number; years: 
             ))}
           </select>
         </div>
-        <Button onClick={() => setCreating(true)}>
-          <CalendarPlus /> New calendar
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => setCreating(true)}>
+            <CalendarPlus /> New calendar
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="outline" />}>
+              <FileDown /> Download template
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => void downloadHolidayCsv(holidayTemplatePath(year, "blank"), `Blank template for ${year} downloaded`)}>
+                Blank template
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void downloadHolidayCsv(holidayTemplatePath(year, "sample"), `Illustrative sample for ${year} downloaded`)}>
+                Sample CSV (illustrative)
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button variant="outline" onClick={() => setImporting(true)} disabled={!list.data}>
+            <Upload /> Import calendar
+          </Button>
+          <Button variant="outline" onClick={() => setExporting(true)} disabled={items.length === 0} title={items.length === 0 ? `No calendars for ${year} to export` : undefined}>
+            <Download /> Export calendar
+          </Button>
+        </div>
       </div>
 
       {list.failure?.kind === "forbidden" && <ForbiddenState />}
@@ -135,6 +166,9 @@ function YearCalendars({ year, years, onYear, options }: { year: number; years: 
                       <Button size="sm" variant="ghost" onClick={() => setCopying(calendar)} aria-label={`Copy ${calendar.name} to another year`}>
                         <Copy /> Copy
                       </Button>
+                      <Button size="sm" variant="ghost" onClick={() => void exportCalendar(calendar)} aria-label={`Export ${calendar.name} as CSV`}>
+                        <Download /> Export
+                      </Button>
                     </div>
                   </TableCell>
                 </TableRow>
@@ -154,6 +188,19 @@ function YearCalendars({ year, years, onYear, options }: { year: number; years: 
           }}
         />
       )}
+      {importing && (
+        <ImportCalendarDialog
+          year={year}
+          drafts={items.filter((c) => c.status === "draft")}
+          onClose={() => setImporting(false)}
+          onChosen={(id) => {
+            setImporting(false);
+            setOpenImport(true);
+            setSelected(id);
+          }}
+        />
+      )}
+      {exporting && <ExportCalendarDialog calendars={items} onClose={() => setExporting(false)} onExport={exportCalendar} />}
       {copying && (
         <CopyCalendarDialog
           source={copying}

@@ -9,7 +9,7 @@ import { assertNoSodConflict, findSodConflict, grantedPermissions, sodMessage } 
 import type { TenantTransactionClient } from "../tenant-scope.js";
 import type { RoleAdminAuthority } from "./access.js";
 
-type Tx = Pick<TenantTransactionClient, "userRole" | "user" | "$executeRaw">;
+type Tx = Pick<TenantTransactionClient, "userRole" | "user" | "userPermissionOverride" | "$executeRaw">;
 
 /** The code of the role the tenant's owners hold. Every tenant must keep at least one active holder. */
 export const SUPER_ADMIN_ROLE_CODE = "super_admin";
@@ -17,13 +17,42 @@ export const SUPER_ADMIN_ROLE_CODE = "super_admin";
 type Grant = { permission: string; scope: string };
 
 export const ASSIGN_ROLES_MESSAGE = "You don't have permission to give or take away roles.";
-export const MANAGES_ROLES_MESSAGE = "Only a Super Admin can give or take away a role that manages roles.";
+export const MANAGES_ROLES_MESSAGE = "Only a Super Admin can give or take away a role that manages roles or settings.";
+
+/**
+ * The permissions that administer roles or security settings. Holding any one (from a role or an individual Allow)
+ * makes a person a PROTECTED administrator: ordinary HR permissions never change their record, roster or roles.
+ */
+export const ADMINISTRATIVE_PERMISSIONS = ["role:assign", "role:manage", "settings:manage"] as const;
+
+/**
+ * The permissions that make a role one that manages roles: `role:manage` (a Super Admin or a copy of one) and
+ * `settings:manage`, which the templates give only to Super Admin ("the Settings screens stay Super Admin's").
+ */
+const ROLE_MANAGING_PERMISSIONS = ["role:manage", "settings:manage"] as const;
 
 const holds = (grants: readonly Grant[], permissions: readonly string[]): boolean =>
   grants.some((grant) => permissions.includes(grant.permission) && grant.scope !== "none");
 
-/** Whether these grants include `role:manage` — the mark of a Super Admin or a copy of one. */
-export const grantsRoleManagement = (grants: readonly Grant[]): boolean => holds(grants, ["role:manage"]);
+/** Whether these grants include a role-managing permission — the mark of a Super Admin or a copy of one. */
+export const grantsRoleManagement = (grants: readonly Grant[]): boolean => holds(grants, ROLE_MANAGING_PERMISSIONS);
+
+/** Whether these grants make the person a protected administrator (see `ADMINISTRATIVE_PERMISSIONS`). */
+export const grantsAdministration = (grants: readonly Grant[]): boolean => holds(grants, ADMINISTRATIVE_PERMISSIONS);
+
+/**
+ * Why the actor may not act on a protected administrator (decision D-78-4, extended by PLT-004 to records, rosters and
+ * roles), or null when they may. Someone who administers roles or security settings may be changed only by an actor
+ * who could take those administrative roles away from them: role:assign, and role:manage for a person who manages roles.
+ * `heldGrants` are the target's effective grants (roles plus individual Allows, Denies removed). `action` reads into the
+ * message: "change the record of", "assign shifts to", ... Every protected-account check uses this one function.
+ */
+export const administratorRefusal = (authority: RoleAdminAuthority, heldGrants: readonly Grant[], action: string): string | null => {
+  if (!grantsAdministration(heldGrants)) return null;
+  if (!authority.canAssignRoles) return `You need permission to give and take away roles to ${action} someone who administers roles.`;
+  if (!authority.canManageRoles && grantsRoleManagement(heldGrants)) return `Only a Super Admin can ${action} someone who manages roles.`;
+  return null;
+};
 
 /**
  * Refuses (403) unless the actor may give — or take away — a role with these grants: `role:assign` for any role,
@@ -80,7 +109,9 @@ const userLabel = (user: { name: string | null; email: string; employee: { name:
 
 /**
  * Refuses (409) if any of these users now holds both halves of a segregation-of-duties pair across all of
- * their active roles. `named` adds who, for a role edit that touches many people at once.
+ * their active roles AND their active individual Allows (spec 78 §12, RBAC-OVR-1). Denies are deliberately not
+ * subtracted: a Deny never cures a conflict, so it cannot be used to hide one. `named` adds who, for a role edit that
+ * touches many people at once.
  */
 export const assertUsersConflictFree = async (tx: Tx, userIds: readonly string[], options: { named?: boolean } = {}): Promise<void> => {
   if (userIds.length === 0) return;
@@ -89,12 +120,21 @@ export const assertUsersConflictFree = async (tx: Tx, userIds: readonly string[]
     where: { userId: { in: [...userIds] }, role: { status: "active" } },
     select: { userId: true, role: { select: { grants: { select: { permission: true, scope: true } } } } },
   });
+  const allows = await tx.userPermissionOverride.findMany({
+    where: { userId: { in: [...userIds] }, revokedAt: null, effect: "allow" },
+    select: { userId: true, permission: true, scope: true },
+  });
 
   const byUser = new Map<string, { permission: string; scope: string }[]>();
   for (const row of held) {
     const grants = byUser.get(row.userId) ?? [];
     grants.push(...row.role.grants);
     byUser.set(row.userId, grants);
+  }
+  for (const allow of allows) {
+    const grants = byUser.get(allow.userId) ?? [];
+    grants.push({ permission: allow.permission, scope: allow.scope ?? "none" });
+    byUser.set(allow.userId, grants);
   }
 
   for (const [userId, grants] of byUser) {

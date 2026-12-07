@@ -9,6 +9,7 @@ export const MFA_NOTICES = {
   enabled: "Two-factor authentication was turned on for your account.",
   disabled: "Two-factor authentication was turned off for your account.",
   recoveryCodesReplaced: "The recovery codes for your account were replaced. The old ones no longer work.",
+  replaced: "The authenticator app for your account was replaced. The old app and the old recovery codes no longer work.",
   resetByAdmin: "An administrator reset two-factor authentication on your account. You will be asked to set it up again.",
   recoveryCodeUsed: (remaining: number): string =>
     `A recovery code was used to sign in to your account. ${remaining} ${remaining === 1 ? "code is" : "codes are"} left. If this was not you, change your password and contact your administrator.`,

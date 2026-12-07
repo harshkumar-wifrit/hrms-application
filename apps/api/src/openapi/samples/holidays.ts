@@ -1,6 +1,7 @@
 // Holiday calendars (spec 48). The company's calendars are its own configuration: the dates and names below are
 // fictional examples for the synthetic company in world.ts, not anyone's holiday policy.
 import type { ResponseSample } from "../response-samples.js";
+import { CSV_BOM, csvRow } from "../../lib/csv.js";
 import { apiError } from "./errors.js";
 import { BRANCHES, DEPARTMENTS, DESIGNATIONS, LEGAL_ENTITIES, PEOPLE, TODAY, cuid } from "./world.js";
 
@@ -110,13 +111,29 @@ export const HOLIDAY_SAMPLES: Record<string, Record<string, ResponseSample>> = {
           value: {
             calendarId: NOIDA_2027, totalRows: 4, validRows: 2, invalidRows: 2, rows: csvRows,
             issues: [
-              { rowNumber: 4, column: "date", message: "\"2027-02-30\" is not a real date as YYYY-MM-DD" },
+              { rowNumber: 4, column: "date", message: "\"2027-02-30\" is not a valid date. Use YYYY-MM-DD (2027-01-26) or DD-MM-YYYY (26-01-2027)" },
               { rowNumber: 5, column: "date", message: "Duplicate: row 2 already has 26 Jan 2027" },
             ],
             warnings: [], fingerprint: "c2FtcGxlLXByZXZpZXctd2l0aC1yb3ctZXJyb3JzLTI",
           },
         },
       },
+    },
+  },
+  "holidays.importTemplate": {
+    200: {
+      example:
+        CSV_BOM +
+        csvRow(["date", "name", "kind", "note"]) +
+        csvRow(["2027-01-26", "Republic Day", "mandatory", null]) +
+        csvRow(["2027-08-15", "Independence Day", "mandatory", null]) +
+        csvRow(["2027-10-02", "Gandhi Jayanti", "mandatory", null]) +
+        csvRow(["2027-12-25", "Christmas", "optional", null]),
+    },
+  },
+  "holidays.exportCalendar": {
+    200: {
+      example: CSV_BOM + csvRow(["date", "name", "kind", "note"]) + holidays.map((h) => csvRow([h.date, h.name, h.kind, h.note])).join(""),
     },
   },
   "holidays.confirmImport": {

@@ -8,7 +8,10 @@ const { enqueueMock, loadAccessMock, canReachMock, tenantContext } = vi.hoisted(
 }));
 
 vi.mock("../../jobs/enqueue.js", () => ({ enqueue: enqueueMock }));
-vi.mock("../access/access.js", () => ({ loadAccess: loadAccessMock }));
+// Spec 78 §11: `resolveUsersWithPermission` adds individual Allow holders and keeps only effective holders.
+const allowHolderIdsMock = vi.hoisted(() => vi.fn(async (): Promise<string[]> => []));
+const keepEffectiveHoldersMock = vi.hoisted(() => vi.fn(async (_client: unknown, ids: readonly string[]): Promise<string[]> => [...ids]));
+vi.mock("../access/access.js", () => ({ loadAccess: loadAccessMock, allowHolderIds: allowHolderIdsMock, keepEffectiveHolders: keepEffectiveHoldersMock }));
 vi.mock("../access/scope.js", () => ({ canReachEmployee: canReachMock }));
 vi.mock("../tenant-scope.js", () => ({ getTenantContext: () => tenantContext.current }));
 
@@ -329,8 +332,10 @@ describe("notify: the tenant's template override (NTF-001)", () => {
 describe("resolveUsersWithPermission", () => {
   it("asks for active users holding an active role that grants the permission at any scope, once each", async () => {
     const userRole = { findMany: vi.fn(async () => [{ userId: "u-1" }, { userId: "u-2" }, { userId: "u-1" }]) };
+    // Decision OWN-1: no owner recorded here.
+    const tenant = { findUnique: vi.fn(async () => null) };
 
-    expect(await resolveUsersWithPermission({ userRole } as never, "settings:manage")).toEqual(["u-1", "u-2"]);
+    expect(await resolveUsersWithPermission({ userRole, tenant } as never, "settings:manage")).toEqual(["u-1", "u-2"]);
     expect(userRole.findMany).toHaveBeenCalledWith({
       where: {
         role: { status: "active", grants: { some: { permission: "settings:manage", scope: { not: "none" } } } },
@@ -338,6 +343,37 @@ describe("resolveUsersWithPermission", () => {
       },
       select: { userId: true },
     });
+    expect(allowHolderIdsMock).toHaveBeenCalledWith({ userRole, tenant }, "settings:manage");
+    expect(keepEffectiveHoldersMock).toHaveBeenCalledWith({ userRole, tenant }, ["u-1", "u-2"], expect.any(Function));
+  });
+
+  it("spec 78 §11: adds active individual Allow holders and drops anyone the effective check rejects (an individual Deny)", async () => {
+    const userRole = { findMany: vi.fn(async () => [{ userId: "u-1" }, { userId: "u-denied" }]) };
+    const user = { findMany: vi.fn(async () => [{ id: "u-allowed" }]) };
+    allowHolderIdsMock.mockResolvedValueOnce(["u-allowed", "u-disabled"]);
+    keepEffectiveHoldersMock.mockImplementationOnce(async (_client, ids) => ids.filter((id) => id !== "u-denied"));
+
+    const tenant = { findUnique: vi.fn(async () => null) };
+    expect(await resolveUsersWithPermission({ userRole, user, tenant } as never, "settings:manage")).toEqual(["u-1", "u-allowed"]);
+    expect(user.findMany).toHaveBeenCalledWith({ where: { id: { in: ["u-allowed", "u-disabled"] }, status: { not: "disabled" } }, select: { id: true } });
+  });
+
+  it("OWN-1: adds the organization owner, who holds every owner permission through ownership rather than a role", async () => {
+    const userRole = { findMany: vi.fn(async () => [{ userId: "u-1" }]) };
+    const user = { findMany: vi.fn(async () => []), findFirst: vi.fn(async () => ({ id: "u-owner" })) };
+    const tenant = { findUnique: vi.fn(async () => ({ ownerUserId: "u-owner" })) };
+
+    expect(await resolveUsersWithPermission({ userRole, user, tenant } as never, "resignation:manage")).toEqual(["u-1", "u-owner"]);
+    expect(tenant.findUnique).toHaveBeenCalledWith({ where: { id: "tenant-a" }, select: { ownerUserId: true } });
+    expect(user.findFirst).toHaveBeenCalledWith({ where: { id: "u-owner", status: { not: "disabled" } }, select: { id: true } });
+  });
+
+  it("OWN-1: does not add the owner for personal self-service, which the owner does not hold", async () => {
+    const userRole = { findMany: vi.fn(async () => [{ userId: "u-1" }]) };
+    const tenant = { findUnique: vi.fn(async () => ({ ownerUserId: "u-owner" })) };
+
+    expect(await resolveUsersWithPermission({ userRole, tenant } as never, "resignation:submit")).toEqual(["u-1"]);
+    expect(tenant.findUnique).not.toHaveBeenCalled();
   });
 });
 

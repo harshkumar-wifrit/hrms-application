@@ -7,7 +7,7 @@ import {
   PERMISSION_SCOPES,
   type PermissionScope,
   type RolesMatrixResponse,
-  type RoleItemResponse,
+  type RoleGrantsResponse,
   type TenantRole,
 } from "@hrms/shared";
 import { Badge } from "@/components/ui/badge";
@@ -61,11 +61,18 @@ export function RoleGrantsSheet({
     setIsSubmitting(true);
 
     try {
-      await apiClient<RoleItemResponse>(`/api/settings/roles/${role.id}/grants`, {
+      const result = await apiClient<RoleGrantsResponse>(`/api/settings/roles/${role.id}/grants`, {
         method: "PATCH",
         body: { grants: changes.map((change) => ({ permission: change.permission, scope: change.to })), reason: reason.trim() },
       });
       toast.success(`${role.name} updated`, { description: "Change recorded in the audit log. It applies on each person's next request." });
+      // Spec 78 §10: overrides of the role's holders that no longer apply were revoked in the same change.
+      const revoked = result.revokedOverrides.length;
+      if (revoked > 0) {
+        toast.warning(`${revoked} individual ${revoked === 1 ? "permission was" : "permissions were"} removed`, {
+          description: "They no longer applied after this change. Each person was told, and the change is in the audit log.",
+        });
+      }
       onSaved();
       onClose();
     } catch (err) {

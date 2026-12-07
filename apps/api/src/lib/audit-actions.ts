@@ -55,6 +55,8 @@ export const JOB_AUDIT_ACTIONS = ["job.replay", "job.discard"] as const;
  *   mfa.disable         { method: { from: "totp", to: null } }     — turned off by the person, with password and code
  *   mfa.reset           { reason: { from: null, to: text }, method: { from: "totp", to: null } } — by an administrator
  *   mfa.recovery_regenerate  { codes: { from: null, to: 10 } }     — the old set stopped working
+ *   mfa.replace         { authenticator: { from: "previous", to: "replaced" } } — a new app swapped in for the old one,
+ *                         with password and code; new recovery codes issued (decision OWN-16)
  *   (never the secret, a code, or a recovery code)
  *
  * A failed login for an email that matches no account has no user to name and is NOT recorded (spec 31,

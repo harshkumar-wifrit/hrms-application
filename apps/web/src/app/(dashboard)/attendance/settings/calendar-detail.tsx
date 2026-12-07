@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowLeft, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Download, FileDown, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import type { HolidayAssignmentView, HolidayCalendarView, HolidayView } from "@hrms/shared";
 import { EmptyState, ErrorState, ForbiddenState, LoadingState } from "@/components/states";
@@ -25,7 +25,8 @@ import { useApiResource } from "@/app/(dashboard)/settings/use-api-resource";
 import { apiClient } from "@/lib/api-client";
 import { formatHolidayDate, formatHolidayRange, holidayWeekday } from "@/lib/holiday-format";
 import { AssignmentDialog, HolidayDialog, RevokePickDialog } from "./calendar-dialogs";
-import { HolidayImportPanel } from "./holiday-import-panel";
+import { downloadHolidayCsv, holidayExportPath, holidayTemplatePath } from "./holiday-files";
+import { HolidayImportDialog } from "./holiday-import-panel";
 import { messageOf, type HolidayOptions } from "./holiday-types";
 
 type FuturePick = { id: string; date: string; holidayId: string; holidayName: string; employee: { id: string; name: string; code: string | null } };
@@ -33,7 +34,18 @@ type FuturePick = { id: string; date: string; holidayId: string; holidayName: st
 /** A consequential action behind a confirmation: publish, remove a holiday, remove an assignment. */
 type Confirm = { title: string; description: string; action: string; destructive?: boolean; run: () => Promise<unknown>; done: string };
 
-export function CalendarDetail({ calendarId, options, onBack }: { calendarId: string; options: HolidayOptions; onBack: () => void }) {
+export function CalendarDetail({
+  calendarId,
+  options,
+  onBack,
+  openImport = false,
+}: {
+  calendarId: string;
+  options: HolidayOptions;
+  onBack: () => void;
+  /** Open the import dialog at once (the list's "Import calendar" action lands here). */
+  openImport?: boolean;
+}) {
   const detail = useApiResource<{ item: HolidayCalendarView }>(`/api/holidays/calendars/${calendarId}`);
   const picks = useApiResource<{ items: FuturePick[] }>(`/api/holidays/calendars/${calendarId}/picks`);
   const [editing, setEditing] = useState<HolidayView | "new" | null>(null);
@@ -42,6 +54,8 @@ export function CalendarDetail({ calendarId, options, onBack }: { calendarId: st
   const [revoking, setRevoking] = useState<FuturePick | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [importing, setImporting] = useState(openImport);
+  const [exporting, setExporting] = useState(false);
 
   const reload = () => {
     detail.reload();
@@ -111,13 +125,37 @@ export function CalendarDetail({ calendarId, options, onBack }: { calendarId: st
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle>Holidays</CardTitle>
-          <Button size="sm" onClick={() => setEditing("new")}>
-            <Plus /> Add holiday
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => setEditing("new")}>
+              <Plus /> Add holiday
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setImporting(true)}>
+              <Upload /> Import holidays
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={exporting}
+              aria-busy={exporting}
+              onClick={async () => {
+                setExporting(true);
+                await downloadHolidayCsv(holidayExportPath(calendar.id), `${calendar.name} exported`);
+                setExporting(false);
+              }}
+            >
+              <Download /> {exporting ? "Exporting…" : "Export holidays"}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => void downloadHolidayCsv(holidayTemplatePath(calendar.year, "blank"), `Blank template for ${calendar.year} downloaded`)}>
+              <FileDown /> Blank template
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => void downloadHolidayCsv(holidayTemplatePath(calendar.year, "sample"), `Illustrative sample for ${calendar.year} downloaded`)}>
+              <FileDown /> Sample CSV
+            </Button>
+          </div>
         </CardHeader>
         <CardContent>
           {calendar.holidays.length === 0 ? (
-            <EmptyState title="No holidays yet" description="Add them one by one, or import a CSV below." />
+            <EmptyState title="No holidays yet" description="Add them one by one, or use Import holidays with a CSV file. The import dialog explains the columns and offers a blank template." />
           ) : (
             <Table>
               <TableHeader>
@@ -230,8 +268,6 @@ export function CalendarDetail({ calendarId, options, onBack }: { calendarId: st
         </CardContent>
       </Card>
 
-      <HolidayImportPanel calendar={calendar} onImported={reload} />
-
       {/* Future picks: the reservations a change may conflict with */}
       <Card>
         <CardHeader>
@@ -277,6 +313,7 @@ export function CalendarDetail({ calendarId, options, onBack }: { calendarId: st
           }}
         />
       )}
+      {importing && <HolidayImportDialog calendar={calendar} onClose={() => setImporting(false)} onImported={reload} />}
       {assigning && (
         <AssignmentDialog
           calendar={calendar}

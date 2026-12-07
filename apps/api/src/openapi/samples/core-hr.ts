@@ -140,8 +140,8 @@ const MASKED_STATUTORY_IDS = [
   { ...STATUTORY_IDS[1]!, idNumber: "••••••••5678" },
 ];
 
-const NO_EDIT = { core: false, personal: false, education: false, emergencyContacts: false, dependents: false, bank: false, statutory: false };
-const HR_EDIT = { core: true, personal: true, education: true, emergencyContacts: true, dependents: true, bank: false, statutory: true };
+const NO_EDIT = { core: false, notice: false, personal: false, education: false, emergencyContacts: false, dependents: false, bank: false, statutory: false };
+const HR_EDIT = { core: true, notice: true, personal: true, education: true, emergencyContacts: true, dependents: true, bank: false, statutory: true };
 
 /** Aarav's record as HR Admin sees it: no `field:bank` grant, so the bank section is absent. */
 const hrView = (overrides: Record<string, unknown> = {}) => ({

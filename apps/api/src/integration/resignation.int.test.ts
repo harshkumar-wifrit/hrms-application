@@ -134,6 +134,41 @@ describe("Spec 47 resignation workflow", { timeout: 120_000 }, () => {
     expect(restored.body.item.notice.shortfallDays).toBe(0);
   });
 
+  // Task 4: a contract override set after a resignation is submitted must not rewrite that resignation's snapshot, while the
+  // next resignation uses the new term. Covers the PRD's notice rule (the term applies from the day a request is made).
+  it("keeps an in-flight resignation's notice snapshot when HR changes the contract term, and applies the new term to the next request", async () => {
+    const extra = await createEmployee(tenant, { name: "Snapshot employee", managerId: bossId });
+    const user = await createUser(tenant, Role.Employee, { employee: extra });
+    const client = createClient(server.baseUrl, tokenFor(user.user));
+    const snapshotColumns = (row: { noticeLength: number; noticeUnit: string; noticeSource: string; policyVersionId: string | null; policyVersion: number | null; proposedLastWorkingDay: Date }) =>
+      ({ noticeLength: row.noticeLength, noticeUnit: row.noticeUnit, noticeSource: row.noticeSource, policyVersionId: row.policyVersionId,
+        policyVersion: row.policyVersion, proposedLastWorkingDay: row.proposedLastWorkingDay.toISOString().slice(0, 10) });
+
+    const first = await client.post<{ item: { id: string; notice: { length: number; unit: string; source: string } } }>(
+      "/api/resignations/mine", { category: "career", reason: "Submitted before the change" });
+    expect(first.status, first.text).toBe(201);
+    expect(first.body.item.notice).toMatchObject({ length: 60, unit: "days", source: "policy" });
+    const firstId = first.body.item.id;
+    const snapshotBefore = snapshotColumns(await ownerPrisma.resignation.findUniqueOrThrow({ where: { id: firstId } }));
+
+    // The authorised change: HR (`resignation:manage`) sets a 30-day contract term for this employee.
+    const changed = await hr.request("PUT", `/api/resignations/employees/${extra.id}/notice-override`, { body: { duration: { length: 30, unit: "days" } } });
+    expect(changed.status, changed.text).toBe(200);
+
+    // The in-flight request keeps the term it was submitted under: the stored snapshot and what the employee sees.
+    expect(snapshotColumns(await ownerPrisma.resignation.findUniqueOrThrow({ where: { id: firstId } }))).toEqual(snapshotBefore);
+    const stillOld = await client.get<{ item: { notice: { length: number; unit: string; source: string } } }>(`/api/resignations/mine/${firstId}`);
+    expect(stillOld.body.item.notice).toMatchObject({ length: 60, unit: "days", source: "policy" });
+
+    // Once the open request is withdrawn, the next one takes the applicable updated term.
+    expect((await client.post(`/api/resignations/mine/${firstId}/withdraw`, {})).status).toBe(200);
+    const second = await client.post<{ item: { id: string; notice: { length: number; unit: string; source: string } } }>(
+      "/api/resignations/mine", { category: "career", reason: "Submitted after the change" });
+    expect(second.status, second.text).toBe(201);
+    expect(second.body.item.notice).toMatchObject({ length: 30, unit: "days", source: "contract" });
+    expect(snapshotColumns(await ownerPrisma.resignation.findUniqueOrThrow({ where: { id: firstId } }))).toEqual(snapshotBefore);
+  });
+
   it("tells the manager when the resignation is withdrawn from the Requests screen", async () => {
     const extra = await createEmployee(tenant, { name: "Generic withdraw employee", managerId: bossId });
     const user = await createUser(tenant, Role.Employee, { employee: extra });

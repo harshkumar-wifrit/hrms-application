@@ -217,6 +217,17 @@ Spec 37–39. Code: `apps/api/src/lib/approvals/`.
 - A module submits with `submitApproval(tx, …)` in its own transaction and registers its source type once with `registerApprovalOutcome(sourceType, { onApproved, onRejected, onSentBack, onWithdrawn })`; the handlers run in the transaction of the final decision. Never write `ApprovalRequest`/`ApprovalStep` rows yourself.
 - Approvers are resolved from the live hierarchy and are never the requester, their subordinate line, or an earlier step's approver; nothing auto-approves. Decided steps and closed requests are immutable (database triggers).
 
+## Organization owner (OWN-1)
+
+Amendment: `context/prd/amendments/OWN-1-organization-owner.md`. Code: `apps/api/src/lib/access/ownership.ts`.
+
+- The owner is the company's initial Super Admin, recorded as `Tenant.ownerUserId`. The owner is **a login, not an employee**. Never identify the owner by the `super_admin` role, `User.role`, an employee code, an email or a name. Ask `isOrganizationOwner`, or read `access.owner`.
+- Owner authority is already in `Access`: `buildAccess(owner: true)` gives every permission in `OWNER_PERMISSIONS` at `all`. A new permission key is the owner's automatically, unless it is personal self-service (add it to `PERSONAL_SELF_SERVICE_PERMISSIONS`) or reserved. Never write `if (owner)` in a route: check the permission as usual.
+- Self-service reads `access.employeeId`, which is null for the owner. Never read `User.employeeId` to decide what a person may do for themselves.
+- A write that changes a person's login (roles, overrides, status, sessions, second factor) or a person's employee record goes through `target-protection.ts` (`assertMayChangeUserAccount`, `assertMayChangeEmployeeAccount`, `assertMayAdministerUserRoles`). They refuse anyone but the owner acting on the owner, and anyone acting on a legacy owner record.
+- Workforce lists, counts, pickers, rosters and bulk runs take their ids from `resolveVisibleEmployeeIds`, or add `workforceWhere(db)` to the `where`. By-id reads use `canReachEmployee`. Both leave out the owner's legacy employee record (`Tenant.legacyOwnerEmployeeId`, older tenants only).
+- Owner notifications come from the audit row. A new meaningful action gets an entry in `RULES` in `lib/notify/owner-activity.ts`: `security: true` for roles, permissions, accounts, security settings, money and pay. Never call `notify()` for the owner yourself, and never put a protected value in `detail`.
+
 ## Time & timezone
 
 A dedicated section because this is where subtle bugs live.

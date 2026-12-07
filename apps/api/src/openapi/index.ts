@@ -14,5 +14,6 @@ import "../modules/self-service/openapi.js";
 import "../modules/onboarding/openapi.js";
 import "../modules/resignations/openapi.js";
 import "../modules/holidays/openapi.js";
+import "../modules/shifts/openapi.js";
 
 export { buildOpenApiDocument } from "./build.js";

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { tx, tenantPrismaMock, writeAuditMock, notifyMock, usersConflictMock, lastAdminMock, sendAuthLinkMock, authorityMock, lockMock } = vi.hoisted(() => {
+const { tx, tenantPrismaMock, writeAuditMock, notifyMock, usersConflictMock, lastAdminMock, sendAuthLinkMock, authorityMock, lockMock, beyondMock } = vi.hoisted(() => {
   const delegate = () => ({
     findMany: vi.fn(),
     findUnique: vi.fn(),
@@ -34,6 +34,7 @@ const { tx, tenantPrismaMock, writeAuditMock, notifyMock, usersConflictMock, las
     sendAuthLinkMock: vi.fn(),
     authorityMock: vi.fn(),
     lockMock: vi.fn(),
+    beyondMock: vi.fn(async (): Promise<Map<string, string | null>> => new Map()),
   };
 });
 
@@ -44,6 +45,21 @@ vi.mock("../../lib/tenant-scope.js", () => ({
   tenantTransaction: (callback: (client: unknown) => unknown, options?: unknown) => tenantPrismaMock.$transaction(callback, options),
 }));
 vi.mock("../../lib/audit.js", () => ({ writeAudit: writeAuditMock }));
+vi.mock("../../lib/access/ownership.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  // Decision OWN-1: no owner and no legacy owner record in these tests.
+  isOrganizationOwner: async () => false,
+  outsideWorkforceIds: async () => [],
+  workforceWhere: async () => ({}),
+  isInWorkforce: async () => true,
+  assertInWorkforce: async () => undefined,
+}));
+// Spec 78 §10: override revalidation runs inside these writes; it is tested in user-permission-service.test.ts and
+// user-permissions.int.test.ts. Here nobody holds an override, so it revokes nothing.
+vi.mock("./override-revalidation.js", () => ({
+  beginOverrideRevalidation: async (_tx: unknown, tenantId: string) => ({ tenantId, userIds: [], snapshot: null }),
+  finishOverrideRevalidation: async () => [],
+}));
 vi.mock("../../lib/notify/notify-role-change.js", () => ({ notifyRoleChange: notifyMock }));
 // The invite link itself (issuing it, emailing it) is covered in lib/auth; here only that it is asked for, in this transaction.
 vi.mock("../../lib/auth/auth-notices.js", () => ({ sendAuthLink: sendAuthLinkMock }));
@@ -58,6 +74,12 @@ vi.mock("../../lib/access/role-guards.js", async (importOriginal) => ({
 }));
 // The actor's live authority (fix 09) is read from the database inside the lock; here it is whatever a test says.
 vi.mock("../../lib/access/access.js", () => ({ resolveRoleAdminAuthority: authorityMock }));
+// PLT-004: which protected administrators the viewer may not change is read from the database; here it is whatever a test says.
+vi.mock("../../lib/access/target-protection.js", () => ({
+  protectedUsersBeyondAuthority: beyondMock,
+  assertMayAdministerUserRoles: async () => undefined,
+  assertMayChangeUserAccount: async () => undefined,
+}));
 vi.mock("bcrypt", () => ({ default: { hash: vi.fn(async () => "placeholder-hash") } }));
 
 import { Prisma } from "../../generated/prisma/client.js";
@@ -142,6 +164,16 @@ describe("toSettingsUser", () => {
 });
 
 describe("listUsers", () => {
+  it("marks a protected administrator the viewer may not change as not administrable (PLT-004), and everyone else as administrable", async () => {
+    tx.user.findMany.mockResolvedValue([userRow({ id: "u-sa" }), userRow({ id: "u-b", employee: { id: "e-b", code: "B", name: "Zed" } })]);
+    tx.mfaFactor.findMany.mockResolvedValue([]);
+    beyondMock.mockResolvedValue(new Map([["u-sa", "e-sa"]]));
+    const users = await listUsers("actor");
+    expect(users.find((u) => u.id === "u-sa")?.canAdminister).toBe(false);
+    expect(users.find((u) => u.id === "u-b")?.canAdminister).toBe(true);
+    expect(beyondMock).toHaveBeenCalledWith(expect.anything(), "actor", "change the roles of");
+  });
+
   it("returns the tenant's users sorted by name", async () => {
     tx.user.findMany.mockResolvedValue([
       userRow({ id: "u-b", employee: { id: "e-b", code: "B", name: "Rahul Verma" } }),
@@ -150,7 +182,7 @@ describe("listUsers", () => {
 
     tx.mfaFactor.findMany.mockResolvedValue([{ userId: "u-a" }]);
 
-    const users = await listUsers();
+    const users = await listUsers("actor");
 
     expect(users.map((u) => u.name)).toEqual(["Neha Kapoor", "Rahul Verma"]);
     // Who has a second factor on (spec 32), so the list offers a reset only where there is one.
@@ -165,7 +197,7 @@ describe("listUsers", () => {
     ]);
     tx.department.findMany.mockResolvedValue([{ id: "d1", name: "Production" }]);
 
-    const users = await listUsers();
+    const users = await listUsers("actor");
 
     const withRoles = users.find((u) => u.id === "u-a")!;
     expect(withRoles.roles).toEqual([

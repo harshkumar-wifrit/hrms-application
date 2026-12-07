@@ -5,6 +5,8 @@
 // A platform admin has no tenant, and `notify()` is tenant-only, so for them every function here does nothing and
 // returns false. Recovery for a platform admin is therefore not available by email yet (logged in todos.md).
 import { INVITE_LINK_TTL_MINUTES, RESET_LINK_TTL_MINUTES } from "@hrms/shared";
+import { allowHolderIds, keepEffectiveHolders } from "../access/access.js";
+import { can } from "../access/rbac.js";
 import { notify } from "../notify/notify.js";
 import { describeLinkLifetime, issueAuthLink, type AuthLinkPurpose } from "./auth-links.js";
 import type { AuthTransaction } from "./auth-transaction.js";
@@ -65,7 +67,14 @@ export const notifyHrOfReset = async (scope: AuthTransaction, subject: Person): 
     },
     select: { user: { select: { id: true, name: true, email: true, employee: { select: { name: true } } } } },
   });
-  const recipients = new Map(holders.map((holder) => [holder.user.id, holder.user]));
+  // Spec 78 §11: an individual Allow of `employee:write` at `all` counts too, and an individual Deny removes a role holder.
+  const allowIds = (await allowHolderIds(tx, "employee:write", "all")).filter((id) => id !== subject.id);
+  const allowUsers = allowIds.length
+    ? await tx.user.findMany({ where: { id: { in: allowIds }, status: { not: "disabled" } }, select: { id: true, name: true, email: true, employee: { select: { name: true } } } })
+    : [];
+  const candidates = new Map([...holders.map((holder) => [holder.user.id, holder.user] as const), ...allowUsers.map((user) => [user.id, user] as const)]);
+  const kept = new Set(await keepEffectiveHolders(tx, [...candidates.keys()], (access) => can(access, "employee:write") === "all"));
+  const recipients = new Map([...candidates].filter(([id]) => kept.has(id)));
   for (const recipient of recipients.values()) {
     await sendAccountNotice(scope, recipient, `The password for ${personName(subject)}'s account (${subject.email}) was reset`);
   }

@@ -3,6 +3,7 @@ import { protectedFieldNames } from "./field-protection/field-protection-registr
 import { platformPrisma } from "./prisma.js";
 import { getRequestContext, type AuditSourceValue } from "./request-context.js";
 import { tenantPrisma } from "./tenant-scope.js";
+import { notifyOwnerOfActivity } from "./notify/owner-activity.js";
 
 // Never call writeAudit outside a transaction — a separate call could commit the mutation and lose
 // the audit row (or vice versa) if either half fails. `Prisma.TransactionClient` documents this;
@@ -103,6 +104,10 @@ export const writeAudit = async (tx: AuditTransactionClient, params: WriteAuditP
       correlationId: context?.correlationId ?? null,
     },
   });
+
+  // Decision OWN-1: the organization owner hears about meaningful changes made by others, from this row and in this
+  // same transaction (so a rolled-back change tells nobody). Returns at once for anything it does not cover.
+  await notifyOwnerOfActivity(tx, params);
 };
 
 export type AuditLogFilters = {

@@ -33,3 +33,17 @@ export const rangesOverlap = (a: { from: string; to: string }, b: { from: string
 /** `1 Jan 2027`, the way the rest of the product writes a day. */
 export const formatDay = (isoDate: string): string =>
   dateOfIso(isoDate).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+const DAY_FIRST = /^(\d{2})([-/])(\d{2})\2(\d{4})$/;
+
+/**
+ * An import cell's date as YYYY-MM-DD, or null when it has none of the accepted shapes. Accepted: YYYY-MM-DD (the
+ * canonical form), and DD-MM-YYYY or DD/MM/YYYY (day first, two-digit day and month, four-digit year, one separator
+ * throughout). Anything else, including M/D/YYYY, is refused rather than guessed. The caller still checks the result
+ * is a real date in the calendar's year.
+ */
+export const normalizeImportDate = (raw: string): string | null => {
+  if (ISO_DATE.test(raw)) return raw;
+  const match = DAY_FIRST.exec(raw);
+  return match ? `${match[4]}-${match[3]}-${match[1]}` : null;
+};

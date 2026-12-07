@@ -60,6 +60,10 @@ const TENANT_TABLES = [
   "OnboardingTemplate", "OnboardingTemplateVersion", "EmployeeJoining", "JoiningFormItem", "TaskBundle", "Task",
   // Spec 48.
   "HolidayCalendar", "Holiday", "HolidayCalendarAssignment", "EmployeeOptionalHoliday",
+  // Spec 78.
+  "UserPermissionOverride",
+  // Spec 49.
+  "ShiftVersion", "RotationPattern", "RotationPatternStep", "ShiftAssignment", "ShiftDefault", "RosterOverride",
 ] as const;
 
 describe("AC-01 / D-3 database roles", () => {

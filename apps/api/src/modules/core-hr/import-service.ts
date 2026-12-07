@@ -32,6 +32,9 @@ const OPTIONAL_EMPLOYEE_HEADERS = ["pan"] as const;
 const HISTORY_HEADERS = ["employeeCode", "eventType", "effectiveDate", "fromLegalEntity", "toLegalEntity", "fromBranch", "toBranch", "fromDepartment", "toDepartment", "fromDesignation", "toDesignation", "fromManagerCode", "toManagerCode", "reason"] as const;
 const HISTORY_IMPORT_EVENT_TYPES = ["join", "transfer", "promotion", "confirmation", "designation_change", "manager_change", "exit"] as const;
 type ImportKind = "employees" | "employment_history";
+
+/** The row error for a change to one's own employment record (the same rule as the Job tab; `employment-history-service`). */
+const OWN_RECORD_ROW_MESSAGE = "You cannot change your own employment record through an import. Another HR user must import this row.";
 type ImportValues = Record<(typeof EXPECTED_HEADERS)[number], string> & Partial<Record<(typeof OPTIONAL_EMPLOYEE_HEADERS)[number], string>>;
 type HistoryValues = Record<(typeof HISTORY_HEADERS)[number], string>;
 /** The background job that commits a batch (spec 29); registered in `jobs/handlers.ts`. */
@@ -372,10 +375,13 @@ export const previewHistoryImport = async (batchId: string, tenantId: string): P
       issues.push(result);
       errorsByRow.set(rowNumber, [...(errorsByRow.get(rowNumber) ?? []), result]);
     };
+    // The own-record rule (as on the Job tab) applies to the import too: the uploader's own job record is a row error.
+    const uploader = await tx.user.findUnique({ where: { id: batch.uploadedBy }, select: { employeeId: true } });
     for (const { rowNumber, value } of staged) {
       const codeKey = normalize(value.employeeCode);
       const employee = employeeByCode.get(codeKey);
       if (!employee) issue(rowNumber, "employeeCode", "Employee code was not found in this company.");
+      else if (uploader?.employeeId && employee.id === uploader.employeeId) issue(rowNumber, "employeeCode", OWN_RECORD_ROW_MESSAGE);
       const isEventType = (HISTORY_IMPORT_EVENT_TYPES as readonly string[]).includes(value.eventType);
       const eventType = value.eventType;
       const isJoin = eventType === "join";
@@ -724,7 +730,21 @@ export const commitHistoryImport = async (
     const employeeIds = new Map(employees.map((employee) => [normalize(employee.code), employee.id]));
     // Read before any row is applied, as validation read them: the fallback entity for a row's branch lookup.
     const currentLegalEntity = new Map(employees.map((employee) => [employee.id, employee.legalEntityId]));
-    const ordered = validRows.sort((a, b) => normalize(a.value.employeeCode).localeCompare(normalize(b.value.employeeCode)) || a.value.effectiveDate.localeCompare(b.value.effectiveDate) || a.row.rowNumber - b.row.rowNumber);
+    const sorted = validRows.sort((a, b) => normalize(a.value.employeeCode).localeCompare(normalize(b.value.employeeCode)) || a.value.effectiveDate.localeCompare(b.value.effectiveDate) || a.row.rowNumber - b.row.rowNumber);
+    // The committer's own job record is never written, whatever the file says. The commit checks it again, because
+    // the committer can differ from the uploader. All-or-nothing refuses the batch; partial skips these rows, as with other row errors.
+    const ownRows = sorted.filter(({ value }) => ctx.access.employeeId !== null && employeeIds.get(normalize(value.employeeCode)) === ctx.access.employeeId);
+    if (ownRows.length && mode === "all_or_nothing") {
+      throw new AppError(409, "CONFLICT", `Row ${ownRows[0]!.row.rowNumber}: ${OWN_RECORD_ROW_MESSAGE}`);
+    }
+    for (const { row } of ownRows) {
+      await tx.importRow.update({
+        where: { tenantId_batchId_rowNumber: { tenantId: ctx.tenantId, batchId, rowNumber: row.rowNumber } },
+        data: { status: "invalid", errors: [{ rowNumber: row.rowNumber, column: "employeeCode", message: OWN_RECORD_ROW_MESSAGE }] as unknown as Prisma.InputJsonValue },
+      });
+      invalidRows.push(row);
+    }
+    const ordered = sorted.filter((item) => !ownRows.includes(item));
     const affected = new Set<string>();
     for (const { row, value } of ordered) {
       const employeeId = employeeIds.get(normalize(value.employeeCode));

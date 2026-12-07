@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { calendarDate, optionalText } from "./common.ts";
+import { calendarDate, optionalPhone, optionalText } from "./common.ts";
 import { duplicateAcknowledgementSchema, type EmployeeListItem } from "./employees.ts";
 
 // The sections of the employee record beyond the directory fields (spec 34, EMP-001/005/006). Each section is saved on
@@ -108,6 +108,9 @@ export const employeePersonalInputSchema = z
     fatherName: optionalText(200, "Father's name must be 200 characters or fewer"),
     currentAddress: addressSchema.nullish().transform((value) => value ?? null),
     permanentAddress: addressSchema.nullish().transform((value) => value ?? null),
+    // The mobile number lives on the directory row but is saved from this section too. Left out, it is untouched (a
+    // wizard submission sends no phone); sent as blank, it clears the number.
+    phone: optionalPhone.optional(),
   })
   .extend(duplicateAcknowledgementSchema.shape);
 export type EmployeePersonalInput = z.infer<typeof employeePersonalInputSchema>;
@@ -288,6 +291,8 @@ export type FieldVisibility = "full" | "masked";
 /** Which sections the viewer may change, so the page offers only the edits the API will accept. */
 export type EmployeeEditCapabilities = {
   core: boolean;
+  /** The contract notice override (`resignation:manage` reach, never one's own record). Separate from `core`. */
+  notice: boolean;
   personal: boolean;
   education: boolean;
   emergencyContacts: boolean;

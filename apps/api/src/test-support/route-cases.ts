@@ -3,7 +3,7 @@
 // a case here — that is the point: it forces the question "what happens when tenant A sends tenant B's id?"
 //
 // Cases are written from tenant A's point of view. `ctx.b` is a second tenant with a row in every model.
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import type { ModuleCode } from "@hrms/shared";
 import type { Permission } from "../lib/access/rbac.js";
 import type { SeededRows, TestSession, TestTenant, TestUser } from "./factories.js";
@@ -15,6 +15,7 @@ import { ownerPrisma } from "./owner-prisma.js";
 import { tenantTransaction } from "../lib/tenant-scope.js";
 import { inTenant } from "./tenant-context.js";
 import { isApprovalSourceRegistered, registerApprovalOutcome } from "../lib/approvals/registry.js";
+import { overridesFingerprint } from "../modules/settings/user-permission-service.js";
 
 // An approval decided by the sweep runs its source type's outcome handlers, so the suite's `generic` type must exist.
 registerGenericApprovalSource();
@@ -98,6 +99,104 @@ const freshPick = async (ctx: IsolationContext) => {
       tenantId: ctx.a.tenant.id, employeeId: ctx.a.rows.employee.id, holidayId: holiday.id, holidayName: holiday.name,
       calendarId: calendar.id, date: holiday.date, pickedBy: ctx.a.admin.id,
     },
+  });
+};
+
+// Spec 49: fresh shift and roster rows. The sweep runs a probe's variants at once, so each call makes its own rows; rows
+// that share an employee (tenant B's seeded one) take a new day each, clear of the one-per-day and no-overlap rules.
+// All dates are in 2031: after today, so nothing is published as `roster.changed`, and clear of the seeded 2025 lock.
+const SHIFTS = "/api/shifts";
+const ROSTER = "/api/roster";
+let rosterDay = 0;
+const nextRosterDay = (): string => {
+  rosterDay = (rosterDay % 300) + 1;
+  return new Date(Date.UTC(2031, 0, rosterDay)).toISOString().slice(0, 10);
+};
+const utcDay = (iso: string): Date => new Date(`${iso}T00:00:00.000Z`);
+const freshShift = async (ctx: IsolationContext) => {
+  const shift = await ownerPrisma.shift.create({
+    data: { tenantId: ctx.a.tenant.id, code: ctx.unique("SH").toUpperCase(), name: ctx.unique("fresh-shift"), kind: "fixed", createdBy: ctx.a.admin.id },
+  });
+  await ownerPrisma.shiftVersion.create({
+    data: { tenantId: ctx.a.tenant.id, shiftId: shift.id, effectiveFrom: utcDay("2020-01-01"), startTime: "09:00", endTime: "18:00", crossesMidnight: false, createdBy: ctx.a.admin.id },
+  });
+  return shift;
+};
+const rotationIn = async (tenantId: string, shiftId: string, createdBy: string, name: string) => {
+  const pattern = await ownerPrisma.rotationPattern.create({ data: { tenantId, name, anchorDate: utcDay("2031-01-01"), status: "draft", createdBy } });
+  await ownerPrisma.rotationPatternStep.createMany({
+    data: [{ tenantId, patternId: pattern.id, position: 1, shiftId, days: 5 }, { tenantId, patternId: pattern.id, position: 2, shiftId: null, days: 2 }],
+  });
+  return pattern;
+};
+const freshRotation = (ctx: IsolationContext) => rotationIn(ctx.a.tenant.id, ctx.a.rows.shift.id, ctx.a.admin.id, ctx.unique("fresh-rotation"));
+const foreignRotation = (ctx: IsolationContext) => rotationIn(ctx.b.tenant.id, ctx.b.rows.shift.id, "test", ctx.unique("foreign-rotation"));
+/** A company default in a branch of its own, starting in 2031 (not started, so it can be corrected or cancelled). */
+const defaultIn = async (tenantId: string, legalEntityId: string, shiftId: string, actorId: string, name: string) => {
+  const branch = await ownerPrisma.branch.create({ data: { tenantId, legalEntityId, name, timezone: null } });
+  return ownerPrisma.shiftDefault.create({ data: { tenantId, branchId: branch.id, shiftId, effectiveFrom: utcDay("2031-01-01"), createdBy: actorId } });
+};
+const freshDefault = (ctx: IsolationContext) => defaultIn(ctx.a.tenant.id, ctx.a.tenant.legalEntityId, ctx.a.rows.shift.id, ctx.a.admin.id, ctx.unique("fresh-default-branch"));
+/** Tenant B's company default for one day of its own (a new year per call, so the one-day ranges never overlap). The snapshot
+ *  the isolation suite takes of B does not include shift defaults, so creating it here does not count as a change to B. */
+let foreignDefaultYear = 2060;
+const foreignDefault = (ctx: IsolationContext) => {
+  foreignDefaultYear += 1;
+  const day = utcDay(`${foreignDefaultYear}-01-01`);
+  return ownerPrisma.shiftDefault.create({ data: { tenantId: ctx.b.tenant.id, branchId: null, shiftId: ctx.b.rows.shift.id, effectiveFrom: day, effectiveTo: day, createdBy: "test" } });
+};
+/** An open assignment of a new employee of tenant A's, starting in the future (so it can be ended or cancelled). */
+const freshShiftAssignment = async (ctx: IsolationContext) => {
+  const employee = await ctx.fresh.employee();
+  return ownerPrisma.shiftAssignment.create({
+    data: { tenantId: ctx.a.tenant.id, employeeId: employee.id, shiftId: ctx.a.rows.shift.id, effectiveFrom: utcDay("2031-01-01"), createdBy: ctx.a.admin.id },
+  });
+};
+/** A one-day assignment of tenant B's seeded employee, on a day of its own. */
+const foreignShiftAssignment = (ctx: IsolationContext) => {
+  const day = utcDay(nextRosterDay());
+  return ownerPrisma.shiftAssignment.create({
+    data: { tenantId: ctx.b.tenant.id, employeeId: ctx.b.rows.employee.id, shiftId: ctx.b.rows.shift.id, effectiveFrom: day, effectiveTo: day, createdBy: "test" },
+  });
+};
+const freshRosterOverride = async (ctx: IsolationContext) => {
+  const employee = await ctx.fresh.employee();
+  return ownerPrisma.rosterOverride.create({
+    data: { tenantId: ctx.a.tenant.id, employeeId: employee.id, date: utcDay("2031-03-02"), shiftId: ctx.a.rows.shift.id, reason: "Isolation sweep", createdBy: ctx.a.admin.id },
+  });
+};
+const foreignRosterOverride = (ctx: IsolationContext) =>
+  ownerPrisma.rosterOverride.create({
+    data: { tenantId: ctx.b.tenant.id, employeeId: ctx.b.rows.employee.id, date: utcDay(nextRosterDay()), isOff: true, reason: "Isolation sweep", createdBy: "test" },
+  });
+const shiftBody = (ctx: IsolationContext) => ({
+  code: ctx.unique("SH"), name: ctx.unique("probe-shift"), kind: "fixed", effectiveFrom: "2031-01-01", startTime: "09:00", endTime: "18:00",
+});
+const rotationBody = (ctx: IsolationContext, shiftId: string) => ({
+  name: ctx.unique("probe-rotation"), anchorDate: "2031-01-01", steps: [{ shiftId, days: 5 }, { shiftId: null, days: 2 }],
+});
+
+// Spec 78: an active individual Allow for a user, written as the owner (the sweep's fixtures bypass the service).
+const freshOverride = (tenantId: string, userId: string, createdBy: string) =>
+  ownerPrisma.userPermissionOverride.create({
+    data: { tenantId, userId, permission: "report:view", effect: "allow", scope: "all", reason: "Isolation sweep fixture", createdBy },
+  });
+
+/**
+ * Tenant B's override for a foreign probe. The sweep builds one probe per smuggle variant at once, and only one active
+ * override per (user, permission) may exist (decision D-78-6), so each probe takes the next key that is Allow-eligible at
+ * `all`, on tenant B's seeded user (whose own seeded row is a Deny of `report:export`, not in this list). The override
+ * table is not part of the tenant snapshot, so creating these rows does not disturb the "B unchanged" check.
+ */
+const FOREIGN_OVERRIDE_KEYS = [
+  "employee:read", "employee:read-personal", "employee:write", "attendance:read", "attendance:correct", "leave:approve", "report:view",
+  "document:view", "document:upload", "document:manage", "approval:act", "resignation:manage", "onboarding:manage",
+] as const;
+let foreignOverrideCount = 0;
+const freshForeignOverride = (tenantId: string, userId: string, createdBy: string) => {
+  const permission = FOREIGN_OVERRIDE_KEYS[foreignOverrideCount++ % FOREIGN_OVERRIDE_KEYS.length]!;
+  return ownerPrisma.userPermissionOverride.create({
+    data: { tenantId, userId, permission, effect: "allow", scope: "all", reason: "Isolation sweep fixture", createdBy },
   });
 };
 
@@ -466,6 +565,7 @@ const importBatchPath = async (ctx: IsolationContext, suffix = ""): Promise<stri
 export const ROUTE_CASES: Record<string, RouteCase> = {
   "GET /api/resignations/mine": { kind: "tenant-session", own: () => ({ path: "/api/resignations/mine", status: 200 }) },
   "GET /api/resignations/preview": { kind: "tenant-session", own: () => ({ path: "/api/resignations/preview", status: 409 }) },
+  "GET /api/resignations/mine/notice-term": { kind: "tenant-session", own: () => ({ path: "/api/resignations/mine/notice-term", status: 200 }) },
   "POST /api/resignations/mine": { kind: "tenant", permission: "resignation:submit",
     own: () => ({ path: "/api/resignations/mine", body: { category: "career", reason: "Test" }, status: 409 }) },
   "GET /api/resignations/mine/:id": { kind: "tenant-session",
@@ -496,12 +596,16 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
     own: (ctx) => ({ path: `/api/resignations/employees/${ctx.a.rows.employee.id}/notice-override`, body: { duration: null }, status: 200 }) },
   // ── holiday calendars (spec 48) ──
   [`GET ${HOLIDAYS}/options`]: { kind: "tenant", module: "attendance", permission: "holiday:manage", own: () => ({ path: `${HOLIDAYS}/options`, status: 200 }) },
+  [`GET ${HOLIDAYS}/import-template`]: { kind: "tenant", module: "attendance", permission: "holiday:manage", own: () => ({ path: `${HOLIDAYS}/import-template?year=2030`, status: 200 }) },
   [`GET ${HOLIDAYS}/calendars`]: { kind: "tenant", module: "attendance", permission: "holiday:manage", own: () => ({ path: `${HOLIDAYS}/calendars?year=2030`, status: 200 }) },
   [`POST ${HOLIDAYS}/calendars`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
     own: (ctx) => ({ path: `${HOLIDAYS}/calendars`, body: { name: ctx.unique("calendar"), year: 2031, optionalAllowance: 2 }, status: 201 }) },
   [`GET ${HOLIDAYS}/calendars/:id`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
     foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}` }),
     own: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.a.rows.holidayCalendar.id}`, status: 200 }) },
+  [`GET ${HOLIDAYS}/calendars/:id/export`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
+    foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}/export` }),
+    own: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.a.rows.holidayCalendar.id}/export`, status: 200 }) },
   [`PATCH ${HOLIDAYS}/calendars/:id`]: { kind: "tenant", module: "attendance", permission: "holiday:manage",
     foreign: (ctx) => ({ path: `${HOLIDAYS}/calendars/${ctx.b.rows.holidayCalendar.id}`, body: { optionalAllowance: 3 } }),
     own: async (ctx) => ({ path: `${HOLIDAYS}/calendars/${(await freshHolidayCalendar(ctx)).id}`, body: { optionalAllowance: 3 }, status: 200 }) },
@@ -543,6 +647,110 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
     own: async (ctx) => ({ path: `${HOLIDAYS}/picks/${(await freshPick(ctx)).id}/revoke`, body: { reason: "Probe reason" }, status: 200 }) },
   [`GET ${HOLIDAYS}/me`]: { kind: "tenant-session", own: () => ({ path: `${HOLIDAYS}/me?year=2030`, status: 200 }) },
   [`GET ${HOLIDAYS}/me/upcoming`]: { kind: "tenant-session", own: () => ({ path: `${HOLIDAYS}/me/upcoming`, status: 200 }) },
+  "GET /api/roster/me": { kind: "tenant-session", own: () => ({ path: "/api/roster/me?view=week", status: 200 }) },
+  // ── shift master (spec 49, `shift:manage`) ──
+  [`GET ${SHIFTS}`]: { kind: "tenant", module: "attendance", permission: "shift:manage", own: () => ({ path: SHIFTS, status: 200 }) },
+  [`POST ${SHIFTS}`]: { kind: "tenant", module: "attendance", permission: "shift:manage", own: (ctx) => ({ path: SHIFTS, body: shiftBody(ctx), status: 201 }) },
+  [`GET ${SHIFTS}/rotations`]: { kind: "tenant", module: "attendance", permission: "shift:manage", own: () => ({ path: `${SHIFTS}/rotations`, status: 200 }) },
+  [`POST ${SHIFTS}/rotations`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreignRefs: (ctx) => [{ path: `${SHIFTS}/rotations`, body: rotationBody(ctx, ctx.b.rows.shift.id) }],
+    own: (ctx) => ({ path: `${SHIFTS}/rotations`, body: rotationBody(ctx, ctx.a.rows.shift.id), status: 201 }) },
+  [`GET ${SHIFTS}/rotations/:id`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreign: async (ctx) => ({ path: `${SHIFTS}/rotations/${(await foreignRotation(ctx)).id}` }),
+    own: async (ctx) => ({ path: `${SHIFTS}/rotations/${(await freshRotation(ctx)).id}`, status: 200 }) },
+  [`PATCH ${SHIFTS}/rotations/:id`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreign: async (ctx) => ({ path: `${SHIFTS}/rotations/${(await foreignRotation(ctx)).id}`, body: rotationBody(ctx, ctx.a.rows.shift.id) }),
+    own: async (ctx) => ({ path: `${SHIFTS}/rotations/${(await freshRotation(ctx)).id}`, body: rotationBody(ctx, ctx.a.rows.shift.id), status: 200 }) },
+  [`POST ${SHIFTS}/rotations/:id/publish`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreign: async (ctx) => ({ path: `${SHIFTS}/rotations/${(await foreignRotation(ctx)).id}/publish` }),
+    own: async (ctx) => ({ path: `${SHIFTS}/rotations/${(await freshRotation(ctx)).id}/publish`, status: 200 }) },
+  [`DELETE ${SHIFTS}/rotations/:id`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreign: async (ctx) => ({ path: `${SHIFTS}/rotations/${(await foreignRotation(ctx)).id}` }),
+    own: async (ctx) => ({ path: `${SHIFTS}/rotations/${(await freshRotation(ctx)).id}`, status: 204 }) },
+  [`GET ${SHIFTS}/defaults`]: { kind: "tenant", module: "attendance", permission: "shift:manage", own: () => ({ path: `${SHIFTS}/defaults`, status: 200 }) },
+  [`GET ${SHIFTS}/defaults/history`]: { kind: "tenant", module: "attendance", permission: "shift:manage", own: () => ({ path: `${SHIFTS}/defaults/history`, status: 200 }) },
+  // Correcting a default that has not started. The own variant names the company's own shift, which is refused (409) only
+  // because nothing would change: the record is visible to its company, and another company's id is 404.
+  [`PATCH ${SHIFTS}/defaults/:id`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreign: async (ctx) => ({ path: `${SHIFTS}/defaults/${(await foreignDefault(ctx)).id}`, body: { shiftId: ctx.a.rows.shift.id } }),
+    own: async (ctx) => ({ path: `${SHIFTS}/defaults/${(await freshDefault(ctx)).id}`, body: { shiftId: ctx.a.rows.shift.id }, status: 409 }) },
+  [`POST ${SHIFTS}/defaults/:id/remove`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreign: async (ctx) => ({ path: `${SHIFTS}/defaults/${(await foreignDefault(ctx)).id}/remove`, body: { effectiveFrom: "2031-01-01" } }),
+    own: async (ctx) => ({ path: `${SHIFTS}/defaults/${(await freshDefault(ctx)).id}/remove`, body: { effectiveFrom: "2031-01-01" }, status: 200 }) },
+  // Each variant sets the default of a new branch, so concurrent variants never meet the "a later default exists" rule.
+  [`PUT ${SHIFTS}/defaults`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreignRefs: async (ctx) => [
+      { path: `${SHIFTS}/defaults`, body: { branchId: ctx.b.rows.branch.id, shiftId: ctx.a.rows.shift.id, effectiveFrom: "2031-01-01" } },
+      { path: `${SHIFTS}/defaults`, body: { branchId: (await ctx.fresh.branch()).id, shiftId: ctx.b.rows.shift.id, effectiveFrom: "2031-01-01" } },
+    ],
+    own: async (ctx) => ({ path: `${SHIFTS}/defaults`, body: { branchId: (await ctx.fresh.branch()).id, shiftId: ctx.a.rows.shift.id, effectiveFrom: "2031-01-01" }, status: 200 }) },
+  [`GET ${SHIFTS}/branch-timezones`]: { kind: "tenant", module: "attendance", permission: "shift:manage", own: () => ({ path: `${SHIFTS}/branch-timezones`, status: 200 }) },
+  [`PUT ${SHIFTS}/branch-timezones/:branchId`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreign: (ctx) => ({ path: `${SHIFTS}/branch-timezones/${ctx.b.rows.branch.id}`, body: { timezone: "Asia/Dubai", effectiveFrom: "2031-01-01" } }),
+    own: async (ctx) => ({ path: `${SHIFTS}/branch-timezones/${(await ctx.fresh.branch()).id}`, body: { timezone: "Asia/Dubai", effectiveFrom: "2031-01-01" }, status: 200 }) },
+  [`GET ${SHIFTS}/:id`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreign: (ctx) => ({ path: `${SHIFTS}/${ctx.b.rows.shift.id}` }),
+    own: (ctx) => ({ path: `${SHIFTS}/${ctx.a.rows.shift.id}`, status: 200 }) },
+  [`POST ${SHIFTS}/:id/versions`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreign: (ctx) => ({ path: `${SHIFTS}/${ctx.b.rows.shift.id}/versions`, body: { effectiveFrom: "2031-01-01", startTime: "10:00", endTime: "19:00" } }),
+    own: async (ctx) => ({ path: `${SHIFTS}/${(await freshShift(ctx)).id}/versions`, body: { effectiveFrom: "2031-01-01", startTime: "10:00", endTime: "19:00" }, status: 201 }) },
+  [`GET ${SHIFTS}/:id/history`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreign: (ctx) => ({ path: `${SHIFTS}/${ctx.b.rows.shift.id}/history` }),
+    own: (ctx) => ({ path: `${SHIFTS}/${ctx.a.rows.shift.id}/history`, status: 200 }) },
+  [`POST ${SHIFTS}/:id/status`]: { kind: "tenant", module: "attendance", permission: "shift:manage",
+    foreign: (ctx) => ({ path: `${SHIFTS}/${ctx.b.rows.shift.id}/status`, body: { status: "inactive" } }),
+    own: async (ctx) => ({ path: `${SHIFTS}/${(await freshShift(ctx)).id}/status`, body: { status: "inactive" }, status: 200 }) },
+  // ── roster (spec 49: `attendance:read` to read, `roster:assign` to change) ──
+  [`GET ${ROSTER}`]: { kind: "tenant", module: "attendance", permission: "attendance:read", own: () => ({ path: `${ROSTER}?date=2031-01-08`, status: 200 }) },
+  [`GET ${ROSTER}/options`]: { kind: "tenant", module: "attendance", permission: "attendance:read", own: () => ({ path: `${ROSTER}/options`, status: 200 }) },
+  [`GET ${ROSTER}/assignment-table`]: { kind: "tenant", module: "attendance", permission: "attendance:read", own: () => ({ path: `${ROSTER}/assignment-table`, status: 200 }) },
+  [`GET ${ROSTER}/schedule`]: { kind: "tenant", module: "attendance", permission: "attendance:read",
+    foreign: (ctx) => ({ path: `${ROSTER}/schedule?employeeId=${ctx.b.rows.employee.id}&date=2031-01-08` }),
+    own: (ctx) => ({ path: `${ROSTER}/schedule?employeeId=${ctx.a.rows.employee.id}&date=2031-01-08`, status: 200 }) },
+  [`GET ${ROSTER}/overrides`]: { kind: "tenant", module: "attendance", permission: "attendance:read",
+    foreign: (ctx) => ({ path: `${ROSTER}/overrides?employeeId=${ctx.b.rows.employee.id}&from=2031-01-01&to=2031-12-31` }),
+    own: (ctx) => ({ path: `${ROSTER}/overrides?employeeId=${ctx.a.rows.employee.id}&from=2031-01-01&to=2031-12-31`, status: 200 }) },
+  [`GET ${ROSTER}/assignments`]: { kind: "tenant", module: "attendance", permission: "attendance:read",
+    foreign: (ctx) => ({ path: `${ROSTER}/assignments?employeeId=${ctx.b.rows.employee.id}` }),
+    own: (ctx) => ({ path: `${ROSTER}/assignments?employeeId=${ctx.a.rows.employee.id}`, status: 200 }) },
+  [`POST ${ROSTER}/assignments`]: { kind: "tenant", module: "attendance", permission: "roster:assign",
+    foreignRefs: async (ctx) => [
+      { path: `${ROSTER}/assignments`, body: { employeeId: ctx.b.rows.employee.id, shiftId: ctx.a.rows.shift.id, effectiveFrom: "2031-01-01" } },
+      { path: `${ROSTER}/assignments`, body: { employeeId: (await ctx.fresh.employee()).id, shiftId: ctx.b.rows.shift.id, effectiveFrom: "2031-01-01" } },
+    ],
+    own: async (ctx) => ({ path: `${ROSTER}/assignments`, body: { employeeId: (await ctx.fresh.employee()).id, shiftId: ctx.a.rows.shift.id, effectiveFrom: "2031-01-01" }, status: 201 }) },
+  [`POST ${ROSTER}/assignments/:id/end`]: { kind: "tenant", module: "attendance", permission: "roster:assign",
+    foreign: async (ctx) => ({ path: `${ROSTER}/assignments/${(await foreignShiftAssignment(ctx)).id}/end`, body: { endDate: "2031-12-31" } }),
+    own: async (ctx) => ({ path: `${ROSTER}/assignments/${(await freshShiftAssignment(ctx)).id}/end`, body: { endDate: "2031-06-30" }, status: 200 }) },
+  [`DELETE ${ROSTER}/assignments/:id`]: { kind: "tenant", module: "attendance", permission: "roster:assign",
+    foreign: async (ctx) => ({ path: `${ROSTER}/assignments/${(await foreignShiftAssignment(ctx)).id}` }),
+    own: async (ctx) => ({ path: `${ROSTER}/assignments/${(await freshShiftAssignment(ctx)).id}`, status: 200 }) },
+  [`POST ${ROSTER}/overrides`]: { kind: "tenant", module: "attendance", permission: "roster:assign",
+    foreignRefs: async (ctx) => [
+      { path: `${ROSTER}/overrides`, body: { employeeId: ctx.b.rows.employee.id, date: "2031-03-03", off: true, reason: "Probe" } },
+      { path: `${ROSTER}/overrides`, body: { employeeId: (await ctx.fresh.employee()).id, date: "2031-03-03", shiftId: ctx.b.rows.shift.id, reason: "Probe" } },
+    ],
+    own: async (ctx) => ({ path: `${ROSTER}/overrides`, body: { employeeId: (await ctx.fresh.employee()).id, date: "2031-03-03", shiftId: ctx.a.rows.shift.id, reason: "Probe" }, status: 201 }) },
+  [`PATCH ${ROSTER}/overrides/:id`]: { kind: "tenant", module: "attendance", permission: "roster:assign",
+    foreign: async (ctx) => ({ path: `${ROSTER}/overrides/${(await foreignRosterOverride(ctx)).id}`, body: { off: true, reason: "Probe" } }),
+    own: async (ctx) => ({ path: `${ROSTER}/overrides/${(await freshRosterOverride(ctx)).id}`, body: { off: true, reason: "Probe" }, status: 200 }) },
+  [`DELETE ${ROSTER}/overrides/:id`]: { kind: "tenant", module: "attendance", permission: "roster:assign",
+    foreign: async (ctx) => ({ path: `${ROSTER}/overrides/${(await foreignRosterOverride(ctx)).id}` }),
+    own: async (ctx) => ({ path: `${ROSTER}/overrides/${(await freshRosterOverride(ctx)).id}`, status: 204 }) },
+  [`POST ${ROSTER}/bulk/filter/preview`]: { kind: "tenant", module: "attendance", permission: "roster:assign",
+    foreignRefs: async (ctx) => [{ path: `${ROSTER}/bulk/filter/preview`, body: { filter: { employeeIds: [(await ctx.fresh.employee()).id] }, shiftId: ctx.b.rows.shift.id, effectiveFrom: "2031-01-01" } }],
+    own: async (ctx) => ({ path: `${ROSTER}/bulk/filter/preview`, body: { filter: { employeeIds: [(await ctx.fresh.employee()).id] }, shiftId: ctx.a.rows.shift.id, effectiveFrom: "2031-01-01" }, status: 200 }) },
+  // Without the preview's fingerprint a confirm is refused as stale (409) and writes nothing; shift-roster.int.test.ts
+  // runs the full preview → confirm.
+  [`POST ${ROSTER}/bulk/filter/confirm`]: { kind: "tenant", module: "attendance", permission: "roster:assign",
+    foreignRefs: async (ctx) => [{ path: `${ROSTER}/bulk/filter/confirm`, body: { filter: { employeeIds: [(await ctx.fresh.employee()).id] }, shiftId: ctx.b.rows.shift.id, effectiveFrom: "2031-01-01" } }],
+    own: async (ctx) => ({ path: `${ROSTER}/bulk/filter/confirm`, body: { filter: { employeeIds: [(await ctx.fresh.employee()).id] }, shiftId: ctx.a.rows.shift.id, effectiveFrom: "2031-01-01" }, status: 409 }) },
+  // The sweep's client sends JSON, so the CSV routes answer it 400 (upload a CSV); shift-roster.int.test.ts sends real files.
+  [`POST ${ROSTER}/bulk/csv/preview`]: { kind: "tenant", module: "attendance", permission: "roster:assign",
+    own: () => ({ path: `${ROSTER}/bulk/csv/preview?effectiveFrom=2031-01-01`, status: 400 }) },
+  [`POST ${ROSTER}/bulk/csv/confirm`]: { kind: "tenant", module: "attendance", permission: "roster:assign",
+    own: () => ({ path: `${ROSTER}/bulk/csv/confirm?effectiveFrom=2031-01-01`, status: 400 }) },
+  [`GET ${ROSTER}/bulk/template`]: { kind: "tenant", module: "attendance", permission: "roster:assign", own: () => ({ path: `${ROSTER}/bulk/template`, status: 200 }) },
   // The admin's own employee has no branch calendar, so picking tenant A's seeded optional holiday is refused (400);
   // tenant B's holiday id is a 404.
   [`POST ${HOLIDAYS}/me/picks`]: { kind: "tenant-session",
@@ -1159,6 +1367,68 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
       status: 200,
     }),
   },
+  // ── individual user permissions (spec 78) ─────────────────────────────────────────────────────
+  [`GET ${SETTINGS}/users/:id/permissions`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/users/${ctx.b.rows.user.id}/permissions` }),
+    own: async (ctx) => ({ path: `${SETTINGS}/users/${(await ctx.fresh.user("employee")).id}/permissions`, status: 200 }),
+  },
+  [`PUT ${SETTINGS}/users/:id/permissions`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: (ctx) => ({
+      path: `${SETTINGS}/users/${ctx.b.rows.user.id}/permissions`,
+      body: { reason: REASON, fingerprint: overridesFingerprint([]), changes: [{ permission: "document:upload", mode: "deny" }] },
+    }),
+    foreignRefs: async (ctx) => [
+      {
+        path: `${SETTINGS}/users/${(await ctx.fresh.user("employee")).id}/permissions`,
+        body: { reason: REASON, fingerprint: overridesFingerprint([]), changes: [{ permission: "document:view", mode: "allow", scope: "branch", targetId: ctx.b.rows.branch.id }] },
+      },
+    ],
+    own: async (ctx) => ({
+      path: `${SETTINGS}/users/${(await ctx.fresh.user("employee")).id}/permissions`,
+      body: { reason: REASON, fingerprint: overridesFingerprint([]), changes: [{ permission: "document:upload", mode: "deny" }] },
+      status: 200,
+    }),
+  },
+  [`POST ${SETTINGS}/users/:id/permissions/reset`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/users/${ctx.b.rows.user.id}/permissions/reset`, body: { reason: REASON, fingerprint: overridesFingerprint([]) } }),
+    own: async (ctx) => ({
+      path: `${SETTINGS}/users/${(await ctx.fresh.user("employee")).id}/permissions/reset`,
+      body: { reason: REASON, fingerprint: overridesFingerprint([]) },
+      status: 200,
+    }),
+  },
+  [`GET ${SETTINGS}/users/:id/permissions/history`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: (ctx) => ({ path: `${SETTINGS}/users/${ctx.b.rows.user.id}/permissions/history` }),
+    own: async (ctx) => ({ path: `${SETTINGS}/users/${(await ctx.fresh.user("employee")).id}/permissions/history`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/access-review/overrides/:overrideId/confirm`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: async (ctx) => ({ path: `${SETTINGS}/access-review/overrides/${(await freshForeignOverride(ctx.b.tenant.id, ctx.b.rows.user.id, ctx.a.admin.id)).id}/confirm`, body: { reason: REASON } }),
+    own: async (ctx) => ({
+      path: `${SETTINGS}/access-review/overrides/${(await freshOverride(ctx.a.tenant.id, (await ctx.fresh.user("employee")).id, ctx.a.admin.id)).id}/confirm`,
+      body: { reason: REASON },
+      status: 200,
+    }),
+  },
+  [`POST ${SETTINGS}/access-review/overrides/:overrideId/revoke`]: {
+    kind: "tenant",
+    permission: "role:manage",
+    foreign: async (ctx) => ({ path: `${SETTINGS}/access-review/overrides/${(await freshForeignOverride(ctx.b.tenant.id, ctx.b.rows.user.id, ctx.a.admin.id)).id}/revoke`, body: { reason: REASON } }),
+    own: async (ctx) => ({
+      path: `${SETTINGS}/access-review/overrides/${(await freshOverride(ctx.a.tenant.id, (await ctx.fresh.user("employee")).id, ctx.a.admin.id)).id}/revoke`,
+      body: { reason: REASON },
+      status: 200,
+    }),
+  },
   // ── notifications (spec 30) ─────────────────────────────────────────────────────────────────
   "GET /api/notifications": { kind: "tenant-session", own: () => ({ path: "/api/notifications", status: 200 }) },
   "GET /api/notifications/unread-count": { kind: "tenant-session", own: () => ({ path: "/api/notifications/unread-count", status: 200 }) },
@@ -1514,7 +1784,8 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
   },
   "PATCH /api/self-service/phone": {
     kind: "tenant-session",
-    own: (ctx) => ({ path: "/api/self-service/phone", body: { phone: ctx.unique("phone") }, status: 204 }),
+    // A valid, unique mobile number (the route enforces the mobile format, EMP-006): `ctx.unique` is not one.
+    own: () => ({ path: "/api/self-service/phone", body: { phone: `+91 9${randomInt(100_000_000, 1_000_000_000)}` }, status: 204 }),
   },
   "GET /api/self-service/profile-changes/:id": {
     kind: "tenant-session",
@@ -1723,6 +1994,9 @@ export const PERMISSION_ROUTES: Record<Permission, PermissionRoute | null> = {
   "policy:configure": { method: "GET", path: `${SETTINGS}/policies`, selfStatus: 403 },
   // Spec 48: the Holidays tab's options (branches, departments, designations).
   "holiday:manage": { method: "GET", path: "/api/holidays/options", selfStatus: 403 },
+  // Spec 49: the Shifts tab's list, and the roster's bulk-assignment template.
+  "shift:manage": { method: "GET", path: "/api/shifts", selfStatus: 403 },
+  "roster:assign": { method: "GET", path: "/api/roster/bulk/template", selfStatus: 403 },
   // Spec 46: Settings → Onboarding (templates) and Core HR → Onboarding (joinings).
   "onboarding:configure": { method: "GET", path: "/api/onboarding/templates", selfStatus: 403 },
   "onboarding:manage": { method: "GET", path: "/api/onboarding/joiners", selfStatus: 403 },

@@ -22,11 +22,18 @@ import {
   mfaVerifyUserRateLimit,
 } from "../../middleware/rate-limit.js";
 import { passwordRequests } from "../../lib/auth/password-check.js";
-import { forgotPasswordSchema, loginSchema, mfaConfirmSchema, mfaProofSchema, mfaVerifySchema } from "./schema.js";
+import { forgotPasswordSchema, loginSchema, mfaConfirmSchema, mfaProofSchema, mfaSetupSchema, mfaVerifySchema } from "./schema.js";
 import * as mfaService from "./mfa-service.js";
 import * as authService from "./service.js";
 
 export const authRouter = Router();
+
+// Every answer here is about one browser's own session (who is signed in, their permissions, their devices), so no
+// browser or proxy may keep a copy: without this, `/me` was answered from the HTTP cache by ETag revalidation (304).
+authRouter.use((_req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
 
 const requestMeta = (req: import("express").Request) => ({
   userAgent: req.get("user-agent") ?? null,
@@ -154,7 +161,8 @@ authRouter.get("/mfa", requireAuth, async (req, res) => {
 });
 
 authRouter.post("/mfa/setup", requireAuth, mfaProofRateLimit, async (req, res) => {
-  res.status(200).json(await mfaService.beginSetup(req.auth!));
+  // An empty body is a first set-up; a password and a code replace the authenticator that is on.
+  res.status(200).json(await mfaService.beginSetup(req.auth!, parseBody(mfaSetupSchema, req.body ?? {})));
 });
 
 authRouter.post("/mfa/confirm", requireAuth, mfaProofRateLimit, async (req, res) => {

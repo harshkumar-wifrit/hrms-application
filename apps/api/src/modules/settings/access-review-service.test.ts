@@ -27,6 +27,8 @@ vi.mock("../../lib/tenant-scope.js", () => ({
 }));
 vi.mock("../../lib/audit.js", () => ({ writeAudit: writeAuditMock }));
 vi.mock("./role-service.js", () => ({ revokeRole: revokeRoleMock }));
+// Spec 78 §13: the override rows have their own tests (user-permission-service, user-permissions.int); none here.
+vi.mock("./user-permission-service.js", () => ({ listOverrideReviewItems: async () => [] }));
 // The reviewer's live authority (decision 09-6) is read under the lock; here it is whatever a test says.
 vi.mock("../../lib/access/access.js", () => ({ resolveRoleAdminAuthority: authorityMock }));
 vi.mock("../../lib/access/role-guards.js", async (importOriginal) => ({
@@ -118,7 +120,7 @@ describe("listAccessReview", () => {
       assignment({ role: { name: "Employee", grants: [{ permission: "employee:read", scope: "self" }] } }),
     ]);
 
-    expect(await listAccessReview()).toEqual({ items: [] });
+    expect(await listAccessReview()).toEqual({ items: [], overrides: [] });
     expect(tenantPrismaMock.auditLog.findMany).not.toHaveBeenCalled();
   });
 
@@ -239,7 +241,7 @@ describe("revokeAccess", () => {
 
     await revokeAccess("ur-1", { reason: "No longer needed" }, ctx);
 
-    expect(revokeRoleMock).toHaveBeenCalledWith("u1", "ur-1", { reason: "No longer needed" }, ctx);
+    expect(revokeRoleMock).toHaveBeenCalledWith("u1", "ur-1", { reason: "No longer needed" }, ctx, undefined);
   });
 
   it("404s for an assignment outside the tenant and revokes nothing", async () => {

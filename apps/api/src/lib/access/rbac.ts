@@ -6,6 +6,7 @@
 // half: the vocabulary and the maths of combining grants — no database, no Express.
 
 import { PERMISSION_KEYS, type PermissionKey } from "@hrms/shared";
+import { isAllowEligible, isDenyEligible } from "./override-policy.js";
 
 // The list itself lives in `packages/shared` (spec 26a) so the web can type `/me`'s `permissions` field
 // against the same keys — this is the only place in the API that names it, everything else imports `Permission`.
@@ -29,6 +30,25 @@ export const RESERVED_PERMISSIONS = [
 ] as const satisfies readonly Permission[];
 
 export const isPermission = (value: string): value is Permission => (PERMISSIONS as readonly string[]).includes(value);
+
+/**
+ * Permissions that act on one's OWN employment (clock in, apply for leave, resign). Every employee's role holds them at
+ * `self`; the organization owner, who is not an employee, never does (decision OWN-1).
+ */
+export const PERSONAL_SELF_SERVICE_PERMISSIONS = ["attendance:check-in", "leave:apply", "resignation:submit"] as const satisfies readonly Permission[];
+
+/**
+ * What the organization owner holds (decision OWN-1): every permission at `all` in their own company — every module that
+ * exists today and every key a later spec adds — except personal self-service (the owner is not an employee) and the
+ * reserved keys no route enforces yet (which also keeps the owner clear of both segregation-of-duties pairs). It comes
+ * from ownership, not from a role, so no role edit, revoke or individual Deny reduces it. It is business authority only:
+ * tenant isolation, row-level security, validation, locked periods, the second factor and audit still apply.
+ */
+export const OWNER_PERMISSIONS: readonly Permission[] = PERMISSIONS.filter(
+  (permission) =>
+    !(PERSONAL_SELF_SERVICE_PERMISSIONS as readonly string[]).includes(permission) &&
+    !(RESERVED_PERMISSIONS as readonly string[]).includes(permission),
+);
 
 export const SCOPES = ["all", "entity", "branch", "department", "team", "self", "masked", "none"] as const;
 export type Scope = (typeof SCOPES)[number];
@@ -87,20 +107,64 @@ export type Access = {
   /** The HR record behind the login — `team` and `self` are anchored on it. */
   employeeId: string | null;
   grants: ReadonlyMap<Permission, ResolvedGrant>;
+  /** The organization owner (decision OWN-1). Set only by `loadAccess` from `Tenant.ownerUserId`; absent means no. */
+  owner?: boolean;
 };
 
 type Accumulator = { scope: Scope; team: boolean; self: boolean; masked: boolean; entityIds: Set<string>; branchIds: Set<string>; departmentIds: Set<string> };
 
 /**
- * Union of every assignment (PRD §7 rule 8): for each permission the widest scope, plus every target and
- * kind that contributed. An inactive role contributes nothing. A grant at a targeted scope on an
- * assignment that carries no target also contributes nothing — it fails closed rather than widening to
- * everyone. Unknown permission keys (a key a later spec retires) are ignored.
+ * One active individual override (spec 78, RBAC-OVR-1), as `loadAccess` reads it from `UserPermissionOverride`. An Allow
+ * carries its scope and, for a targeted scope, the one target; a Deny carries neither.
  */
-export const buildAccess = (input: { userId: string; employeeId: string | null; assignments: readonly AccessAssignment[] }): Access => {
-  const merged = new Map<Permission, Accumulator>();
+export type AccessOverride = {
+  permission: string;
+  effect: "allow" | "deny";
+  scope: Scope | null;
+  scopeEntityId: string | null;
+  scopeBranchId: string | null;
+  scopeDepartmentId: string | null;
+};
 
-  for (const assignment of input.assignments) {
+/**
+ * Effective access (PRD §7 rule 8 as amended by RBAC-OVR-1): the union of every role assignment and every eligible
+ * individual Allow, minus every eligible individual Deny. For each permission: the widest scope, plus every target and
+ * kind that contributed. An inactive role contributes nothing. A grant at a targeted scope on an assignment that
+ * carries no target also contributes nothing — it fails closed rather than widening to everyone. Unknown permission
+ * keys (a key a later spec retires) are ignored.
+ *
+ * Overrides are checked against the eligibility policy HERE, at read time, so a key tightened later stops a stale row
+ * at once: an Allow the policy does not allow at that scope is ignored, and a Deny of a protected key (role and
+ * security administration, audit, payroll) is ignored, so a stray row can never strip a Super Admin of role
+ * administration. An Allow is folded exactly like a one-grant role assignment, so its reach is computed from its
+ * placement like any role's — never from the scope's rank. A Deny removes the whole permission (every scope, `self`
+ * and `masked` included), whatever any role gives.
+ */
+export const buildAccess = (input: {
+  userId: string;
+  employeeId: string | null;
+  assignments: readonly AccessAssignment[];
+  overrides?: readonly AccessOverride[];
+  /** Decision OWN-1: the organization owner. Adds `OWNER_PERMISSIONS` at `all` after every Deny, so none removes them. */
+  owner?: boolean;
+}): Access => {
+  const merged = new Map<Permission, Accumulator>();
+  const overrides = input.overrides ?? [];
+  const allowAssignments: AccessAssignment[] = overrides
+    .filter((override) => override.effect === "allow" && isAllowEligible(override.permission, override.scope))
+    // Spec 78 §5.2/§7: a Team or Self Allow needs the login's employee record; without one it contributes nothing — not
+    // even the scope label a route guard checks. (A login's employee link cannot change under an active Team/Self Allow:
+    // migration 20261207100000.)
+    .filter((override) => (override.scope !== "team" && override.scope !== "self") || input.employeeId !== null)
+    .map((override) => ({
+      roleStatus: "active",
+      grants: [{ permission: override.permission, scope: override.scope as Scope }],
+      scopeEntityId: override.scope === "entity" ? override.scopeEntityId : null,
+      scopeBranchId: override.scope === "branch" ? override.scopeBranchId : null,
+      scopeDepartmentId: override.scope === "department" ? override.scopeDepartmentId : null,
+    }));
+
+  for (const assignment of [...input.assignments, ...allowAssignments]) {
     if (assignment.roleStatus !== "active") continue;
 
     for (const { permission, scope } of assignment.grants) {
@@ -127,6 +191,28 @@ export const buildAccess = (input: { userId: string; employeeId: string | null; 
     }
   }
 
+  for (const override of overrides) {
+    if (override.effect === "deny" && isPermission(override.permission) && isDenyEligible(override.permission)) merged.delete(override.permission);
+  }
+
+  // Decision OWN-1: ownership is applied last, so neither a role change nor an individual Deny reduces it. The owner is not
+  // an employee, so the personal self-service a role (Super Admin's own `self` grants) would give is taken away.
+  if (input.owner) {
+    for (const permission of PERSONAL_SELF_SERVICE_PERMISSIONS) merged.delete(permission);
+    for (const permission of OWNER_PERMISSIONS) {
+      const entry = merged.get(permission);
+      merged.set(permission, {
+        scope: "all",
+        team: entry?.team ?? false,
+        self: entry?.self ?? false,
+        masked: false,
+        entityIds: entry?.entityIds ?? new Set(),
+        branchIds: entry?.branchIds ?? new Set(),
+        departmentIds: entry?.departmentIds ?? new Set(),
+      });
+    }
+  }
+
   const grants = new Map<Permission, ResolvedGrant>();
   for (const [permission, entry] of merged) {
     grants.set(permission, {
@@ -139,7 +225,7 @@ export const buildAccess = (input: { userId: string; employeeId: string | null; 
       departmentIds: [...entry.departmentIds],
     });
   }
-  return { userId: input.userId, employeeId: input.employeeId, grants };
+  return { userId: input.userId, employeeId: input.employeeId, grants, ...(input.owner ? { owner: true } : {}) };
 };
 
 /** The widest scope the user holds for `permission`, or "none". */

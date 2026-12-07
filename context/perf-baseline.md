@@ -198,6 +198,24 @@ Margin: the slower commit used 39 % of its 8-minute limit (188 s of 480 s), so t
 
 Not measured here: failure and retry behaviour at 5,000 rows (covered at 5 rows by `bulk-import-export.int.test.ts` and the new `import-validation-job.int.test.ts`); peak memory on the API under concurrent imports.
 
+## Spec 78 — individual permission overrides (2026-12-07, two runs)
+
+Same machine, harness and data as above (500 employees, 2 legal entities, 201 signed-in users; database 14 MB). Run with `PERF_OUT=<file> TEST_DB_PORT=54345 TEST_DB_DIR=.test-db-perf node ../../scripts/vitest.mjs run --config vitest.perf.config.ts src/perf/baseline.perf.test.ts` (the baseline file only; the import-capacity harness was not re-run). Revision: the uncommitted working tree of 2026-12-07 on `a3b581b` — Spec 78 **plus** every other uncommitted change since the 2026-12-01 baseline (specs 45–48 follow-ups, the pre-joining gate, mobile-number and notice fixes), so end-to-end differences are not Spec 78's alone. Nobody in the seeded tenant holds an override, which is the common case: `loadAccess` pays one extra indexed query (partial index on active rows) that returns nothing.
+
+| | 2026-12-01 run 1 / run 2 | 2026-12-07 run 1 / run 2 |
+|---|---|---|
+| **Median added by role resolution** (`resolveAccess` minus an empty tenant transaction) | +3.6 / +3.8 ms | **+3.8 / +4.5 ms** |
+| `resolveAccess(userId)` p50 / p95 | 5.9 / 6.9 · 6.1 / 7.1 ms | 5.4 / 7.1 · 6.3 / 8.3 ms |
+| Read, mixed p95 (concurrency 10) | 166.9 / 160.8 ms | 193.8 / 201.9 ms |
+| `GET /api/auth/me` p95 | 90.2 / 75.0 ms | 91.3 / 106.8 ms |
+| Write, worst p95 | 223.7 ms | 220.7 / 242.5 ms |
+| Dashboard-equivalent p95 | 43.1 / 41.1 ms | 48.0 / 50.2 ms |
+| 100 sessions p95 | 935.9 / 857.3 ms | 1,153.6 / 1,269.4 ms |
+| 200 sessions p95 | 1,817.3 / 1,784.5 ms | 2,211.8 / 2,399.3 ms |
+| Errors | 0 | 0 |
+
+**Reading.** The isolated cost of individual permission resolution is about **+0.2 to +0.7 ms per request** at the median (role-resolution delta). Read, write and dashboard targets are still met with wide margins. The end-to-end figures are 15–35 % higher than on 2026-12-01; that includes all the other work since then and run-to-run noise on a shared laptop, and was not attributed further. The existing miss stands and is larger: read p95 at 100 simultaneous sessions is 1.15–1.27 s against 500 ms (plan: "Misses and remediation plan" above). Not measured: a user who holds many overrides (at most 45, one per key) — the resolver folds them in memory after one query.
+
 ## Raw results
 
 Run JSON was written to the session scratchpad (`perf-run1.json`, `perf-run2.json`); the tables above are copied from them without rounding beyond 0.1 ms.

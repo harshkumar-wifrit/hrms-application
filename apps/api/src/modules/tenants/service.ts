@@ -26,7 +26,7 @@ import { sendAuthLink } from "../../lib/auth/auth-notices.js";
 import { inAuthTransaction } from "../../lib/auth/auth-transaction.js";
 import { seedRoleTemplates } from "../../lib/access/role-seed.js";
 import { PRIMARY_ROLE_TEMPLATE } from "../../lib/access/role-templates.js";
-import { employmentEventsSchedule, projectionOf, recordJoin } from "../core-hr/employment-join.js";
+import { employmentEventsSchedule } from "../core-hr/employment-join.js";
 import { approvalSlaSchedule, delegationEndSchedule } from "../approvals/approval-schedules.js";
 import { importStagingPurgeSchedule } from "../core-hr/import-retention-defaults.js";
 import { documentExpirySchedule, seedDocumentTypes } from "../documents/document-type-defaults.js";
@@ -35,7 +35,6 @@ import type { ListTenantsQuery } from "./schema.js";
 
 const PASSWORD_SALT_ROUNDS = 12;
 const DEFAULT_TENANT_STATUS: TenantStatus = "active";
-const FIRST_ADMIN_EMPLOYEE_CODE = "ADMIN-0001";
 
 // Worst-first: a tenant with even one suspended module needs attention before one that's merely expiring.
 const SUBSCRIPTION_SEVERITY: EffectiveModuleStatus[] = ["suspended", "expired", "grace", "expiring", "active"];
@@ -79,7 +78,8 @@ export const listTenants = async (query: ListTenantsQuery): Promise<TenantListIt
       name: tenant.name,
       slug: tenant.slug,
       status: tenant.status as TenantStatus,
-      employeeCount: tenant._count.employees,
+      // Decision OWN-1: the owner's legacy employee record (older tenants) is not part of the workforce.
+      employeeCount: tenant._count.employees - (tenant.legacyOwnerEmployeeId ? 1 : 0),
       activeModuleCount: countActiveModules(moduleStatuses),
       subscriptionStatus: computeSubscriptionStatus(moduleStatuses),
       createdAt: tenant.createdAt.toISOString(),
@@ -130,28 +130,11 @@ export const createTenant = async (input: CreateTenantInput, actorUserId: string
 
       // Every employee needs a legal entity, so a tenant starts with one named after the company; the
       // tenant admin renames it or adds more under Core HR → Organization.
-      const legalEntity = await tx.legalEntity.create({ data: { tenantId: tenant.id, name: tenant.name } });
+      await tx.legalEntity.create({ data: { tenantId: tenant.id, name: tenant.name } });
 
-      const adminEmployee = await tx.employee.create({
-        data: {
-          tenantId: tenant.id,
-          legalEntityId: legalEntity.id,
-          code: FIRST_ADMIN_EMPLOYEE_CODE,
-          name: input.adminName,
-          email: input.adminEmail,
-          joinedAt: new Date(),
-        },
-      });
-
-      // Spec 35: the first admin's employment history starts with their join, and the tenant gets its daily schedule
-      // for applying future-dated employment events.
-      await recordJoin(tx, {
-        tenantId: tenant.id,
-        employeeId: adminEmployee.id,
-        joinedAt: adminEmployee.joinedAt.toISOString().slice(0, 10),
-        values: projectionOf(adminEmployee),
-        actorUserId,
-      });
+      // Decision OWN-1: the first admin is the organization OWNER, not an employee — no employee record, no employee code,
+      // no join event, no department, manager or policy. Spec 35: the tenant gets its daily schedule for applying
+      // future-dated employment events (of the employees it will add).
       await tx.jobSchedule.create({ data: employmentEventsSchedule(tenant.id, tenant.timezone) });
 
       // Spec 36: the default document types, and the daily scan that sends expiry reminders.
@@ -174,16 +157,21 @@ export const createTenant = async (input: CreateTenantInput, actorUserId: string
       // The 13 role templates are copied into the tenant, and its first admin holds the Super Admin one.
       // `User.role` below is only the primary role label; the UserRole is what grants access.
       const roleIds = await seedRoleTemplates(tx, tenant.id);
+      // The owner's name is the login's own (`User.name`): there is no employee record to take it from.
       const admin = await tx.user.create({
         data: {
           tenantId: tenant.id,
+          name: input.adminName,
           email: input.adminEmail,
           password: placeholderPassword,
           role: Role.TenantAdmin,
           status: UserStatus.Invited,
-          employeeId: adminEmployee.id,
+          employeeId: null,
         },
       });
+      // Decision OWN-1: ownership is recorded on the tenant, apart from roles. The Super Admin role below can later be
+      // given to others without making them the owner, and taking it away never removes ownership.
+      await tx.tenant.update({ where: { id: tenant.id }, data: { ownerUserId: admin.id } });
       await tx.userRole.create({
         data: {
           tenantId: tenant.id,
@@ -212,6 +200,7 @@ export const createTenant = async (input: CreateTenantInput, actorUserId: string
           name: { from: null, to: tenant.name },
           slug: { from: null, to: tenant.slug },
           modules: { from: null, to: input.modules.map((module) => module.moduleCode) },
+          ownerUserId: { from: null, to: admin.id },
         },
       });
 
@@ -298,7 +287,8 @@ export const getTenantDetail = async (tenantId: string): Promise<TenantDetail> =
   if (!tenant) throw new AppError(404, "NOT_FOUND", "Tenant not found");
 
   const [employees, users, activeUsers, devices] = await Promise.all([
-    platformPrisma.employee.count({ where: { tenantId, status: "active" } }),
+    // Decision OWN-1: the owner's legacy employee record (older tenants) takes no seat.
+    platformPrisma.employee.count({ where: { tenantId, status: "active", ...(tenant.legacyOwnerEmployeeId ? { id: { not: tenant.legacyOwnerEmployeeId } } : {}) } }),
     platformPrisma.user.count({ where: { tenantId } }),
     platformPrisma.user.count({ where: { tenantId, status: "active" } }),
     platformPrisma.device.count({ where: { tenantId } }),

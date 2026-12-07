@@ -7,6 +7,7 @@ import {
   PROFILE_CHANGE_LABELS,
   type ApprovalInboxResponse,
   type ApprovalRequestDetail,
+  type EmployeeDetail,
   type MyApprovalsResponse,
   type ProfileChangeInput,
   type ProfileChangeItem,
@@ -21,8 +22,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { apiClient, ApiError } from "@/lib/api-client";
 import { StatusBadge } from "@/components/status-badge";
+import { formatSubmittedOn, type RequestsPageMode, type RequestsView } from "@/lib/requests-views";
 
-type View = "waiting" | "mine";
+type View = RequestsView;
 type ResignationDetail = { category: string; reason: string; submittedOn: string; preferredLastWorkingDay: string | null;
   proposedLastWorkingDay: string; agreedLastWorkingDay: string | null; notice: { length: number; unit: string; source: string; shortfallDays: number };
   requestedDecision: string; finalDecision: string | null; employee: { name: string; code: string } };
@@ -38,7 +40,9 @@ const relativeTime = (date: string) => {
   return `${Math.floor(hours / 24)}d ${suffix}`;
 };
 
-export function RequestsPage({ initialRequestId, initialView }: { initialRequestId: string | null; initialView: View }) {
+export function RequestsPage({ initialRequestId, initialView, mode, employeeId, timeZone }: {
+  initialRequestId: string | null; initialView: View; mode: RequestsPageMode; employeeId: string | null; timeZone: string;
+}) {
   const [view, setView] = useState<View>(initialView);
   const [version, setVersion] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(initialRequestId);
@@ -56,8 +60,9 @@ export function RequestsPage({ initialRequestId, initialView }: { initialRequest
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
   useEffect(() => {
     let ignore = false;
-    const load = view === "waiting"
-      ? apiClient<ApprovalInboxResponse>("/api/approvals/inbox?status=pending").then((data) => data.items.map((item): Row => ({
+    // "Pending approvals" / "Waiting on me" and "Request history" are the same inbox: pending steps, or decided ones.
+    const load = view !== "mine"
+      ? apiClient<ApprovalInboxResponse>(`/api/approvals/inbox?status=${view === "waiting" ? "pending" : "decided"}`).then((data) => data.items.map((item): Row => ({
           id: item.stepId, requestId: item.requestId, label: typeLabel(item.requestType, item.payload), status: item.stepStatus,
           submittedAt: item.submittedAt, ageHours: item.ageHours, holder: item.onBehalfOf?.name ?? null, dueAt: item.dueAt,
           requester: `${item.requester.name} · ${item.requester.code}`, payload: item.payload,
@@ -86,24 +91,29 @@ export function RequestsPage({ initialRequestId, initialView }: { initialRequest
     : selected;
   return <div className="flex min-w-0 flex-col gap-5">
     <header className="flex flex-wrap items-start justify-between gap-3">
-      <div><h1 className="text-2xl font-semibold">Requests</h1><p className="text-sm text-muted-foreground">Review approvals waiting on you or track your requests.</p></div>
-      <Button onClick={() => setShowForm((shown) => !shown)} variant={showForm ? "outline" : "default"}><FilePlus2 />{showForm ? "Close form" : "Request a profile change"}</Button>
+      <div><h1 className="text-2xl font-semibold">Requests</h1><p className="text-sm text-muted-foreground">{mode.selfService ? "Review approvals waiting on you or track your requests." : "Review and decide the requests routed to you."}</p></div>
+      {/* Personal request features need an employee record: never the organization owner (decision OWN-1). */}
+      {mode.selfService && <Button onClick={() => setShowForm((shown) => !shown)} variant={showForm ? "outline" : "default"}><FilePlus2 />{showForm ? "Close form" : "Request a profile change"}</Button>}
     </header>
-    {showForm && <ProfileChangeForm onSubmitted={() => { setShowForm(false); setView("mine"); refresh(); }} />}
-    <PhoneForm />
-    <Tabs value={view} onValueChange={(v) => setView(v === "mine" ? "mine" : "waiting")}>
-      <TabsList><TabsTrigger value="waiting">Waiting on me</TabsTrigger><TabsTrigger value="mine">My requests</TabsTrigger></TabsList>
+    {mode.selfService && showForm && <ProfileChangeForm onSubmitted={() => { setShowForm(false); setView("mine"); refresh(); }} />}
+    {mode.selfService && <PhoneForm employeeId={employeeId} />}
+    <Tabs value={view} onValueChange={(v) => setView(mode.views.find((candidate) => candidate === v) ?? "waiting")}>
+      <TabsList>{mode.views.map((candidate) => <TabsTrigger key={candidate} value={candidate}>{mode.labels[candidate]}</TabsTrigger>)}</TabsList>
     </Tabs>
-    {error ? <ErrorState message={error} onRetry={refresh} /> : loading ? <LoadingState /> : rows.length === 0 && !linkedOutside ? <EmptyState icon={Inbox} title={view === "waiting" ? "Nothing waiting on you" : "No requests yet"} description={view === "waiting" ? "Requests routed to you will appear here." : "Profile changes you submit will appear here."} /> :
+    {error ? <ErrorState message={error} onRetry={refresh} /> : loading ? <LoadingState /> : rows.length === 0 && !linkedOutside ? <EmptyState icon={Inbox} title={emptyTitle(view)} description={view === "waiting" ? "Requests routed to you will appear here." : view === "history" ? "Requests you have decided will appear here." : "Profile changes you submit will appear here."} /> :
       <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(260px,0.8fr)_minmax(0,1.4fr)]">
-        {rows.length === 0 ? <EmptyState icon={Inbox} title={view === "waiting" ? "Nothing waiting on you" : "No requests yet"} description="The request you opened is shown here." /> :
+        {rows.length === 0 ? <EmptyState icon={Inbox} title={emptyTitle(view)} description="The request you opened is shown here." /> :
         <Card className="gap-0 overflow-hidden p-0"><ul className="divide-y">{rows.map((row) => <li key={row.id}><button onClick={() => { setLinkedId(null); setSelectedId(row.requestId); }} aria-current={!linkedOutside && selectedId === row.requestId ? "true" : undefined} className={`w-full p-4 text-left hover:bg-muted/50 ${!linkedOutside && selectedId === row.requestId ? "bg-muted" : ""}`}>
           <div className="flex items-start justify-between gap-2"><span className="font-medium">{row.label}</span><StatusBadge status={row.status} /></div>
-          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">{row.requester && <span>{row.requester}</span>}<span className={row.ageHours !== null && row.ageHours >= 48 ? "font-medium text-warning" : ""}>{ageLabel(row.ageHours)}</span>{row.holder && <span>With {row.holder}</span>}{view === "mine" && row.dueAt && <span>Escalates {relativeTime(row.dueAt)}</span>}</div>
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">{row.requester && <span>{row.requester}</span>}<span>Submitted {formatSubmittedOn(row.submittedAt, timeZone)}</span>{view !== "history" && <span className={row.ageHours !== null && row.ageHours >= 48 ? "font-medium text-warning" : ""}>{ageLabel(row.ageHours)}</span>}{row.holder && <span>With {row.holder}</span>}{view === "mine" && row.dueAt && <span>Escalates {relativeTime(row.dueAt)}</span>}</div>
         </button></li>)}</ul></Card>}
         {detailRow ? <RequestDetail key={detailRow.requestId} row={detailRow} view={view} onChanged={refresh} /> : <Card className="p-6 text-sm text-muted-foreground">Choose a request to see its details.</Card>}
       </div>}
   </div>;
+}
+
+function emptyTitle(view: View) {
+  return view === "waiting" ? "Nothing waiting on you" : view === "history" ? "No decided requests yet" : "No requests yet";
 }
 
 function typeLabel(type: string, payload: Record<string, unknown>) {
@@ -198,7 +208,21 @@ function ProfileChangeForm({ onSubmitted, resubmitId, initialKind }: { onSubmitt
   </form></Card>;
 }
 
-function PhoneForm() {
+/** The mobile-number form shows only when the caller's personal write reaches their own record: the API's check, read back. */
+function PhoneForm({ employeeId }: { employeeId: string | null }) {
+  const [allowed, setAllowed] = useState(false);
+  useEffect(() => {
+    if (!employeeId) return;
+    let ignore = false;
+    apiClient<{ item: EmployeeDetail }>(`/api/core-hr/employees/${employeeId}`)
+      .then((data) => { if (!ignore) setAllowed(data.item.canEdit.personal); })
+      .catch(() => { if (!ignore) setAllowed(false); });
+    return () => { ignore = true; };
+  }, [employeeId]);
+  return allowed ? <PhoneEditor /> : null;
+}
+
+function PhoneEditor() {
   const [open, setOpen] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);

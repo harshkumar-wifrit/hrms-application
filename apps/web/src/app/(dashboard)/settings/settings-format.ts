@@ -1,4 +1,15 @@
-import { INVITABLE_ROLES, reasonSchema, type InvitableRole, type PermissionScope, type SettingsUser } from "@hrms/shared";
+import {
+  INVITABLE_ROLES,
+  reasonSchema,
+  type InvitableRole,
+  type OverrideAllowScope,
+  type OverrideEligibility,
+  type OverrideMode,
+  type PermissionScope,
+  type SettingsUser,
+  type UserPermissionChange,
+  type UserPermissionRow,
+} from "@hrms/shared";
 /**
  * "UTC+5:30" for a zone at `now`. Daylight saving moves a zone's offset through the year, so the label
  * is for the moment it is read.
@@ -200,19 +211,100 @@ export function assignableMainRoles(canManageRoles: boolean): InvitableRole[] {
 }
 
 /**
- * Whether to offer "Disable user" on this row. Needs `settings:manage`; someone holding a role that assigns roles
- * (Organization Admin) also needs `role:assign`, and someone holding one that manages roles (Super Admin) needs
- * `role:manage` — the same as taking those roles away.
+ * Whether to offer "Disable user" on this row: `settings:manage`, and the server's verdict on this person (`canAdminister`,
+ * PLT-004). Someone who administers roles or settings is disabled only by an actor with the authority that would take those
+ * roles away (Fix 09). The verdict comes from the API, so the screen never names a role to decide it. Missing means no.
  */
-export function canDisableUser(
-  user: Pick<SettingsUser, "roles">,
-  authority: { canManageUsers: boolean; canAssignRoles: boolean; canManageRoles: boolean },
-): boolean {
-  if (!authority.canManageUsers) return false;
-  const codes = new Set(user.roles.map((chip) => chip.roleCode));
-  const managesRoles = codes.has("super_admin");
-  const assignsRoles = managesRoles || codes.has("organization_admin");
-  if (managesRoles && !authority.canManageRoles) return false;
-  if (assignsRoles && !authority.canAssignRoles) return false;
-  return true;
+export function canDisableUser(user: Pick<SettingsUser, "canAdminister">, authority: { canManageUsers: boolean }): boolean {
+  return authority.canManageUsers && user.canAdminister === true;
+}
+
+// ─────────── Individual user permissions (spec 78) ───────────
+// Display rules only: the API decides eligibility and authority, and sends both with every read.
+
+export const OVERRIDE_MODE_LABELS: Record<OverrideMode, string> = { inherit: "Inherit", allow: "Allow", deny: "Deny" };
+
+/** What the drawer may offer for a permission: Inherit always, Allow and Deny only where the policy allows them. */
+export function overrideModeOptions(eligibility: OverrideEligibility): OverrideMode[] {
+  return [
+    "inherit",
+    ...(eligibility.allow && eligibility.allowScopes.length > 0 ? (["allow"] as const) : []),
+    ...(eligibility.deny ? (["deny"] as const) : []),
+  ];
+}
+
+/** One sentence on what may be set per person, or null when both Allow and Deny are open. */
+export function eligibilityNote(eligibility: OverrideEligibility): string | null {
+  if (eligibility.lockedReason && !eligibility.allow && !eligibility.deny) return eligibility.lockedReason;
+  if (!eligibility.allow && eligibility.deny) return "Can only be removed for one person (Deny), not added.";
+  if (eligibility.allow && !eligibility.deny) return "Can only be added for one person (Allow), not removed.";
+  return null;
+}
+
+/** What the drawer holds for one permission: its mode, and for an Allow the scope and target. */
+export type PermissionDraft = { mode: OverrideMode; scope: OverrideAllowScope | null; targetId: string | null };
+
+/** The saved state of a row as a draft: Inherit when there is no override. */
+export function savedDraft(row: Pick<UserPermissionRow, "override">): PermissionDraft {
+  if (!row.override) return { mode: "inherit", scope: null, targetId: null };
+  if (row.override.effect === "deny") return { mode: "deny", scope: null, targetId: null };
+  return { mode: "allow", scope: row.override.scope, targetId: row.override.target?.id ?? null };
+}
+
+const TARGETED: readonly string[] = ["entity", "branch", "department"];
+export const isTargetedAllowScope = (scope: string | null): boolean => scope !== null && TARGETED.includes(scope);
+
+const sameDraft = (a: PermissionDraft, b: PermissionDraft): boolean =>
+  a.mode === b.mode && (a.mode !== "allow" || (a.scope === b.scope && (isTargetedAllowScope(a.scope) ? a.targetId === b.targetId : true)));
+
+/** Whether a draft can be saved: an Allow needs a scope, and a targeted scope needs its target. */
+export function draftComplete(draft: PermissionDraft): boolean {
+  if (draft.mode !== "allow") return true;
+  if (!draft.scope) return false;
+  return !isTargetedAllowScope(draft.scope) || Boolean(draft.targetId);
+}
+
+/** The changes a save sends: every edited permission whose draft differs from what is saved, in the order given. */
+export function permissionChanges(
+  rows: readonly Pick<UserPermissionRow, "permission" | "override">[],
+  edits: Readonly<Record<string, PermissionDraft>>,
+): UserPermissionChange[] {
+  const changes: UserPermissionChange[] = [];
+  for (const row of rows) {
+    const edited = edits[row.permission];
+    if (!edited || sameDraft(edited, savedDraft(row))) continue;
+    changes.push({
+      permission: row.permission,
+      mode: edited.mode,
+      scope: edited.mode === "allow" ? edited.scope : null,
+      targetId: edited.mode === "allow" && isTargetedAllowScope(edited.scope) ? edited.targetId : null,
+    });
+  }
+  return changes;
+}
+
+/**
+ * What the effective scope will read after saving this draft — a preview for the drawer, never authority. A Deny is
+ * None; Inherit is what the roles give; an Allow adds its scope to the inherited one ("Self + Branch").
+ */
+export function previewScope(inherited: PermissionScope, draft: PermissionDraft): string {
+  if (draft.mode === "deny") return SCOPE_LABELS.none;
+  if (draft.mode === "inherit" || !draft.scope) return SCOPE_LABELS[inherited];
+  if (inherited === "none" || inherited === draft.scope) return SCOPE_LABELS[draft.scope];
+  if (inherited === "all") return SCOPE_LABELS.all;
+  return `${SCOPE_LABELS[inherited]} + ${SCOPE_LABELS[draft.scope]}`;
+}
+
+/** Case-insensitive search over the key and its description. */
+export function matchesPermission(row: Pick<UserPermissionRow, "permission" | "description">, search: string): boolean {
+  const term = search.trim().toLowerCase();
+  if (!term) return true;
+  return row.permission.toLowerCase().includes(term) || row.description.toLowerCase().includes(term);
+}
+
+/** "Allow · Branch · Pune Office", "Deny", "Inherit" — how a draft reads in the review step and history. */
+export function describeDraft(draft: Pick<PermissionDraft, "mode" | "scope">, targetName?: string | null): string {
+  if (draft.mode !== "allow") return OVERRIDE_MODE_LABELS[draft.mode];
+  const scope = draft.scope ? SCOPE_LABELS[draft.scope] : "?";
+  return targetName ? `Allow · ${scope} · ${targetName}` : `Allow · ${scope}`;
 }

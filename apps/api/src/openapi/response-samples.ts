@@ -24,6 +24,7 @@ import { SELF_SERVICE_SAMPLES } from "./samples/self-service.js";
 import { SETTINGS_SAMPLES } from "./samples/settings.js";
 import { RESIGNATION_SAMPLES } from "./samples/resignations.js";
 import { HOLIDAY_SAMPLES } from "./samples/holidays.js";
+import { SHIFT_SAMPLES } from "./samples/shifts.js";
 
 export type ResponseSample = { example?: unknown; examples?: Record<string, NamedExample> };
 
@@ -53,4 +54,5 @@ export const RESPONSE_SAMPLES: Readonly<Record<string, Readonly<Record<string, R
   ONBOARDING_SAMPLES,
   RESIGNATION_SAMPLES,
   HOLIDAY_SAMPLES,
+  SHIFT_SAMPLES,
 );
