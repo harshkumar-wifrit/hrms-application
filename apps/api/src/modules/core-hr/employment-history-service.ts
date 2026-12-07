@@ -4,6 +4,7 @@
 // writes the event, the primary reporting lines it implies, the projection on `Employee` (when the date has come) and
 // the audit row. An event dated after today waits for the daily `employment.apply-due-events` job, which applies it on
 // its date. Events are never edited or deleted (the database refuses it); a correction is a new event with a reason.
+import { assertMayChangeEmployeeAccount } from "../../lib/access/target-protection.js";
 import { clearProbationOnConfirmation } from "../onboarding/probation.js";
 import {
   EMPLOYMENT_EVENT_LABELS,
@@ -28,7 +29,7 @@ import { writeAudit, SYSTEM_ACTOR, type AuditDiff } from "../../lib/audit.js";
 import { addDaysToIso, dateOfIso, isoDateOf } from "../../lib/dates.js";
 import { AppError } from "../../lib/errors.js";
 import type { Access } from "../../lib/access/rbac.js";
-import { canReachEmployee, coversPlacement, resolveVisibleEmployeeIds } from "../../lib/access/scope.js";
+import { assertNotOwnRecord, canReachEmployee, coversPlacement, resolveVisibleEmployeeIds } from "../../lib/access/scope.js";
 import { findLockContaining, type LockedPeriod } from "../../lib/policy/period-lock.js";
 import { getTenantContext, tenantPrisma, tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { describeChanges, loadActorNames, loadNameLookup, parseDiff } from "./employee-audit.js";
@@ -206,6 +207,7 @@ export const recordEmploymentEvent = async (
   input: EmploymentEventInput,
   ctx: HistoryContext,
 ): Promise<EmploymentEventResponse> => {
+  assertNotOwnRecord(ctx.access, employeeId);
   const writable = await writableIds(ctx.access);
   let recorded: { id: string; movedFrom: MovedFromLockedPeriod | null };
   try {
@@ -233,8 +235,12 @@ export const recordEmploymentEventInTransaction = async (
   ctx: HistoryContext,
   writable: string[] | null,
 ): Promise<{ id: string; movedFrom: MovedFromLockedPeriod | null }> => {
+  // The shared chokepoint for every job change, including the bulk history import: the own-record rule applies here too.
+  assertNotOwnRecord(ctx.access, employeeId);
   if (writable && !writable.includes(employeeId)) throw notFound();
   if (!(await lockEmployee(tx, employeeId))) throw notFound();
+  // PLT-004: a protected administrator's job, reporting line and status change only with authority over them.
+  await assertMayChangeEmployeeAccount(tx, ctx, employeeId);
   const employee = await tx.employee.findUnique({ where: { id: employeeId }, select: { ...PROJECTION_SELECT, joinedAt: true } });
   if (!employee) throw notFound();
   const record = projectionOf(employee);
@@ -376,12 +382,14 @@ const toLineItem = (row: Prisma.ReportingLineGetPayload<{ include: { manager: { 
  * the employee's data (decisions-made.md, Spec 35). The same dotted line twice at once is refused by the database.
  */
 export const addDottedLine = async (employeeId: string, input: DottedLineInput, ctx: HistoryContext): Promise<ReportingLineItem> => {
+  assertNotOwnRecord(ctx.access, employeeId);
   const writable = await writableIds(ctx.access);
   try {
     return await tenantTransaction(async (tx) => {
       if (writable && !writable.includes(employeeId)) throw notFound();
       const employee = await tx.employee.findUnique({ where: { id: employeeId }, select: { joinedAt: true } });
       if (!employee) throw notFound();
+      await assertMayChangeEmployeeAccount(tx, ctx, employeeId);
       if (input.effectiveFrom < isoDateOf(employee.joinedAt)) {
         throw fieldError("effectiveFrom", `A dotted line cannot start before the employee joined (${formatDay(isoDateOf(employee.joinedAt))}).`);
       }
@@ -424,9 +432,11 @@ export const endDottedLine = async (
   input: DottedLineEndInput,
   ctx: HistoryContext,
 ): Promise<ReportingLineItem> => {
+  assertNotOwnRecord(ctx.access, employeeId);
   const writable = await writableIds(ctx.access);
   return tenantTransaction(async (tx) => {
     if (writable && !writable.includes(employeeId)) throw notFound();
+    await assertMayChangeEmployeeAccount(tx, ctx, employeeId);
     const line = await tx.reportingLine.findUnique({ where: { id: lineId } });
     // Another employee's line, a primary line or another tenant's id: all the same 404.
     if (!line || line.employeeId !== employeeId || line.kind !== "dotted") {

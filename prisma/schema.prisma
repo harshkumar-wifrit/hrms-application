@@ -253,7 +253,17 @@ model Tenant {
   /// Spec 46 (ONB-001): days after the joining date that the joining form stays open; later changes go through
   /// self-service requests (spec 40). Edited in Settings > Onboarding by `onboarding:configure`. 30 is a placeholder.
   joiningFormDays         Int      @default(30)
-  createdAt               DateTime @default(now())
+  /// The organization owner — the company's initial Super Admin (decision OWN-1). Ownership is not a role: holding
+  /// `super_admin` never makes someone the owner, and no role edit, revoke or individual override changes this column.
+  /// Set when the tenant is created; a trigger refuses any change from the runtime tenant role (hrms_app), so only
+  /// platform code can move it. The owner is a login, never an employee.
+  ownerUserId             String?   @unique
+  owner                   User?     @relation("TenantOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  /// Tenants created before OWN-1 made their owner an employee (code ADMIN-0001). That record is kept for history but
+  /// is outside the workforce: no list, count, roster, bulk run, self-service or HR write reaches it. Null otherwise.
+  legacyOwnerEmployeeId   String?   @unique
+  legacyOwnerEmployee     Employee? @relation("TenantLegacyOwnerEmployee", fields: [legacyOwnerEmployeeId], references: [id], onDelete: Restrict)
+  createdAt              DateTime @default(now())
   updatedAt               DateTime @updatedAt
 
   modules                       TenantModule[]
@@ -276,6 +286,7 @@ model Tenant {
   roleGrants                    RoleGrant[]
   userRoles                     UserRole[]
   fieldGrants                   FieldGrant[]
+  userPermissionOverrides       UserPermissionOverride[]
   devices                       Device[]
   invoices                      Invoice[]
   jobs                          Job[]
@@ -308,6 +319,13 @@ model Tenant {
   holidays                      Holiday[]
   holidayCalendarAssignments    HolidayCalendarAssignment[]
   employeeOptionalHolidays      EmployeeOptionalHoliday[]
+  shifts                        Shift[]
+  shiftVersions                 ShiftVersion[]
+  rotationPatterns              RotationPattern[]
+  rotationPatternSteps          RotationPatternStep[]
+  shiftAssignments              ShiftAssignment[]
+  shiftDefaults                 ShiftDefault[]
+  rosterOverrides               RosterOverride[]
 }
 
 model Module {
@@ -410,6 +428,9 @@ model User {
   mfaChallenges            MfaChallenge[]
   roles                    UserRole[]
   fieldGrants              FieldGrant[]
+  permissionOverrides      UserPermissionOverride[]
+  /// The tenant this login owns, if any (Tenant.ownerUserId).
+  ownedTenant              Tenant?                   @relation("TenantOwner")
   notifications            Notification[]
   notificationPreferences  NotificationPreference[]
   notificationUserSettings NotificationUserSetting[]
@@ -421,6 +442,8 @@ model User {
   // `email` is unique across ALL tenants, ignoring case (spec 31): sign-in finds the tenant from the email alone.
   // Prisma cannot express the lower("email") index — the `auth_hardening` migration creates it by hand.
   @@index([tenantId])
+  /// Target of tenant-safe composite foreign keys (spec 78).
+  @@unique([tenantId, id])
 }
 
 /// A tenant's copy of one role: the 13 PRD §7 templates are copied into every tenant (`isSystem`), and a
@@ -506,6 +529,57 @@ model FieldGrant {
 
   @@index([tenantId])
   @@index([userId])
+}
+
+/// Individual Allow or Deny on top of a user's roles (spec 78, RBAC-OVR-1). Effective access = (role grants ∪ eligible
+/// Allows) − eligible Denies, folded in `buildAccess`; the eligibility policy is `lib/access/override-policy.ts`.
+/// Inherit is the absence of an active row. History is append-only: a row is never deleted, and ending one (a change, a
+/// reset, a revocation) sets the four revocation columns exactly once — a trigger refuses anything else, and `hrms_app`
+/// may only update those columns. At most one active row per (tenant, user, permission): a partial unique index in the
+/// migration. `createdBy`/`revokedBy` are user ids (or "system"), the `UserRole.grantedBy` precedent.
+model UserPermissionOverride {
+  id                String                       @id @default(cuid())
+  tenantId          String
+  tenant            Tenant                       @relation(fields: [tenantId], references: [id])
+  userId            String
+  user              User                         @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Restrict)
+  /// A permission key; only keys the policy marks eligible take effect.
+  permission        String
+  effect            PermissionOverrideEffect
+  /// Allow only; null on a Deny.
+  scope             GrantScope?
+  scopeEntityId     String?
+  entity            LegalEntity?                 @relation(fields: [tenantId, scopeEntityId], references: [tenantId, id], onDelete: Restrict)
+  scopeBranchId     String?
+  branch            Branch?                      @relation(fields: [tenantId, scopeBranchId], references: [tenantId, id], onDelete: Restrict)
+  scopeDepartmentId String?
+  department        Department?                  @relation(fields: [tenantId, scopeDepartmentId], references: [tenantId, id], onDelete: Restrict)
+  /// Why it was set — required (PRD §7 rule 6).
+  reason            String
+  createdBy         String
+  createdAt         DateTime                     @default(now())
+  revokedAt         DateTime?
+  revokedBy         String?
+  revokeReason      String?
+  endReason         PermissionOverrideEndReason?
+
+  @@index([tenantId, userId])
+  @@index([tenantId, permission])
+}
+
+enum PermissionOverrideEffect {
+  allow
+  deny
+}
+
+/// Why an override ended: replaced by a later save, reset to inherited, revoked by an administrator, revoked on the
+/// access review, or revoked automatically because it was no longer valid after a role or placement change.
+enum PermissionOverrideEndReason {
+  changed
+  reset
+  revoked
+  access_review
+  revalidation
 }
 
 /// Server-side half of the refresh cookie. Lets us revoke sessions
@@ -667,6 +741,10 @@ model Employee {
   resignations      Resignation[]
   headOfDepartments Department[]          @relation("DepartmentHead")
   optionalHolidays  EmployeeOptionalHoliday[]
+  shiftAssignments  ShiftAssignment[]
+  rosterOverrides   RosterOverride[]
+  /// Set only on a pre-OWN-1 owner record (Tenant.legacyOwnerEmployeeId).
+  legacyOwnerOf     Tenant?                   @relation("TenantLegacyOwnerEmployee")
 
   @@unique([tenantId, code])
   /// Target of tenant-safe composite foreign keys (spec 48): a child row can only name an employee of its own tenant.
@@ -973,6 +1051,8 @@ model Department {
   head           Employee?  @relation("DepartmentHead", fields: [headEmployeeId], references: [id], onDelete: Restrict)
   employees      Employee[]
   approvalChains ApprovalChain[]
+  /// Spec 78: individual Allows limited to this department.
+  permissionOverrides UserPermissionOverride[]
 
   @@unique([tenantId, name])
   /// Target of ApprovalChain's same-tenant composite foreign key.
@@ -1005,8 +1085,12 @@ model LegalEntity {
   branches    Branch[]
   employees   Employee[]
   periodLocks PeriodLock[]
+  /// Spec 78: individual Allows limited to this legal entity.
+  permissionOverrides UserPermissionOverride[]
 
   @@unique([tenantId, name])
+  /// Target of tenant-safe composite foreign keys (spec 78).
+  @@unique([tenantId, id])
 }
 
 model Branch {
@@ -1019,9 +1103,17 @@ model Branch {
   code          String?
   address       String?
   status        OrgUnitStatus @default(active)
+  /// IANA zone of the branch (spec 49). Null = the tenant's zone. A change takes effect from `timezoneFrom` (never in the
+  /// past); earlier zones are kept in `timezoneHistory` as `{ timezone, from, to }`, so past schedules do not move.
+  timezone        String?
+  timezoneFrom    DateTime?     @db.Date
+  timezoneHistory Json          @default("[]")
 
   employees          Employee[]
   holidayAssignments HolidayCalendarAssignment[]
+  shiftDefaults      ShiftDefault[]
+  /// Spec 78: individual Allows limited to this branch.
+  permissionOverrides UserPermissionOverride[]
 
   @@unique([tenantId, legalEntityId, name])
   /// Target of tenant-safe composite foreign keys (spec 48).
@@ -1096,20 +1188,187 @@ model AttendanceDay {
   @@index([tenantId, date])
 }
 
-/// Deferred to a later increment — start with one hardcoded default shift.
-model Shift {
-  id              String  @id @default(cuid())
-  tenantId        String
-  name            String // "General"
-  startTime       String // "09:00"
-  endTime         String // "18:00"
-  graceMinutes    Int     @default(15)
-  halfDayMinutes  Int     @default(240)
-  crossesMidnight Boolean @default(false)
+enum ShiftKind {
+  fixed
+  flexible
+}
 
-  attendanceDays AttendanceDay[]
+enum ShiftStatus {
+  active
+  inactive
+}
+
+/// `draft` steps are editable and the pattern has no authority; `published` is immutable (a database trigger), so a
+/// published rotation never changes the schedules it already produced.
+enum RotationStatus {
+  draft
+  published
+}
+
+/// A shift master record (spec 49, ATT-003): identity only — code, name, kind, status. Its timing and rules live in
+/// `ShiftVersion`, effective-dated, so a changed shift never rewrites history. Deactivated, never deleted. The id is
+/// the one the placeholder shift had: `AttendanceDay.shiftId` keeps pointing here.
+model Shift {
+  id        String      @id @default(cuid())
+  tenantId  String
+  tenant    Tenant      @relation(fields: [tenantId], references: [id])
+  code      String
+  name      String
+  kind      ShiftKind
+  status    ShiftStatus @default(active)
+  createdBy String
+  createdAt DateTime    @default(now())
+
+  versions        ShiftVersion[]
+  attendanceDays  AttendanceDay[]
+  assignments     ShiftAssignment[]
+  rosterOverrides RosterOverride[]
+  defaults        ShiftDefault[]
+  rotationSteps   RotationPatternStep[]
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, name])
+  /// Target of the tenant-safe composite foreign keys below (spec 49).
+  @@unique([tenantId, id])
+}
+
+/// The timing and rules of a shift for a span of dates (spec 49). A version is published as it is created and is never
+/// edited: a change is a new version from a date, and the previous one is closed (`effectiveTo`) — the only column that
+/// may change afterwards (a trigger). `crossesMidnight` is derived from the times (end earlier than start) and checked.
+/// The database refuses two versions of one shift overlapping in time (exclusion constraint). Overrides are null when
+/// the shift does not set them, and then the attendance rules policy applies (spec 50).
+model ShiftVersion {
+  id                    String    @id @default(cuid())
+  tenantId              String
+  tenant                Tenant    @relation(fields: [tenantId], references: [id])
+  shiftId               String
+  shift                 Shift     @relation(fields: [tenantId, shiftId], references: [tenantId, id], onDelete: Restrict)
+  effectiveFrom         DateTime  @db.Date
+  effectiveTo           DateTime? @db.Date
+  /// Wall-clock "HH:MM" in the applicable branch's zone. For a flexible shift these are the working window.
+  startTime             String
+  endTime               String
+  crossesMidnight       Boolean
+  scheduledBreakMinutes Int       @default(0)
+  breakPaid             Boolean   @default(false)
+  breakStart            String?
+  breakEnd              String?
+  /// Flexible shifts only: the hours to work inside the window, and an optional core block that must be worked.
+  requiredMinutes       Int?
+  coreStart             String?
+  coreEnd               String?
+  graceInMinutes        Int?
+  graceOutMinutes       Int?
+  halfDayMinutes        Int?
+  fullDayMinutes        Int?
+  changeReason          String?
+  createdBy             String
+  createdAt             DateTime  @default(now())
+
+  @@unique([tenantId, id])
+  @@index([tenantId, shiftId, effectiveFrom])
+}
+
+/// A repeating cycle of shift steps (spec 49 §5): e.g. Morning 5 days, Evening 5 days, Off 2 days. The cycle starts on
+/// `anchorDate` (day 0 = the first day of step 1) and repeats in both directions. Edited while `draft`; published once.
+model RotationPattern {
+  id          String         @id @default(cuid())
+  tenantId    String
+  tenant      Tenant         @relation(fields: [tenantId], references: [id])
+  name        String
+  anchorDate  DateTime       @db.Date
+  status      RotationStatus @default(draft)
+  createdBy   String
+  createdAt   DateTime       @default(now())
+  publishedBy String?
+  publishedAt DateTime?
+
+  steps       RotationPatternStep[]
+  assignments ShiftAssignment[]
 
   @@unique([tenantId, name])
+  @@unique([tenantId, id])
+}
+
+/// One ordered step of a rotation. `shiftId` null = an off day. `days` is how long the step lasts.
+model RotationPatternStep {
+  id        String          @id @default(cuid())
+  tenantId  String
+  tenant    Tenant          @relation(fields: [tenantId], references: [id])
+  patternId String
+  pattern   RotationPattern @relation(fields: [tenantId, patternId], references: [tenantId, id], onDelete: Restrict)
+  position  Int
+  shiftId   String?
+  shift     Shift?          @relation(fields: [tenantId, shiftId], references: [tenantId, id], onDelete: Restrict)
+  days      Int
+
+  @@unique([tenantId, patternId, position])
+}
+
+/// What an employee works from a date (spec 49 §9): a shift OR a rotation pattern, never both (a check). Effective-dated;
+/// two assignments of one employee never overlap (exclusion constraint). Ended, never deleted — except a future
+/// assignment that has not started, which may be cancelled (a trigger allows it only before its start date).
+model ShiftAssignment {
+  id                String           @id @default(cuid())
+  tenantId          String
+  tenant            Tenant           @relation(fields: [tenantId], references: [id])
+  employeeId        String
+  employee          Employee         @relation(fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  shiftId           String?
+  shift             Shift?           @relation(fields: [tenantId, shiftId], references: [tenantId, id], onDelete: Restrict)
+  rotationPatternId String?
+  rotationPattern   RotationPattern? @relation(fields: [tenantId, rotationPatternId], references: [tenantId, id], onDelete: Restrict)
+  effectiveFrom     DateTime         @db.Date
+  effectiveTo       DateTime?        @db.Date
+  reason            String?
+  /// Set on rows written by one bulk assignment, so the batch can be traced in the audit log.
+  batchId           String?
+  createdBy         String
+  createdAt         DateTime         @default(now())
+
+  @@index([tenantId, employeeId, effectiveFrom])
+  @@index([tenantId, shiftId])
+  @@index([tenantId, rotationPatternId])
+}
+
+/// The default shift of a branch (`branchId`) or of the whole company (`branchId` null), effective-dated (spec 49 §10).
+/// Used when an employee has no assignment. Two defaults of the same scope never overlap (exclusion constraint).
+model ShiftDefault {
+  id            String    @id @default(cuid())
+  tenantId      String
+  tenant        Tenant    @relation(fields: [tenantId], references: [id])
+  branchId      String?
+  branch        Branch?   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  shiftId       String
+  shift         Shift     @relation(fields: [tenantId, shiftId], references: [tenantId, id], onDelete: Restrict)
+  effectiveFrom DateTime  @db.Date
+  effectiveTo   DateTime? @db.Date
+  createdBy     String
+  createdAt     DateTime  @default(now())
+
+  @@index([tenantId, branchId, effectiveFrom])
+}
+
+/// A one-day change to an employee's schedule (spec 49 §11): another shift, or a day off (`isOff`). It wins over the
+/// assignment. One per employee and date. Every change is audited; a day inside a locked attendance period is refused.
+model RosterOverride {
+  id        String    @id @default(cuid())
+  tenantId  String
+  tenant    Tenant    @relation(fields: [tenantId], references: [id])
+  employeeId String
+  employee  Employee  @relation(fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  date      DateTime  @db.Date
+  shiftId   String?
+  shift     Shift?    @relation(fields: [tenantId, shiftId], references: [tenantId, id], onDelete: Restrict)
+  isOff     Boolean   @default(false)
+  reason    String
+  createdBy String
+  createdAt DateTime  @default(now())
+  updatedBy String?
+  updatedAt DateTime  @updatedAt
+
+  @@unique([tenantId, employeeId, date])
+  @@index([tenantId, date])
 }
 
 /// Deferred. Approve/reject writes request + balance + audit in ONE transaction.

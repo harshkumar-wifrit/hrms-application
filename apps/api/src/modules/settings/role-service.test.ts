@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { tx, tenantPrismaMock, writeAuditMock, notifyMock, usersConflictMock, lastAdminMock } = vi.hoisted(() => {
+const { tx, tenantPrismaMock, writeAuditMock, notifyMock, usersConflictMock, lastAdminMock, authorityMock, lockMock } = vi.hoisted(() => {
   const delegate = () => ({
     findMany: vi.fn(),
     findUnique: vi.fn(),
@@ -27,6 +27,8 @@ const { tx, tenantPrismaMock, writeAuditMock, notifyMock, usersConflictMock, las
     notifyMock: vi.fn(),
     usersConflictMock: vi.fn(),
     lastAdminMock: vi.fn(),
+    authorityMock: vi.fn(),
+    lockMock: vi.fn(),
   };
 });
 
@@ -35,15 +37,27 @@ vi.mock("../../lib/tenant-scope.js", () => ({
   tenantTransaction: (callback: (client: unknown) => unknown) => tenantPrismaMock.$transaction(callback),
 }));
 vi.mock("../../lib/audit.js", () => ({ writeAudit: writeAuditMock }));
+// Spec 78 §10: override revalidation runs inside these writes; it is tested in user-permission-service.test.ts and
+// user-permissions.int.test.ts. Here nobody holds an override, so it revokes nothing.
+vi.mock("./override-revalidation.js", () => ({
+  beginOverrideRevalidation: async (_tx: unknown, tenantId: string) => ({ tenantId, userIds: [], snapshot: null }),
+  finishOverrideRevalidation: async () => [],
+}));
 vi.mock("../../lib/notify/notify-role-change.js", () => ({ notifyRoleChange: notifyMock }));
 // The pure conflict check on a role's own grants runs for real; the checks that read other rows are stubbed
 // here and exercised against their own mocked reads in role-guards.test.ts.
 vi.mock("../../lib/access/role-guards.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/access/role-guards.js")>()),
-  lockRoleAdministration: vi.fn(),
+  lockRoleAdministration: lockMock,
   assertUsersConflictFree: usersConflictMock,
   assertNotLastSuperAdmin: lastAdminMock,
 }));
+
+// The actor's live authority (fix 09) is read from the database inside the lock; here it is whatever a test says.
+vi.mock("../../lib/access/access.js", () => ({ resolveRoleAdminAuthority: authorityMock }));
+// PLT-004: the target's own protection reads the target's effective access (roles and overrides). It has its own unit
+// tests (target-protection.test.ts) and runs against real Postgres (target-protection.int.test.ts); here it is a no-op.
+vi.mock("../../lib/access/target-protection.js", () => ({ assertMayAdministerUserRoles: async () => undefined }));
 
 import { Prisma } from "../../generated/prisma/client.js";
 import { PERMISSIONS } from "../../lib/access/rbac.js";
@@ -56,10 +70,14 @@ import {
   reactivateRole,
   revokeRole,
   roleNeedsTarget,
+  setRoleRequiresMfa,
   updateRoleGrants,
 } from "./role-service.js";
 
-const ctx = { tenantId: "tenant-a", actorUserId: "admin-1", canManageRoles: true };
+const ctx = { tenantId: "tenant-a", actorUserId: "admin-1" };
+const SUPER_ADMIN = { canAssignRoles: true, canManageRoles: true };
+const ORG_ADMIN = { canAssignRoles: true, canManageRoles: false };
+const NO_AUTHORITY = { canAssignRoles: false, canManageRoles: false };
 const reason = "Quarterly access change";
 
 const input = (overrides: Record<string, unknown> = {}) => ({
@@ -99,6 +117,9 @@ beforeEach(() => {
   notifyMock.mockReset();
   usersConflictMock.mockReset();
   lastAdminMock.mockReset();
+  lockMock.mockReset();
+  authorityMock.mockReset();
+  authorityMock.mockResolvedValue(SUPER_ADMIN);
   tenantPrismaMock.$transaction.mockClear();
   tx.user.findUnique.mockResolvedValue({ id: "user-2" });
   tx.roleDefinition.findUnique.mockResolvedValue(role());
@@ -179,7 +200,8 @@ describe("assignRole", () => {
     const superAdmin = role({ code: "super_admin", name: "Super Admin", grants: [{ permission: "role:manage", scope: "all" }, { permission: "report:view", scope: "all" }] });
     tx.roleDefinition.findUnique.mockResolvedValue(superAdmin);
 
-    await expect(assignRole("user-2", input(), { ...ctx, canManageRoles: false })).rejects.toMatchObject({
+    authorityMock.mockResolvedValueOnce(ORG_ADMIN);
+    await expect(assignRole("user-2", input(), ctx)).rejects.toMatchObject({
       status: 403,
       code: "FORBIDDEN",
       message: expect.stringMatching(/Only a Super Admin/),
@@ -192,7 +214,21 @@ describe("assignRole", () => {
   it("lets an assigner give any other role, including one that assigns roles", async () => {
     tx.roleDefinition.findUnique.mockResolvedValue(role({ code: "organization_admin", grants: [{ permission: "role:assign", scope: "all" }] }));
 
-    await expect(assignRole("user-2", input(), { ...ctx, canManageRoles: false })).resolves.toBeDefined();
+    authorityMock.mockResolvedValue(ORG_ADMIN);
+    await expect(assignRole("user-2", input(), ctx)).resolves.toBeDefined();
+  });
+
+  it("fix 09: reads the actor's authority after taking the lock, and refuses one who no longer holds role:assign", async () => {
+    tx.roleDefinition.findUnique.mockResolvedValue(role({ code: "recruiter", grants: [{ permission: "employee:read", scope: "all" }] }));
+    authorityMock.mockResolvedValue(NO_AUTHORITY);
+
+    await expect(assignRole("user-2", input(), ctx)).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+
+    expect(authorityMock).toHaveBeenCalledWith(tx, "admin-1");
+    expect(authorityMock.mock.invocationCallOrder[0]!).toBeGreaterThan(lockMock.mock.invocationCallOrder[0]!);
+    expect(tx.userRole.create).not.toHaveBeenCalled();
+    expect(writeAuditMock).not.toHaveBeenCalled();
+    expect(notifyMock).not.toHaveBeenCalled();
   });
 
   it("refuses an inactive role as an error on roleId", async () => {
@@ -310,7 +346,8 @@ describe("revokeRole", () => {
       created({ role: { id: "role-sa", code: "super_admin", name: "Super Admin", grants: [{ permission: "role:manage", scope: "all" }] } }),
     );
 
-    await expect(revokeRole("user-2", "ur-1", { reason }, { ...ctx, canManageRoles: false })).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+    authorityMock.mockResolvedValue(ORG_ADMIN);
+    await expect(revokeRole("user-2", "ur-1", { reason }, ctx)).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
 
     expect(tx.userRole.delete).not.toHaveBeenCalled();
     expect(writeAuditMock).not.toHaveBeenCalled();
@@ -681,5 +718,49 @@ describe("listAssignmentOptions", () => {
     expect(options.entities).toEqual([{ id: "le1", name: "Acme Pvt Ltd" }]);
     expect(options.branches).toEqual([{ id: "b1", name: "Pune", legalEntityId: "le1" }]);
     expect(options.departments).toEqual([{ id: "d1", name: "Production" }]);
+  });
+});
+
+describe("decision 09-6: role management reads the actor's role:manage again inside the lock", () => {
+  const roleRow = { id: "role-1", code: "custom_x", name: "Custom X", isSystem: false, status: "active", basedOn: null, requiresMfa: false, grants: [] };
+  const writes = () => [
+    tx.roleDefinition.create,
+    tx.roleDefinition.update,
+    tx.roleGrant.create,
+    tx.roleGrant.createMany,
+    tx.roleGrant.update,
+    tx.roleGrant.delete,
+    writeAuditMock,
+    notifyMock,
+  ];
+
+  const attempts: [string, () => Promise<unknown>][] = [
+    ["cloneRole", () => cloneRole("role-1", { name: "Copy", reason }, ctx)],
+    ["updateRoleGrants", () => updateRoleGrants("role-1", { grants: [{ permission: "report:view", scope: "all" }], reason }, ctx)],
+    ["setRoleRequiresMfa", () => setRoleRequiresMfa("role-1", { requiresMfa: true, reason }, ctx)],
+    ["deactivateRole", () => deactivateRole("role-1", { reason }, ctx)],
+    ["reactivateRole", () => reactivateRole("role-1", { reason }, ctx)],
+  ];
+
+  beforeEach(() => {
+    tx.roleDefinition.findUnique.mockResolvedValue({ ...roleRow, status: "inactive" });
+    tx.roleDefinition.findFirst.mockResolvedValue(null);
+    tx.roleDefinition.findMany.mockResolvedValue([]);
+  });
+
+  it.each(attempts)("%s: refused (403) with nothing written when the actor no longer holds role:manage", async (_name, attempt) => {
+    authorityMock.mockResolvedValue(ORG_ADMIN);
+
+    await expect(attempt()).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+    for (const write of writes()) expect(write).not.toHaveBeenCalled();
+    expect(tx.roleDefinition.findUnique).not.toHaveBeenCalled();
+  });
+
+  it.each(attempts)("%s: the authority is read after the lock, with the actor's id, in the same transaction", async (_name, attempt) => {
+    authorityMock.mockResolvedValue(NO_AUTHORITY);
+
+    await expect(attempt()).rejects.toMatchObject({ status: 403 });
+    expect(authorityMock).toHaveBeenCalledWith(tx, "admin-1");
+    expect(authorityMock.mock.invocationCallOrder[0]!).toBeGreaterThan(lockMock.mock.invocationCallOrder[0]!);
   });
 });

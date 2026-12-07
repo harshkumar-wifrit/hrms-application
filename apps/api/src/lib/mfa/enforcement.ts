@@ -11,6 +11,7 @@ import type { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../errors.js";
 import { platformPrisma } from "../prisma.js";
 import { mfaPolicy } from "./policy.js";
+import { MFA_ON_ALLOW_PERMISSIONS } from "../access/override-policy.js";
 
 /** The role rows that make their holders need a factor — shared by the per-request gate and the "who needs it" reads. */
 export const requiresMfaRoleWhere = {
@@ -27,15 +28,42 @@ type FactorReader = {
 };
 type TenantMfaReader = FactorReader & {
   userRole: { findFirst(args: { where: { userId: string; role: typeof requiresMfaRoleWhere }; select: { id: true } }): PromiseLike<{ id: string } | null> };
+  userPermissionOverride: {
+    findFirst(args: { where: { userId: string; revokedAt: null; effect: "allow"; permission: { in: string[] } }; select: { id: true } }): PromiseLike<{ id: string } | null>;
+  };
+  /** Decision OWN-1: the organization owner always needs a factor. Optional only so unit fakes may leave it out. */
+  tenant?: { findFirst(args: { where: { ownerUserId: string }; select: { id: true } }): PromiseLike<{ id: string } | null> };
+};
+
+/**
+ * Whether the user must have a second factor: a role that requires one, or (spec 78, decision D-78-5) an active
+ * individual Allow of an MFA-protected capability. A Deny never lifts a requirement — only roles and Allows add one.
+ * No key is MFA-protected in P0, so the second read is skipped entirely. `mfaOnAllow` is the policy's list; it is a
+ * parameter only so the Allow path can be unit-tested while that list is empty (never pass anything else in code).
+ */
+export const isMfaRequired = async (
+  db: TenantMfaReader,
+  userId: string,
+  mfaOnAllow: readonly string[] = MFA_ON_ALLOW_PERMISSIONS,
+): Promise<boolean> => {
+  if ((await db.userRole.findFirst({ where: { userId, role: requiresMfaRoleWhere }, select: { id: true } })) !== null) return true;
+  // Decision OWN-1: the owner holds every permission whatever their roles, so they need a factor whatever their roles.
+  if (db.tenant && (await db.tenant.findFirst({ where: { ownerUserId: userId }, select: { id: true } })) !== null) return true;
+  if (mfaOnAllow.length === 0) return false;
+  const allow = await db.userPermissionOverride.findFirst({
+    where: { userId, revokedAt: null, effect: "allow", permission: { in: [...mfaOnAllow] } },
+    select: { id: true },
+  });
+  return allow !== null;
 };
 
 /** Is a confirmed factor on file? An unconfirmed row (set-up abandoned half way) does not count. */
 export const hasConfirmedFactor = async (db: FactorReader, userId: string): Promise<boolean> =>
   (await db.mfaFactor.findFirst({ where: { userId, confirmedAt: { not: null } }, select: { id: true } })) !== null;
 
-/** A tenant user's state: whether a role of theirs needs a factor, and whether they have one. */
+/** A tenant user's state: whether a role (or an MFA-protected individual Allow) of theirs needs a factor, and whether they have one. */
 export const tenantMfaState = async (db: TenantMfaReader, userId: string): Promise<MfaState> => ({
-  required: (await db.userRole.findFirst({ where: { userId, role: requiresMfaRoleWhere }, select: { id: true } })) !== null,
+  required: await isMfaRequired(db, userId),
   enrolled: await hasConfirmedFactor(db, userId),
 });
 
@@ -53,8 +81,18 @@ const enrollmentRequired = (): AppError =>
 /** The gate for a tenant route. Runs inside the tenant transaction the other gates already opened. */
 export const assertTenantMfaSatisfied = async (db: TenantMfaReader, userId: string): Promise<void> => {
   if (!mfaPolicy.enforceRequired) return;
-  const required = (await db.userRole.findFirst({ where: { userId, role: requiresMfaRoleWhere }, select: { id: true } })) !== null;
-  if (required && !(await hasConfirmedFactor(db, userId))) throw enrollmentRequired();
+  if ((await isMfaRequired(db, userId)) && !(await hasConfirmedFactor(db, userId))) throw enrollmentRequired();
+};
+
+/**
+ * Individual permission administration (spec 78 §14, D-78-5): while enforcement is on, the administrator must have a
+ * confirmed second factor whatever their roles say — a custom role edited to hold `role:manage` is not MFA-mandatory by
+ * itself, and changing someone else's access is exactly what the factor protects. Off only where `MFA_ENFORCEMENT=off`
+ * is allowed (local development and tests; production refuses it).
+ */
+export const assertActorHasFactorForAdministration = async (db: FactorReader, userId: string): Promise<void> => {
+  if (!mfaPolicy.enforceRequired) return;
+  if (!(await hasConfirmedFactor(db, userId))) throw enrollmentRequired();
 };
 
 /** The gate for a platform route. */

@@ -6,6 +6,7 @@
 // masked by rule). Writing: each section saves on its own route, in its own transaction, with its own audit row, and a
 // save that changes nothing writes nothing. Every audit row is recorded against the Employee, so the record's Audit tab
 // shows the whole trail.
+import { assertMayChangeEmployeeAccount, mayChangeEmployeeAccount } from "../../lib/access/target-protection.js";
 import {
   EDUCATION_LEVEL_LABELS,
   STATUTORY_ID_LABELS,
@@ -38,6 +39,7 @@ import { writeAudit, type AuditDiff } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
 import { can, resolvedGrant, type Access, type Permission } from "../../lib/access/rbac.js";
 import { canReachEmployee, resolveVisibleEmployeeIds } from "../../lib/access/scope.js";
+import { presentManagerRef } from "../../lib/access/ownership.js";
 import { maskPersonalProfile } from "./employee-personal-mask.js";
 import { decryptField, encryptField, type EncryptedField } from "../../lib/field-protection/field-encryption.js";
 import { fieldKeyProvider, hashField } from "../../lib/field-protection/field-encryption-provider.js";
@@ -100,6 +102,7 @@ const DETAIL_INCLUDE = {
 type DetailRow = Prisma.EmployeeGetPayload<{ include: typeof DETAIL_INCLUDE }>;
 
 const PERSONAL_SELECT = {
+  phone: true,
   dateOfBirth: true,
   gender: true,
   personalEmail: true,
@@ -240,13 +243,18 @@ const reaches = (tx: Pick<TenantTransactionClient, "employee" | "reportingLine" 
   canReachEmployee(tx, access, permission, id);
 
 export const editCapabilities = async (access: Access, id: string): Promise<EmployeeEditCapabilities> => {
-  const [core, dependents, bank, statutory] = await Promise.all([
+  // PLT-004: a protected administrator's record is editable only by someone with authority over them (display; writes re-check).
+  const mayChange = await mayChangeEmployeeAccount(tenantPrisma, access.userId, id);
+  const [core, notice, dependents, bank, statutory] = await Promise.all([
     reaches(tenantPrisma, access, "employee:write", id),
+    // The contract notice override is its own authority (`resignation:manage`); never one's own contract term.
+    reaches(tenantPrisma, access, "resignation:manage", id).then((ok) => ok && access.employeeId !== id),
     reaches(tenantPrisma, access, "field:medical:write", id),
     reaches(tenantPrisma, access, "field:bank:write", id),
     reaches(tenantPrisma, access, "field:statutory_id:write", id),
   ]);
-  return { core, personal: core, education: core, emergencyContacts: core, dependents, bank, statutory };
+  if (!mayChange) return { core: false, notice: false, personal: false, education: false, emergencyContacts: false, dependents: false, bank: false, statutory: false };
+  return { core, notice, personal: core, education: core, emergencyContacts: core, dependents, bank, statutory };
 };
 
 /**
@@ -280,8 +288,11 @@ export const getEmployeeDetail = async (id: string, ctx: RecordContext): Promise
   };
   const shapeContext = { actorUserId: access.userId, tenantId: ctx.tenantId, recordType: "Employee", recordId: id };
 
+  const item = toItem(row);
   const detail: EmployeeDetail = {
-    ...toItem(row),
+    ...item,
+    // Decision OWN-9: a reporting line to the owner's legacy record is shown as the owner, with no profile to open.
+    manager: await presentManagerRef(tenantPrisma, item.manager),
     fieldVisibility: {},
     canEdit,
     isSelf,
@@ -349,6 +360,8 @@ export const assertSectionWritable = async (tx: TenantTransactionClient, ctx: Re
   if (!(await reaches(tx, ctx.access, permission, id))) {
     throw new AppError(403, "FORBIDDEN", "You do not have permission to change this part of the record");
   }
+  // PLT-004: a protected administrator's record is changed only by someone with authority over them, whatever the section.
+  await assertMayChangeEmployeeAccount(tx, ctx, id);
 };
 
 /**
@@ -414,16 +427,27 @@ export const writePersonal = async (tx: TenantTransactionClient, ctx: WriteConte
   const current = await tx.employee.findUniqueOrThrow({ where: { id }, select: PERSONAL_SELECT });
   const after = personalFromInput(input);
   const diff = diffPersonal(toPersonal(current), after);
+  // The mobile number is written only when the section sent one (undefined = not part of this save).
+  const phone = input.phone;
+  const phoneChanged = phone !== undefined && phone !== current.phone;
+  if (phone !== undefined && phoneChanged) diff.phone = { from: current.phone, to: phone };
   if (Object.keys(diff).length === 0) return;
 
-  const duplicates =
-    diff.personalEmail && after.personalEmail
-      ? await checkContactDuplicates(tx, ctx.tenantId, { employeeId: id, emails: [after.personalEmail] }, input)
-      : null;
+  const duplicates = await checkContactDuplicates(
+    tx,
+    ctx.tenantId,
+    {
+      employeeId: id,
+      phone: phoneChanged ? phone ?? null : null,
+      emails: diff.personalEmail && after.personalEmail ? [after.personalEmail] : [],
+    },
+    input,
+  );
 
   await tx.employee.update({
     where: { id },
     data: {
+      ...(phoneChanged ? { phone: phone ?? null } : {}),
       dateOfBirth: after.dateOfBirth ? fromDateOnly(after.dateOfBirth) : null,
       gender: after.gender,
       personalEmail: after.personalEmail,

@@ -1,7 +1,7 @@
 import { Prisma } from "../../generated/prisma/client.js";
 import type { Access } from "../../lib/access/rbac.js";
 import { can } from "../../lib/access/rbac.js";
-import { canReachEmployee } from "../../lib/access/scope.js";
+import { assertNotOwnRecord, canReachEmployee } from "../../lib/access/scope.js";
 import { loadAccess } from "../../lib/access/access.js";
 import { writeAudit } from "../../lib/audit.js";
 import { chainInForce, publishApprovalChain } from "../../lib/approvals/chains.js";
@@ -16,6 +16,7 @@ import { resolvePolicy } from "../../lib/policy/resolve.js";
 import { noticeDurationSchema, type NoticeDuration, type NoticePeriod } from "../../lib/policy/types/notice-period.js";
 import { tenantPrisma, tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { recordEmploymentEventInTransaction } from "../core-hr/employment-history-service.js";
+import { assertMayChangeEmployeeAccount } from "../../lib/access/target-protection.js";
 
 export type ResignationContext = { tenantId: string; userId: string; access: Access };
 export type SubmitInput = { category: string; reason: string; preferredLastWorkingDay?: string | null; requestedDecision?: "none" | "waiver" | "buyout" };
@@ -229,6 +230,9 @@ export const prepareAcceptance = async (id: string, input: AcceptanceInput, ctx:
   await tenantTransaction(async (tx) => {
     const row = await tx.resignation.findUnique({ where: { id } });
     if (!row || !(await canReachEmployee(tx, ctx.access, "resignation:manage", row.employeeId))) throw missing();
+    // PLT-004: the agreed exit terms of a protected administrator are set only by someone with authority over them —
+    // the same rule the final acceptance applies when it records the exit.
+    await assertMayChangeEmployeeAccount(tx, { tenantId: ctx.tenantId, actorUserId: ctx.userId }, row.employeeId, "set the exit terms of");
     if (row.status !== "pending" || !row.approvalRequestId) throw conflict("This resignation is not awaiting acceptance");
     const request = await tx.approvalRequest.findUnique({ where: { id: row.approvalRequestId }, include: { steps: true } });
     const active = request?.steps.find((step) => step.round === request.round && step.status === "pending");
@@ -300,9 +304,26 @@ export const registerResignationSource = () => {
     onWithdrawn: (outcome) => outcomeStatus(outcome, "withdrawn") });
 };
 
+/**
+ * The caller's own applicable contract notice, read-only: the company default for their stage, any employee-specific
+ * override, and which of the two applies. Read from the same rules as a resignation, so the two never disagree.
+ */
+export const getMyNoticeTerm = (ctx: ResignationContext) =>
+  tenantTransaction(async (tx) => {
+    const { policy, probation, override } = await noticeFor(tx, employeeIdOf(ctx), ctx.tenantId);
+    const companyDefault = policy.config[probation ? "probation" : "confirmed"] ?? null;
+    const duration = override ?? companyDefault;
+    const source = override ? "contract" : companyDefault && policy.versionId ? "policy" : null;
+    return { duration, source, policyVersion: source === "policy" ? policy.version : null, companyDefault, override };
+  });
+
 export const updateOverride = async (employeeId: string, duration: NoticeDuration | null, ctx: ResignationContext) => {
+  // An employee never changes their own contract term, whatever their grant reaches (HR included).
+  assertNotOwnRecord(ctx.access, employeeId);
   await tenantTransaction(async (tx) => {
-    if (!(await canReachEmployee(tx, ctx.access, "employee:write", employeeId))) throw missing();
+    if (!(await canReachEmployee(tx, ctx.access, "resignation:manage", employeeId))) throw missing();
+    // PLT-004: a protected administrator's contract notice term is changed only by someone with authority over them.
+    await assertMayChangeEmployeeAccount(tx, { tenantId: ctx.tenantId, actorUserId: ctx.userId }, employeeId, "change the notice period of");
     const employee = await tx.employee.findUnique({ where: { id: employeeId }, select: { noticePeriodOverride: true } });
     if (!employee) throw missing();
     const previous = employee.noticePeriodOverride;
@@ -314,7 +335,7 @@ export const updateOverride = async (employeeId: string, duration: NoticeDuratio
 };
 
 export const getEmployeeOverride = async (employeeId: string, ctx: ResignationContext) => {
-  if (!(await canReachEmployee(tenantPrisma, ctx.access, "employee:write", employeeId))) throw missing();
+  if (!(await canReachEmployee(tenantPrisma, ctx.access, "resignation:manage", employeeId))) throw missing();
   const employee = await tenantPrisma.employee.findUnique({ where: { id: employeeId }, select: { noticePeriodOverride: true } });
   if (!employee) throw missing();
   return { duration: employee.noticePeriodOverride === null ? null : noticeDurationSchema.parse(employee.noticePeriodOverride) };

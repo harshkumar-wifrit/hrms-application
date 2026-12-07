@@ -4,9 +4,11 @@ import { useState } from "react";
 import { CircleAlert, Plus, X } from "lucide-react";
 import { toast } from "sonner";
 import {
-  INVITABLE_ROLES,
   ROLE_LABELS,
+  type ChangeUserRoleResponse,
   type InvitableRole,
+  type RevokedOverride,
+  type RevokeRoleResponse,
   type RoleAssignmentOptions,
   type SettingsUser,
   type UserRoleResponse,
@@ -34,12 +36,15 @@ const KINDS: readonly ScopeKind[] = ["department", "branch", "entity"];
 export function ManageRolesDialog({
   user,
   canChangeMainRole,
+  mainRoleOptions,
   onClose,
   onChanged,
 }: {
   user: SettingsUser;
-  /** `settings:manage` — the main-role select calls `PATCH /users/:id/role`, which needs it. */
+  /** `settings:manage` and `role:assign` — the main-role select calls `PATCH /users/:id/role`, which needs both (fix 09). */
   canChangeMainRole: boolean;
+  /** The main roles this admin may give or take (fix 09): without `role:manage`, none that manages roles. */
+  mainRoleOptions: readonly InvitableRole[];
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -48,6 +53,8 @@ export function ManageRolesDialog({
   const [reasonMessage, setReasonMessage] = useState<string | undefined>();
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  /** Spec 78 §10/§17: individual permissions the last change revoked because they no longer applied. */
+  const [revoked, setRevoked] = useState<RevokedOverride[]>([]);
 
   const [roleId, setRoleId] = useState("");
   const [kind, setKind] = useState<ScopeKind>("department");
@@ -55,15 +62,21 @@ export function ManageRolesDialog({
   const [mainRole, setMainRole] = useState<InvitableRole>(user.role as InvitableRole);
 
   /** Runs one change under the shared reason. True when it went through, so the caller knows whether to clear its inputs. */
-  async function run(key: string, request: (reason: string) => Promise<unknown>, success: string): Promise<boolean> {
+  async function run(
+    key: string,
+    request: (reason: string) => Promise<{ revokedOverrides?: RevokedOverride[] }>,
+    success: string,
+  ): Promise<boolean> {
     const message = reasonError(reason);
     setReasonMessage(message);
     if (message) return false;
     setFormError(null);
+    setRevoked([]);
     setBusy(key);
 
     try {
-      await request(reason.trim());
+      const result = await request(reason.trim());
+      setRevoked(result.revokedOverrides ?? []);
       toast.success(success, { description: "Change recorded in the audit log. It applies on their next request." });
       setReason("");
       onChanged();
@@ -127,6 +140,22 @@ export function ManageRolesDialog({
           error={reasonMessage}
         />
 
+        {revoked.length > 0 && (
+          <div role="status" className="flex gap-2 rounded-lg border border-warning/40 bg-warning-soft p-3 text-sm">
+            <CircleAlert className="mt-0.5 size-4 shrink-0" />
+            <div className="min-w-0 space-y-1">
+              <p>These individual permissions of {user.name} were removed because they no longer apply:</p>
+              <ul className="list-disc space-y-0.5 pl-4">
+                {revoked.map((item) => (
+                  <li key={`${item.userId}-${item.permission}`}>
+                    <span className="font-mono text-xs">{item.permission}</span> — {item.rule}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
+
         {formError && (
           <div role="alert" className="flex gap-2 rounded-lg border border-destructive/30 bg-danger-soft p-3 text-sm text-destructive">
             <CircleAlert className="mt-0.5 size-4 shrink-0" />
@@ -157,7 +186,7 @@ export function ManageRolesDialog({
                     onClick={() =>
                       run(
                         `revoke-${role.id}`,
-                        (why) => apiClient(`/api/settings/users/${user.id}/roles/${role.id}/revoke`, { method: "POST", body: { reason: why } }),
+                        (why) => apiClient<RevokeRoleResponse>(`/api/settings/users/${user.id}/roles/${role.id}/revoke`, { method: "POST", body: { reason: why } }),
                         `${role.roleName} taken away from ${user.name}`,
                       )
                     }
@@ -270,7 +299,12 @@ export function ManageRolesDialog({
           )}
         </section>
 
-        {canChangeMainRole && (
+        {canChangeMainRole && !mainRoleOptions.includes(user.role as InvitableRole) && (
+          <p className="border-t pt-4 text-xs text-muted-foreground">
+            Only a Super Admin can change the main role of a {ROLE_LABELS[user.role]}.
+          </p>
+        )}
+        {canChangeMainRole && mainRoleOptions.includes(user.role as InvitableRole) && (
           <section aria-labelledby="main-role" className="space-y-2 border-t pt-4">
             <h3 id="main-role" className="text-sm font-medium">
               Main role
@@ -284,7 +318,7 @@ export function ManageRolesDialog({
                   <SelectValue>{(value: InvitableRole) => ROLE_LABELS[value]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {INVITABLE_ROLES.map((option) => (
+                  {mainRoleOptions.map((option) => (
                     <SelectItem key={option} value={option}>
                       {ROLE_LABELS[option]}
                     </SelectItem>
@@ -299,7 +333,7 @@ export function ManageRolesDialog({
                 onClick={() =>
                   run(
                     "main",
-                    (why) => apiClient(`/api/settings/users/${user.id}/role`, { method: "PATCH", body: { role: mainRole, reason: why } }),
+                    (why) => apiClient<ChangeUserRoleResponse>(`/api/settings/users/${user.id}/role`, { method: "PATCH", body: { role: mainRole, reason: why } }),
                     `${user.name}'s main role is now ${ROLE_LABELS[mainRole]}`,
                   )
                 }

@@ -32,6 +32,7 @@ const exempt = (reason: string, prd: string): AuditRouteReview => ({
 const COMPLETENESS = "audit-completeness.int.test.ts";
 const ONBOARDING = "onboarding.int.test.ts";
 const ONBOARDING_RESCHEDULE = "onboarding-reschedule.int.test.ts";
+const SHIFT_ROSTER = "shift-roster.int.test.ts";
 
 export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
   "POST /api/resignations/mine": audited("resignations/service", "resignation.submit", "Resignation", "resignation.int.test.ts"),
@@ -54,6 +55,28 @@ export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
   "POST /api/holidays/picks/:id/revoke": audited("holidays/optional-picks", "holiday.optional.revoked", "EmployeeOptionalHoliday", "holidays-routes.int.test.ts"),
   "POST /api/holidays/me/picks": audited("holidays/optional-picks", "holiday.optional.picked", "EmployeeOptionalHoliday", "holidays-routes.int.test.ts"),
   "POST /api/holidays/me/picks/:id/cancel": audited("holidays/optional-picks", "holiday.optional.cancelled", "EmployeeOptionalHoliday", "holidays-routes.int.test.ts"),
+  // ── Shift master and roster (spec 49) ──
+  "POST /api/shifts": audited("shifts/shift-service", "shift.created", "Shift", SHIFT_ROSTER),
+  "POST /api/shifts/:id/versions": audited("shifts/shift-service", "shift.version.published", "ShiftVersion", SHIFT_ROSTER),
+  "POST /api/shifts/:id/status": audited("shifts/shift-service", "shift.activated|shift.deactivated", "Shift", SHIFT_ROSTER),
+  "POST /api/shifts/rotations": audited("shifts/rotation-service", "rotation.created", "RotationPattern", SHIFT_ROSTER),
+  "PATCH /api/shifts/rotations/:id": audited("shifts/rotation-service", "rotation.updated", "RotationPattern", SHIFT_ROSTER),
+  "POST /api/shifts/rotations/:id/publish": audited("shifts/rotation-service", "rotation.published", "RotationPattern", SHIFT_ROSTER),
+  "DELETE /api/shifts/rotations/:id": audited("shifts/rotation-service", "rotation.deleted", "RotationPattern", SHIFT_ROSTER),
+  "PUT /api/shifts/branch-timezones/:branchId": audited("shifts/branch-timezone-service", "branch.timezone.set", "Branch", SHIFT_ROSTER),
+  "PUT /api/shifts/defaults": audited("shifts/default-service", "shift.default.set", "ShiftDefault", SHIFT_ROSTER),
+  "PATCH /api/shifts/defaults/:id": audited("shifts/default-service", "shift.default.corrected", "ShiftDefault", "shift-defaults.int.test.ts"),
+  "POST /api/shifts/defaults/:id/remove": audited("shifts/default-service", "shift.default.removed|shift.default.cancelled", "ShiftDefault", "shift-defaults.int.test.ts"),
+  "POST /api/roster/assignments": audited("shifts/assignment-service", "roster.assignment.created", "ShiftAssignment", SHIFT_ROSTER),
+  "POST /api/roster/assignments/:id/end": audited("shifts/assignment-service", "roster.assignment.ended", "ShiftAssignment", SHIFT_ROSTER),
+  "DELETE /api/roster/assignments/:id": audited("shifts/assignment-service", "roster.assignment.cancelled", "ShiftAssignment", SHIFT_ROSTER),
+  "POST /api/roster/overrides": audited("shifts/override-service", "roster.override.created", "RosterOverride", SHIFT_ROSTER),
+  "PATCH /api/roster/overrides/:id": audited("shifts/override-service", "roster.override.updated", "RosterOverride", SHIFT_ROSTER),
+  "DELETE /api/roster/overrides/:id": audited("shifts/override-service", "roster.override.deleted", "RosterOverride", SHIFT_ROSTER),
+  "POST /api/roster/bulk/filter/preview": exempt("Builds the bulk-assignment preview for a filter and returns each row's status; writes nothing (the confirm writes roster.assignment.bulk).", "ATT-003; spec 49 §9 preview"),
+  "POST /api/roster/bulk/filter/confirm": audited("shifts/bulk-assignment", "roster.assignment.bulk", "ShiftAssignmentBatch", SHIFT_ROSTER),
+  "POST /api/roster/bulk/csv/preview": exempt("Validates an uploaded roster CSV and returns each row's status; writes nothing (the confirm writes roster.assignment.bulk).", "ATT-003; spec 49 §9 preview"),
+  "POST /api/roster/bulk/csv/confirm": audited("shifts/bulk-assignment", "roster.assignment.bulk", "ShiftAssignmentBatch", SHIFT_ROSTER),
   // ── Authentication and sessions (spec 31) ──
   "POST /api/auth/login": audited("auth/sign-in", "auth.login|auth.login_failed|auth.lockout", "User", "auth-hardening.int.test.ts", "auth"),
   "POST /api/auth/refresh": audited("auth/service", "auth.refresh_reuse", "User", "sessions.int.test.ts", "auth"),
@@ -67,10 +90,10 @@ export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
   // ── MFA (spec 32) ──
   "POST /api/auth/mfa/verify": audited("auth/mfa-service", "auth.mfa_verified|auth.mfa_failed", "User", "mfa.int.test.ts", "auth"),
   "POST /api/auth/mfa/setup": exempt(
-    "Generates an unconfirmed TOTP secret only; the factor is not active until /mfa/confirm, which writes mfa.enable.",
+    "Generates an unconfirmed TOTP secret only; the factor is not active until /mfa/confirm, which writes mfa.enable (or mfa.replace for a replacement, whose secret is not stored here at all). A wrong proof on a replacement writes auth.mfa_failed, as for disable.",
     "PRD AUTH MFA; spec 32",
   ),
-  "POST /api/auth/mfa/confirm": audited("auth/mfa-service", "mfa.enable", "User", "mfa.int.test.ts", "auth"),
+  "POST /api/auth/mfa/confirm": audited("auth/mfa-service", "mfa.enable|mfa.replace", "User", "mfa.int.test.ts", "auth"),
   "POST /api/auth/mfa/disable": audited("auth/mfa-service", "mfa.disable", "User", "mfa.int.test.ts", "auth"),
   "POST /api/auth/mfa/recovery-codes": audited("auth/mfa-service", "mfa.recovery_regenerate", "User", "mfa.int.test.ts", "auth"),
   "POST /api/settings/users/:id/mfa/reset": audited("settings/mfa-admin-service", "mfa.reset", "User", "mfa.int.test.ts"),
@@ -145,6 +168,12 @@ export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
   "POST /api/settings/users/:id/roles/:userRoleId/revoke": audited("settings/role-service", "user_role.revoke", "User", "role-admin.int.test.ts"),
   "POST /api/settings/access-review/:userRoleId/confirm": audited("settings/access-review-service", "access_review.confirm", "UserRole", "role-admin.int.test.ts"),
   "POST /api/settings/access-review/:userRoleId/revoke": audited("settings/role-service", "user_role.revoke", "User", "role-admin.int.test.ts"),
+  // Spec 78 (RBAC-OVR-1): individual user permission overrides.
+  "PUT /api/settings/users/:id/permissions": audited("settings/user-permission-service", "user_permission.update", "User", "user-permissions.int.test.ts"),
+  "POST /api/settings/users/:id/permissions/reset": audited("settings/user-permission-service", "user_permission.reset", "User", "user-permissions.int.test.ts"),
+  // The action constant lives in access-review-service; user-permission-service writes it on the override.
+  "POST /api/settings/access-review/overrides/:overrideId/confirm": audited("settings/user-permission-service", "access_review.confirm", "UserPermissionOverride", "user-permissions.int.test.ts"),
+  "POST /api/settings/access-review/overrides/:overrideId/revoke": audited("settings/user-permission-service", "user_permission.revoke", "UserPermissionOverride", "user-permissions.int.test.ts"),
   // ── Policies (spec 33) ──
   "POST /api/settings/policies/:type/drafts": audited("settings/policy-service", "policy.draft_create", "PolicyVersion", "policy.int.test.ts"),
   "PATCH /api/settings/policies/versions/:id": audited("settings/policy-service", "policy.draft_update", "PolicyVersion", "policy.int.test.ts"),
@@ -209,6 +238,13 @@ export const AUDIT_SERVICE_FILES: Record<string, string> = {
   "holidays/calendar-service": "modules/holidays/calendar-service.ts",
   "holidays/holiday-import": "modules/holidays/holiday-import.ts",
   "holidays/optional-picks": "modules/holidays/optional-picks.ts",
+  "shifts/shift-service": "modules/shifts/shift-service.ts",
+  "shifts/rotation-service": "modules/shifts/rotation-service.ts",
+  "shifts/default-service": "modules/shifts/default-service.ts",
+  "shifts/branch-timezone-service": "modules/shifts/branch-timezone-service.ts",
+  "shifts/assignment-service": "modules/shifts/assignment-service.ts",
+  "shifts/override-service": "modules/shifts/override-service.ts",
+  "shifts/bulk-assignment": "modules/shifts/bulk-assignment.ts",
   "auth/sign-in": "modules/auth/sign-in.ts",
   "core-hr/employee-onboarding-service": "modules/core-hr/employee-onboarding-service.ts",
   "auth/service": "modules/auth/service.ts",
@@ -230,6 +266,7 @@ export const AUDIT_SERVICE_FILES: Record<string, string> = {
   "settings/security-service": "modules/settings/security-service.ts",
   "settings/role-service": "modules/settings/role-service.ts",
   "settings/access-review-service": "modules/settings/access-review-service.ts",
+  "settings/user-permission-service": "modules/settings/user-permission-service.ts",
   "settings/policy-service": "modules/settings/policy-service.ts",
   "notifications/delivery-service": "modules/notifications/delivery-service.ts",
   "notifications/template-service": "modules/notifications/template-service.ts",

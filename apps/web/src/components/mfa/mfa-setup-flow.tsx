@@ -27,8 +27,17 @@ export function FlowError({ message }: { message: string }) {
  * Set up an authenticator app: scan (or type the key), prove it with the first code, then save the recovery codes.
  * Nothing is on until the first code is accepted; the codes are shown once, here.
  */
-export function MfaSetupFlow({ onComplete, completeLabel = "Done" }: { onComplete: () => void; completeLabel?: string }) {
-  const [step, setStep] = useState<Step>({ name: "start" });
+export function MfaSetupFlow({
+  onComplete,
+  completeLabel = "Done",
+  replacement,
+}: {
+  onComplete: () => void;
+  completeLabel?: string;
+  /** A replacement already started with password and code (decision OWN-16): begins at the scan step. */
+  replacement?: MfaSetupResponse;
+}) {
+  const [step, setStep] = useState<Step>(replacement ? { name: "scan", setup: replacement } : { name: "start" });
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,7 +58,8 @@ export function MfaSetupFlow({ onComplete, completeLabel = "Done" }: { onComplet
   async function confirm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
-    const parsed = mfaConfirmSchema.safeParse({ code });
+    const token = step.name === "scan" ? step.setup.replacementToken : undefined;
+    const parsed = mfaConfirmSchema.safeParse(token ? { code, replacementToken: token } : { code });
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Enter the 6-digit code");
       return;
@@ -123,7 +133,7 @@ export function MfaSetupFlow({ onComplete, completeLabel = "Done" }: { onComplet
         </div>
         {error && <FlowError message={error} />}
         <Button type="submit" disabled={busy}>
-          {busy ? "Checking…" : "Turn on"}
+          {busy ? "Checking…" : setup.replacementToken ? "Replace authenticator" : "Turn on"}
         </Button>
       </form>
     );
@@ -132,7 +142,7 @@ export function MfaSetupFlow({ onComplete, completeLabel = "Done" }: { onComplet
   return (
     <div className="space-y-4">
       <div>
-        <p className="text-sm font-medium">Two-factor authentication is on</p>
+        <p className="text-sm font-medium">{replacement ? "Your new authenticator is on" : "Two-factor authentication is on"}</p>
         <p className="mt-1 text-sm text-muted-foreground">
           Save these recovery codes now. Each works once if you lose your phone, and they are not shown again.
         </p>

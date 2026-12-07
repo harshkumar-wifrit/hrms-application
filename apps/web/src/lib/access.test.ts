@@ -11,6 +11,7 @@ function sessionWith(permissions: Partial<Record<PermissionKey, PermissionScope>
       role: Role.Hr,
       status: UserStatus.Active,
       tenantId: "tenant-1",
+      owner: false,
       employeeId: "emp-1",
       employeeName: "Person",
       employeeCode: "E-1",

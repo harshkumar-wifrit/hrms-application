@@ -202,8 +202,15 @@ export const createJobRunner = (options: JobRunnerOptions = {}): JobRunner => {
     }
   };
 
+  // Ticks still running. `stop()` waits for them as well as for the poll loop: otherwise a tick begun just before
+  // `stop()` could still fire schedules and write a heartbeat after `stop()` resolved — after shutdown, or (seen in the
+  // integration suite) after a health check had cleared every heartbeat.
+  const ticksInFlight = new Set<Promise<void>>();
   const safeTick = (): void => {
-    tick().catch((err) => logProblem("scheduler tick failed", err));
+    const pending: Promise<void> = tick()
+      .catch((err) => logProblem("scheduler tick failed", err))
+      .finally(() => ticksInFlight.delete(pending));
+    ticksInFlight.add(pending);
   };
 
   return {
@@ -223,6 +230,7 @@ export const createJobRunner = (options: JobRunnerOptions = {}): JobRunner => {
       wake.current?.();
       await loop;
       loop = null;
+      await Promise.all([...ticksInFlight]);
     },
     runOnce,
     tick,

@@ -45,6 +45,8 @@ export function PersonalCard({ employee, onEdit }: SectionProps) {
     <Card>
       <CardHeader>
         <CardTitle>Personal &amp; contact</CardTitle>
+        {/* One edit control for the whole section, mobile number included: `canEdit.personal` is the `employee:write` reach
+            to this record (own record included only when the grant has `self`), so `none` leaves the section read-only. */}
         {personal && employee.canEdit.personal && <EditAction onClick={() => onEdit({ kind: "personal" })} />}
       </CardHeader>
       <CardContent>

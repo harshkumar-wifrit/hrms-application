@@ -62,11 +62,14 @@ export const TENANT_NAV: NavGroupDef[] = [
       { id: "dashboard", label: "Dashboard", href: "/dashboard", icon: "layout-dashboard", visibleWhen: (s) => reachesOthers(s), built: true },
       // Ordinary employees get one "Dashboard" (their own page, /employee); staff keep "My workspace" beside the org Dashboard.
       { id: "ess", label: "Dashboard", href: "/employee", icon: "layout-dashboard", visibleWhen: (s) => !reachesOthers(s), module: ModuleCode.Ess, built: true },
-      { id: "ess-staff", label: "My workspace", href: "/employee", icon: "circle-user-round", visibleWhen: (s) => reachesOthers(s), module: ModuleCode.Ess, built: true },
+      // The employee workspace needs an employee record: the organization owner (decision OWN-1) is not an employee.
+      { id: "ess-staff", label: "My workspace", href: "/employee", icon: "circle-user-round", visibleWhen: (s) => reachesOthers(s) && !!s.user.employeeId, module: ModuleCode.Ess, built: true },
       // Everyone has an inbox (spec 30): it holds only their own notifications, so it needs no permission and no module.
       { id: "requests", label: "Requests", href: "/requests", icon: "list-checks", visibleWhen: () => true, built: true },
       // Spec 48: the employee's own holiday calendar and optional picks (no permission: their own data only).
       { id: "my-leave", label: "Holidays", href: "/ess/leave", icon: "plane", visibleWhen: (s) => !!s.user.employeeId, built: true },
+      // Spec 49: the employee's own shift and roster (read only, their own data only).
+      { id: "my-roster", label: "My Shift & Roster", href: "/ess/roster", icon: "clock", visibleWhen: (s) => !!s.user.employeeId, built: true },
       { id: "resignation", label: "Resignation", href: "/ess/resignation", icon: "file-text", visibleWhen: (s) => !!s.user.employeeId, built: true },
       { id: "notifications", label: "Notifications", href: "/notifications", icon: "bell", visibleWhen: () => true, built: true },
       // Spec 46: the joiner's own form (before and just after day one), and every module task the user owns (TSK-006).
@@ -77,6 +80,8 @@ export const TENANT_NAV: NavGroupDef[] = [
   {
     label: "My Account",
     items: [
+      // The ESS employee's own record (/employee/profile resolves it from the session); staff reach it from "My workspace".
+      { id: "my-profile", label: "My Profile", href: "/employee/profile", icon: "circle-user-round", visibleWhen: (s) => !!s.user.employeeId && !reachesOthers(s), built: true },
       { id: "personal-notifications", label: "Personal settings", href: "/account/notifications", icon: "settings", visibleWhen: () => true, built: true },
     ],
   },
@@ -154,7 +159,16 @@ export const TENANT_NAV: NavGroupDef[] = [
         // No /attendance pages exist yet (specs 16–20 paused, PRD-1): a live link here was a 404, and prefetched on every page.
         built: false,
       },
-      // Spec 48: holiday calendars per location (`holiday:manage`); later attendance settings join it as tabs.
+      // Spec 49: Shifts & policies holds the Shifts tab (`shift:manage`) and the Roster (anyone who reads others' attendance, or assigns shifts).
+      {
+        id: "policies",
+        label: "Shifts & policies",
+        href: "/attendance/policies",
+        icon: "clock",
+        visibleWhen: (s) => hasPermission(s, "shift:manage") || reachesOthers(s, "attendance:read") || hasPermission(s, "roster:assign"),
+        built: true,
+      },
+      // Spec 48: holiday calendars per location (`holiday:manage`). Shifts moved to Shifts & policies (spec 49).
       {
         id: "attendance-settings",
         label: "Attendance settings",
@@ -162,14 +176,6 @@ export const TENANT_NAV: NavGroupDef[] = [
         icon: "settings",
         visibleWhen: (s) => hasPermission(s, "holiday:manage"),
         built: true,
-      },
-      {
-        id: "policies",
-        label: "Shifts & policies",
-        href: "/attendance/policies",
-        icon: "clock",
-        visibleWhen: (s) => hasPermission(s, "leave:policy"),
-        built: false,
       },
     ],
   },

@@ -74,3 +74,9 @@ Newest first. Each entry records what was done, the evidence, and what was not d
 2. Fix the hanging Vite servers after the integration run (B-09).
 3. Confirm the CI workflow on a feature branch once authorised to push.
 4. Record Sprint 1 velocity; re-estimate Sprint 2.
+
+## 2026-12-07 — Spec 49 shift master and roster (local, uncommitted)
+
+- Implemented ATT-003 locally: shifts with effective-dated versions, rotations, defaults, assignments, bulk (filter / CSV), one-day changes, branch timezones, `scheduleFor`; `/attendance/settings` → Shifts and `/attendance/roster`.
+- Runs on this machine (local PostgreSQL only, never Neon): API unit 1710/1710, web unit 242/242, integration 52 files incl. `shift-roster.int.test.ts` (28/28) and the AC-01 sweep over every new route, lint clean, build green, scripted browser walkthrough at 1366 px and 390 px.
+- Not accepted: owner sign-off, Neon run and CI pending; dependencies 50, 53 and 56 not built. Evidence: `context/spec-49-progress.md`.

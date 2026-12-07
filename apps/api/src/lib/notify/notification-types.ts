@@ -492,6 +492,75 @@ export const NOTIFICATION_TYPES = define([
     immediate: true,
     sampleData: { holidayName: "Regional festival", holidayDate: "14 Jan 2027", reason: "A different holiday calendar applies on 14 Jan 2027" },
   },
+  // Spec 78 (RBAC-OVR-1, decision D-78-2): PRD §7 rule 6 says the person whose access changed is told. Raised when one of
+  // their individual permissions is added, changed, revoked (by an administrator, the access review or automatically
+  // after a role change) or reset to inherited. In-app only in P0 — email and other advanced notices are P1 — which is
+  // why it is not NT-06 (NT-06 also emails). A mandatory security notice: preferences never suppress it.
+  {
+    type: "USER-PERMISSION-CHANGED",
+    name: "Individual permissions changed",
+    description: "One of your individual permissions was added, changed, revoked or reset — sent to you only.",
+    owner: "Individual user permissions (spec 78)",
+    category: "security",
+    channels: ["in_app"],
+    variables: ["changeSummary", "actorName"],
+    templates: {
+      in_app: {
+        subject: "Your permissions changed",
+        body: "{{changeSummary}}{{#actorName}} Changed by {{actorName}}.{{/actorName}} If this is not what you expected, contact your administrator.",
+      },
+    },
+    doNotSendWhen: "Never suppressed: a mandatory security notice. Not sent for a save that changes nothing.",
+    priority: "P0",
+    deliveryPriority: "urgent",
+    immediate: true,
+    sampleData: { changeSummary: "Your individual permissions were changed: Upload employee documents is now denied.", actorName: "Priya Mehta" },
+  },
+  // Decision OWN-1: the organization owner hears about what happens in their company, whoever does it. Raised by
+  // `notifyOwnerOfActivity` (lib/notify/owner-activity.ts) from the audit row of the change, in the same transaction — so a
+  // change that rolls back tells nobody, and a retried request tells the owner once. Never sent for the owner's own
+  // actions, reads, background jobs or employees' own self-service steps. `detail` is built from the action and names the
+  // person or thing affected; no value of a protected field ever goes in it (account numbers, identity numbers, medical).
+  {
+    type: "OWNER-ACTIVITY",
+    name: "Organization activity",
+    description: "Someone changed employees, the organization, policies, shifts or approvals in your company — sent to the organization owner.",
+    owner: "Organization owner (decision OWN-1)",
+    category: "general",
+    channels: ["in_app", "email"],
+    variables: ["activity", "detail", "actorName"],
+    templates: {
+      in_app: { subject: "{{activity}}", body: "{{detail}} By {{actorName}}." },
+      email: { subject: "{{activity}}", body: "{{detail}} By {{actorName}}.\n\nOpen the portal for the details." },
+    },
+    doNotSendWhen:
+      "The owner made the change themselves; the action is a read, a sign-in, a background job or an employee's own self-service step; or the owner has switched this type off (it is optional).",
+    priority: "P1",
+    deliveryPriority: "low",
+    immediate: false,
+    sampleData: { activity: "Employee bank details updated", detail: "The bank details of Arjun Mehta were updated.", actorName: "Neha Kapoor" },
+  },
+  {
+    type: "OWNER-SECURITY-ACTIVITY",
+    name: "Organization security activity",
+    description: "Someone changed roles, permissions, user accounts or security settings in your company — sent to the organization owner.",
+    owner: "Organization owner (decision OWN-1)",
+    category: "security",
+    channels: ["in_app", "email"],
+    variables: ["activity", "detail", "actorName"],
+    templates: {
+      in_app: { subject: "{{activity}}", body: "{{detail}} By {{actorName}}." },
+      email: {
+        subject: "Security: {{activity}}",
+        body: "{{detail}} By {{actorName}}.\n\nIf this is not what you expected, review it in the portal.",
+      },
+    },
+    doNotSendWhen: "Never suppressed for another person's change: a mandatory security notice. Not sent for the owner's own actions.",
+    priority: "P0",
+    deliveryPriority: "urgent",
+    immediate: true,
+    sampleData: { activity: "Role given", detail: "Rahul Verma was given a role.", actorName: "Neha Kapoor" },
+  },
 ]);
 
 /**

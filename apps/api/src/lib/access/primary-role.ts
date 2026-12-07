@@ -20,6 +20,19 @@ const templateRoleId = async (tx: Tx, tenantId: string, code: RoleTemplateCode, 
 };
 
 /**
+ * The live grants of the template a primary role maps to — what giving or taking that role really gives or takes in
+ * this tenant, read from its `RoleGrant` rows rather than assumed from the role's name (fix 09). Empty if the tenant
+ * is missing the template; `swapPrimaryRole` refuses that case on its own.
+ */
+export const primaryRoleGrants = async (tx: Pick<Tx, "roleDefinition">, tenantId: string, role: PrimaryRole): Promise<{ permission: string; scope: string }[]> => {
+  const row = await tx.roleDefinition.findUnique({
+    where: { tenantId_code: { tenantId, code: PRIMARY_ROLE_TEMPLATE[role] } },
+    select: { grants: { select: { permission: true, scope: true } } },
+  });
+  return row?.grants ?? [];
+};
+
+/**
  * Keeps `UserRole` in step with the primary role (the "Main role" in Manage roles, and the role chosen at
  * invite). The old primary role's template is taken away — only the untargeted assignment of it, so a
  * department-head role the user also holds survives — and the new one given. A deactivated template cannot

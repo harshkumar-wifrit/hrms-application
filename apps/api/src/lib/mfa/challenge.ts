@@ -26,3 +26,38 @@ export const verifyMfaChallenge = (token: string): MfaChallengePayload | null =>
     return null;
   }
 };
+
+// ─── Replacing an authenticator ───────────────────────────────────────────────────────────────
+//
+// Replacing a confirmed factor must never pass through "no factor": the new secret waits here, sealed (spec 27 envelope
+// encryption, so the token's holder cannot read it) and signed, while the old factor stays the one that counts. The
+// token names the factor it replaces and that factor's `confirmedAt`; confirming swaps the secret with a conditional
+// update on both, so the token is single-use and dies if the factor changed meanwhile. It is not a session and carries
+// no authority: `confirm` also needs the same user's live session.
+
+export const MFA_REPLACEMENT_TTL_SECONDS = 10 * 60;
+
+export type MfaReplacementPayload = { userId: string; factorId: string; confirmedAt: number; sealed: unknown; purpose: "mfa-replace" };
+
+export const signMfaReplacement = (payload: Omit<MfaReplacementPayload, "purpose">): string =>
+  jwt.sign({ ...payload, purpose: "mfa-replace" }, signingSecret(), { algorithm: "HS256", expiresIn: MFA_REPLACEMENT_TTL_SECONDS });
+
+/** The payload, or null for anything that is not a live replacement token of ours (expired, forged, or another kind). */
+export const verifyMfaReplacement = (token: string): MfaReplacementPayload | null => {
+  try {
+    const payload = jwt.verify(token, signingSecret(), { algorithms: ["HS256"] }) as Partial<MfaReplacementPayload>;
+    if (
+      payload.purpose !== "mfa-replace" ||
+      typeof payload.userId !== "string" ||
+      typeof payload.factorId !== "string" ||
+      typeof payload.confirmedAt !== "number" ||
+      typeof payload.sealed !== "object" ||
+      payload.sealed === null
+    ) {
+      return null;
+    }
+    return { userId: payload.userId, factorId: payload.factorId, confirmedAt: payload.confirmedAt, sealed: payload.sealed, purpose: "mfa-replace" };
+  } catch {
+    return null;
+  }
+};

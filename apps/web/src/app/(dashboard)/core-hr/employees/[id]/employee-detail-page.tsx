@@ -250,7 +250,13 @@ export function EmployeeDetailPage({
               <CardContent>
                 <DetailList>
                   <DetailRow label="Reporting manager">
-                    {employee.manager ? (
+                    {employee.manager?.organizationOwner ? (
+                      // Decision OWN-9: the owner is the reporting authority but not an employee — no profile to link to.
+                      <span className="inline-flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{employee.manager.name}</span>
+                        <Badge variant="secondary">Organization owner</Badge>
+                      </span>
+                    ) : employee.manager ? (
                       // Only people who can open any employee get a link; a manager's own manager is outside their reports.
                       canEditCore ? (
                         <Link href={`/core-hr/employees/${employee.manager.id}`} className="font-medium hover:underline">
@@ -272,11 +278,12 @@ export function EmployeeDetailPage({
         </TabsContent>
 
         <TabsContent value="job" className="space-y-4 pt-2">
-          <NoticeOverride employeeId={employee.id} editable={canEditCore} />
+          {/* Own job and contract terms are never editable from one's own profile (the API refuses them too). */}
+          <NoticeOverride employeeId={employee.id} editable={employee.canEdit.notice && !employee.isSelf} isSelf={employee.isSelf} />
           <Card>
             <CardHeader>
               <CardTitle>Job</CardTitle>
-              {canEditCore && (
+              {canEditCore && !employee.isSelf && (
                 <CardAction className="flex flex-wrap justify-end gap-2">
                   <Button size="sm" onClick={() => setJobSheet({ kind: "change" })}>
                     <History /> Change job details
@@ -319,7 +326,7 @@ export function EmployeeDetailPage({
               timeZone={timeZone}
               today={today}
               reloadKey={version + auditVersion}
-              canEdit={canEditCore}
+              canEdit={canEditCore && !employee.isSelf}
               onAddDotted={() => setJobSheet({ kind: "addDotted" })}
               onEndDotted={(line) => setJobSheet({ kind: "endDotted", line })}
             />
@@ -367,8 +374,8 @@ export function EmployeeDetailPage({
       {jobSheet?.kind === "endDotted" && (
         <EndDottedLineSheet employeeId={employee.id} line={jobSheet.line} today={today} onClose={closeJobSheet} onSaved={reload} />
       )}
-      {editor?.kind === "personal" && employee.personal && (
-        <PersonalSheet employeeId={employee.id} personal={employee.personal} onClose={closeEditor} onSaved={handleSectionSaved} />
+      {editor?.kind === "personal" && employee.personal && employee.canEdit.personal && (
+        <PersonalSheet employeeId={employee.id} personal={employee.personal} mobile={employee.phone} onClose={closeEditor} onSaved={handleSectionSaved} />
       )}
       {editor?.kind === "education" && (
         <EducationSheet employeeId={employee.id} items={employee.education ?? []} onClose={closeEditor} onSaved={handleSectionSaved} />

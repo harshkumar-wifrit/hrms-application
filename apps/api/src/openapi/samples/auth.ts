@@ -35,6 +35,7 @@ const tenantSession = (key: PersonKey, mfa: { enrolled: boolean; required: boole
       role: p.primaryRole,
       status: "active",
       tenantId: TENANT.id,
+      owner: false,
       employeeId: p.employeeId,
       employeeName: p.name,
       employeeCode: p.code,
@@ -126,6 +127,7 @@ export const AUTH_SAMPLES: Record<string, Record<string, ResponseSample>> = {
               role: "platform_admin",
               status: "active",
               tenantId: null,
+              owner: false,
               employeeId: null,
               employeeName: null,
               employeeCode: null,
@@ -231,8 +233,8 @@ export const AUTH_SAMPLES: Record<string, Record<string, ResponseSample>> = {
   "auth.mfaStatus": {
     200: {
       examples: {
-        enrolled: { summary: "Factor on, required by the caller's roles, eight recovery codes left", value: { enrolled: true, confirmedAt: "2026-04-01T07:12:44.000Z", required: true, recoveryCodesRemaining: 8 } },
-        notEnrolled: { summary: "No factor, and none required", value: { enrolled: false, confirmedAt: null, required: false, recoveryCodesRemaining: 0 } },
+        enrolled: { summary: "Factor on, required by the caller's roles, eight recovery codes left", value: { enrolled: true, confirmedAt: "2026-04-01T07:12:44.000Z", required: true, recoveryCodesRemaining: 8, canTurnOff: true } },
+        notEnrolled: { summary: "No factor, and none required", value: { enrolled: false, confirmedAt: null, required: false, recoveryCodesRemaining: 0, canTurnOff: true } },
       },
     },
   },

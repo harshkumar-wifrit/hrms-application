@@ -4,7 +4,9 @@
 // samples cannot drift from what a new tenant actually gets. The policy form schema is the one the service builds.
 import { z } from "zod";
 import type { ResponseSample } from "../response-samples.js";
-import { PERMISSIONS, type Scope } from "../../lib/access/rbac.js";
+import { PERMISSION_DESCRIPTIONS, permissionCategory } from "@hrms/shared";
+import { buildAccess, can, PERMISSIONS, resolvedGrant, type AccessOverride, type Scope } from "../../lib/access/rbac.js";
+import { overrideEligibility } from "../../lib/access/override-policy.js";
 import { getRoleTemplate, ROLE_TEMPLATES, type RoleTemplateCode } from "../../lib/access/role-templates.js";
 import { isSensitivePermission } from "../../lib/access/sensitive-permissions.js";
 import { csvRow, CSV_BOM } from "../../lib/csv.js";
@@ -59,7 +61,7 @@ const chip = (person: PersonKey, code: string, scope: string | null = null) => (
   scope,
 });
 
-const settingsUser = (key: PersonKey, extra: { status?: string; lastSignIn?: string | null; mfaEnrolled?: boolean; roles?: unknown[] } = {}) => {
+const settingsUser = (key: PersonKey, extra: { status?: string; lastSignIn?: string | null; mfaEnrolled?: boolean; roles?: unknown[]; canAdminister?: boolean } = {}) => {
   const p = PEOPLE[key];
   return {
     id: p.userId,
@@ -71,6 +73,7 @@ const settingsUser = (key: PersonKey, extra: { status?: string; lastSignIn?: str
     lastSignIn: extra.lastSignIn === undefined ? "2026-12-01T09:15:37.000Z" : extra.lastSignIn,
     roles: extra.roles ?? p.roleCodes.map((code) => chip(key, code)),
     ...(extra.mfaEnrolled === undefined ? {} : { mfaEnrolled: extra.mfaEnrolled }),
+    canAdminister: extra.canAdminister ?? true,
   };
 };
 
@@ -201,7 +204,106 @@ const ISTLocal: Record<string, string> = {
   "2026-11-19T02:58:12.000Z": "2026-11-19 08:28:12",
 };
 
+// ─── Individual user permissions (spec 78) ───────────────────────────────────────────────────────
+// Aarav holds the Employee template. Anita (Super Admin) allowed him to edit his own personal details and denied
+// document uploads. Inherited and effective scopes are computed with the real `buildAccess` and policy.
+
+const AARAV_OVERRIDES = [
+  { id: cuid("override:aarav:employee-write"), permission: "employee:write", effect: "allow", scope: "self", createdAt: "2026-12-02T06:15:00.000Z", reason: "Can update their own personal and contact details" },
+  { id: cuid("override:aarav:document-upload"), permission: "document:upload", effect: "deny", scope: null, createdAt: "2026-12-02T06:15:00.000Z", reason: "Document uploads paused during the records audit" },
+] as const;
+const toAccessOverride = (row: (typeof AARAV_OVERRIDES)[number]): AccessOverride => ({
+  permission: row.permission,
+  effect: row.effect,
+  scope: row.scope,
+  scopeEntityId: null,
+  scopeBranchId: null,
+  scopeDepartmentId: null,
+});
+const employeeTemplate = getRoleTemplate("employee");
+const aaravAssignment = { roleStatus: "active" as const, grants: employeeTemplate.grants, scopeEntityId: null, scopeBranchId: null, scopeDepartmentId: null };
+const aaravRoleAccess = buildAccess({ userId: PEOPLE.aarav.userId, employeeId: PEOPLE.aarav.employeeId, assignments: [aaravAssignment] });
+const aaravEffective = buildAccess({ userId: PEOPLE.aarav.userId, employeeId: PEOPLE.aarav.employeeId, assignments: [aaravAssignment], overrides: AARAV_OVERRIDES.map(toAccessOverride) });
+const AARAV_FINGERPRINT = "c2FtcGxlLXVzZXItcGVybWlzc2lvbnMtZmluZ2VycHJpbnQ";
+
+const aaravPermissions = (overrides: readonly (typeof AARAV_OVERRIDES)[number][], effective = aaravEffective) =>
+  PERMISSIONS.map((permission) => {
+    const row = overrides.find((candidate) => candidate.permission === permission) ?? null;
+    const inherited = can(aaravRoleAccess, permission);
+    const grant = employeeTemplate.grants.find((candidate) => candidate.permission === permission);
+    return {
+      permission,
+      category: permissionCategory(permission),
+      description: PERMISSION_DESCRIPTIONS[permission],
+      inherited: { scope: inherited, sources: grant && grant.scope !== "none" ? [{ roleName: employeeTemplate.name, scope: grant.scope, target: null }] : [] },
+      override: row ? { id: row.id, effect: row.effect, scope: row.scope, target: null, reason: row.reason, createdBy: PEOPLE.anita.name, createdAt: row.createdAt } : null,
+      effective: { scope: can(effective, permission) },
+      eligibility: overrideEligibility(permission),
+      noEffect: row !== null && JSON.stringify(resolvedGrant(aaravRoleAccess, permission)) === JSON.stringify(resolvedGrant(effective, permission)),
+    };
+  });
+
+const aaravView = (overrides: readonly (typeof AARAV_OVERRIDES)[number][], effective = aaravEffective) => ({
+  user: {
+    id: PEOPLE.aarav.userId,
+    name: PEOPLE.aarav.name,
+    email: PEOPLE.aarav.email,
+    status: "active",
+    role: "employee",
+    employee: { id: PEOPLE.aarav.employeeId, code: PEOPLE.aarav.code, name: PEOPLE.aarav.name },
+  },
+  roles: [{ id: userRoleId("aarav", "employee"), roleName: employeeTemplate.name, scope: null }],
+  permissions: aaravPermissions(overrides, effective),
+  targets: {
+    entities: [LEGAL_ENTITIES.india, LEGAL_ENTITIES.singapore].map((entity) => ({ id: entity.id, name: entity.name })),
+    branches: [BRANCHES.bengaluru, BRANCHES.pune, BRANCHES.singapore].map((branch) => ({ id: branch.id, name: branch.name, legalEntityId: branch.legalEntity.id })),
+    departments: [DEPARTMENTS.engineering, DEPARTMENTS.finance, DEPARTMENTS.humanResources, DEPARTMENTS.sales].map((department) => ({ id: department.id, name: department.name })),
+  },
+  fingerprint: AARAV_FINGERPRINT,
+  editable: true,
+  notEditableReason: null,
+});
+
+const STALE_PERMISSIONS = apiError("CONFLICT", "Someone else changed these permissions while you were editing. Reload them and try again.");
+const OPEN_APPROVALS = apiError(
+  "CONFLICT",
+  `This change would leave 1 open approval request waiting on someone who could no longer approve it (${cuid("approval-request:aarav-address")}). Reassign it under Approvals first, then try again.`,
+);
+
 export const SETTINGS_SAMPLES: Record<string, Record<string, ResponseSample>> = {
+  "userPermissions.get": { 200: { example: aaravView(AARAV_OVERRIDES) } },
+  "userPermissions.save": {
+    200: { example: { ...aaravView(AARAV_OVERRIDES), notified: true } },
+    409: {
+      examples: {
+        stale: { summary: "Changed by someone else since it was read", value: STALE_PERMISSIONS },
+        openApprovals: { summary: "Would strand an open approval", value: OPEN_APPROVALS },
+      },
+    },
+  },
+  "userPermissions.reset": {
+    200: { example: { ...aaravView([], aaravRoleAccess), notified: true } },
+    409: { examples: { stale: { summary: "Changed by someone else since it was read", value: STALE_PERMISSIONS } } },
+  },
+  "userPermissions.history": {
+    200: {
+      example: {
+        items: [
+          ...AARAV_OVERRIDES.map((row) => ({
+            id: row.id, permission: row.permission, effect: row.effect, scope: row.scope, target: null, reason: row.reason,
+            createdBy: PEOPLE.anita.name, createdAt: row.createdAt, revokedAt: null, revokedBy: null, revokeReason: null, endReason: null,
+          })),
+          {
+            id: cuid("override:aarav:document-view-pune"), permission: "document:view", effect: "allow", scope: "branch",
+            target: { kind: "branch", id: BRANCHES.pune.id, name: BRANCHES.pune.name }, reason: "Covering the Pune office records for two weeks",
+            createdBy: PEOPLE.anita.name, createdAt: "2026-11-10T09:00:00.000Z", revokedAt: "2026-11-24T09:00:00.000Z", revokedBy: PEOPLE.anita.name,
+            revokeReason: "Cover finished", endReason: "revoked",
+          },
+        ],
+      },
+    },
+  },
+
   // ─── Company and subscription ───────────────────────────────────────────────────────────────────
 
   "company.get": {
@@ -271,7 +373,7 @@ export const SETTINGS_SAMPLES: Record<string, Record<string, ResponseSample>> = 
   },
   "users.invite": { 201: { example: { item: INVITED } } },
   "users.changeRole": {
-    200: { example: { item: settingsUser("rohan", { roles: [chip("rohan", "manager"), chip("rohan", "hr_admin")] }) } },
+    200: { example: { item: settingsUser("rohan", { roles: [chip("rohan", "manager"), chip("rohan", "hr_admin")] }), revokedOverrides: [] } },
     409: { examples: { ownRole: { summary: "You cannot change your own role", value: apiError("CONFLICT", "You can't change your own role. Ask another Tenant Admin to do it.") } } },
   },
   "users.disable": {
@@ -313,7 +415,7 @@ export const SETTINGS_SAMPLES: Record<string, Record<string, ResponseSample>> = 
   },
   "roles.clone": { 201: { example: { item: { ...customRole, userCount: 0 } } } },
   "roles.updateGrants": {
-    200: { example: { item: customRole } },
+    200: { example: { item: customRole, revokedOverrides: [] } },
     409: {
       examples: {
         segregationOfDuties: {
@@ -333,6 +435,7 @@ export const SETTINGS_SAMPLES: Record<string, Record<string, ResponseSample>> = 
     409: { examples: { held: { summary: "People still hold the role", value: apiError("CONFLICT", "1 user still holds IT or Asset Manager. Give them another role and take this one away first.") } } },
   },
   "roles.reactivate": { 200: { example: { item: templateRole("recruiter") } } },
+  "roles.revoke": { 200: { example: { ok: true, revokedOverrides: [] } } },
   "roles.assign": {
     201: {
       example: {
@@ -348,6 +451,7 @@ export const SETTINGS_SAMPLES: Record<string, Record<string, ResponseSample>> = 
           grantedBy: PEOPLE.anita.userId,
           grantedAt: "2026-11-21T07:30:00.000Z",
         },
+        revokedOverrides: [],
       },
     },
     409: {
@@ -384,8 +488,19 @@ export const SETTINGS_SAMPLES: Record<string, Record<string, ResponseSample>> = 
           lastConfirmedAt: confirmedAt,
           lastConfirmedBy: confirmedBy,
         })),
+        overrides: [
+          {
+            id: AARAV_OVERRIDES[0].id, userId: PEOPLE.aarav.userId, userName: PEOPLE.aarav.name, userEmail: PEOPLE.aarav.email,
+            permission: AARAV_OVERRIDES[0].permission, effect: AARAV_OVERRIDES[0].effect, scope: AARAV_OVERRIDES[0].scope, target: null,
+            reason: AARAV_OVERRIDES[0].reason, createdBy: PEOPLE.anita.name, createdAt: AARAV_OVERRIDES[0].createdAt, lastConfirmedAt: null, lastConfirmedBy: null,
+          },
+        ],
       },
     },
+  },
+  // Spec 78 §10: a role revoke also revalidates the person's individual overrides; one that no longer applies is named.
+  "accessReview.revoke": {
+    200: { example: { ok: true, revokedOverrides: [{ userId: PEOPLE.ishita.userId, permission: "document:view", rule: "its branch is no longer active" }] } },
   },
   "accessReview.confirm": {
     409: { examples: { ownAccess: { summary: "You cannot confirm your own access", value: apiError("CONFLICT", "You can't confirm your own access. Ask another Super Admin to review it.") } } },

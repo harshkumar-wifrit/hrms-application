@@ -14,7 +14,10 @@ const { tx, tenantPrismaMock, writeAuditMock } = vi.hoisted(() => {
     branch: delegate(),
     costCentre: delegate(),
     employee: delegate(),
+    // Spec 78 (decision 78-11): deactivation takes the role-administration lock and ends Allows targeted at the place.
+    userPermissionOverride: { findMany: vi.fn(async () => [] as { userId: string }[]) },
     $queryRaw: vi.fn(),
+    $executeRaw: vi.fn(async () => 0),
   };
   return {
     tx,
@@ -275,6 +278,10 @@ describe("legal entities", () => {
     const lockOrder = tx.$queryRaw.mock.invocationCallOrder[0]!;
     expect(lockOrder).toBeLessThan(tx.employee.count.mock.invocationCallOrder[0]!);
     expect((tx.$queryRaw.mock.calls[0]![0] as { sql: string }).sql).toMatch(/FOR UPDATE$/);
+    // The role-administration lock comes first (as in the override service), so the two can never deadlock.
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]!).toBeLessThan(lockOrder);
+    expect((tx.$executeRaw.mock.calls[0] as unknown as [TemplateStringsArray])[0].join("")).toContain("pg_advisory_xact_lock");
+    expect(tx.userPermissionOverride.findMany).toHaveBeenCalledWith({ where: { scopeEntityId: "le1", effect: "allow", revokedAt: null }, select: { userId: true } });
     expect(writeAuditMock).toHaveBeenCalledWith(tx, {
       tenantId: "t1",
       actorUserId: "u1",

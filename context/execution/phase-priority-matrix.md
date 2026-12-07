@@ -104,7 +104,7 @@ Finding: spec 72 covers DOC-003 (letter generation), which the PRD marks P1 but 
 | 46 | Onboarding checklist | ONB-001, ONB-002, AU07, TSK-006 | P1 | Phase 2 wave 2 | Not started | 34, 35, 36, 30, 29, 44 | Build (manual tasks deferred) |
 | 47 | Resignation | ONB-006, NT-21 | P1 | Phase 2 wave 2 | Not started | 35, 37, 38, 33, 30 | Build |
 | 48 | Holiday calendars | LVE-007 | P1 | Phase 2 wave 1 | Not started | 24, 33, 35, 44 | Build |
-| 49 | Shifts roster | ATT-003 | P1 | Phase 2 wave 1 | Not started | 48, 33, 35 | Build |
+| 49 | Shifts roster | ATT-003 | P1 | Phase 2 wave 1 | Implemented locally 2026-12-07 (uncommitted, not accepted; see spec-49-progress.md) | 48, 33, 35 | Build |
 | 50 | Attendance rules | ATT-002, ATT-006 | P1 | Phase 2 wave 1 | Not started | 49, 33 | Build |
 | 51 | Punch web and mobile | ATT-001, ATT-006 | P1 | Phase 2 wave 1 | Not started | 50, 23, 28 | Build |
 | 52 | Geofencing | ATT-004 | P1 | Phase 2 wave 2 | Not started | 51, 24, 44 | Build (selfie deferred) |

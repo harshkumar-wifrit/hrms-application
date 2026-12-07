@@ -6,10 +6,15 @@ import {
   confirmAccessSchema,
   inviteUserSchema,
   mfaResetSchema,
+  OVERRIDE_ALLOW_SCOPES,
+  overrideReviewSchema,
+  PERMISSION_CATEGORIES,
   policyDraftEditSchema,
   policyDraftSchema,
   policyPreviewSchema,
+  resetUserPermissionsSchema,
   revokeRoleSchema,
+  saveUserPermissionsSchema,
   roleStatusChangeSchema,
   securityPolicySchema,
   setRoleMfaSchema,
@@ -105,6 +110,20 @@ const roleChip = row({
   scope: z.string().nullable().describe("e.g. `Department · Production`; null when company-wide."),
 });
 
+/**
+ * Spec 78 §10: a role change revalidates the affected users' individual overrides in its own transaction; the ones it
+ * revoked as no longer valid come back here, so the administrator is told. Usually empty.
+ */
+const revokedOverrides = z
+  .array(
+    z.object({
+      userId: z.string(),
+      permission: z.string(),
+      rule: z.string().describe("Why it no longer applies, e.g. \"its branch is no longer active\"."),
+    }),
+  )
+  .describe("Individual permission overrides this change revoked as no longer valid (spec 78 §10). Usually empty.");
+
 const settingsUser = row({
   id: z.string(),
   name: z.string(),
@@ -115,6 +134,10 @@ const settingsUser = row({
   lastSignIn: isoTimestamp.nullable(),
   roles: z.array(roleChip),
   mfaEnrolled: z.boolean().optional().describe("Has a second factor on. Only the users list fills it."),
+  canAdminister: z
+    .boolean()
+    .optional()
+    .describe("May the viewer change this person's roles, permissions, sessions and sign-in (PLT-004). Only the users list fills it; false for a protected administrator beyond the viewer's authority."),
 });
 
 const roleItem = row({
@@ -157,7 +180,7 @@ describeRoute({
   path: "/api/settings/users",
   operationId: "users.invite",
   summary: "Invite a user",
-  description: "Creates an `invited` login with an unusable placeholder password and emails the person a single-use link (valid 7 days) to choose their own. The email must be new across every company (400 on `email`).",
+  description: "Creates an `invited` login with an unusable placeholder password and emails the person a single-use link (valid 7 days) to choose their own. The email must be new across every company (400 on `email`). The invite gives the login a role, so it also needs `role:assign`, and `role:manage` for a role that manages roles (Tenant Admin) — 403 otherwise (fix 09).",
   tag: "users",
   guard: settingsGuard,
   request: { body: inviteUserSchema },
@@ -169,11 +192,13 @@ describeRoute({
   path: "/api/settings/users/:id/role",
   operationId: "users.changeRole",
   summary: "Change a user's primary role",
-  description: `Swaps the matching template role. ${reasonNote} You cannot change your own role (409), nor leave the tenant without an active Super Admin.`,
+  description:
+    `Swaps the matching template role. ${reasonNote} You cannot change your own role (409), nor leave the tenant without an active Super Admin (409). ` +
+    "Like assigning and revoking, it also needs `role:assign`, and `role:manage` when the old or the new role manages roles (Tenant Admin) — 403 otherwise, read from live grants (fix 09).",
   tag: "users",
   guard: settingsGuard,
   request: { params: { id: "The user's id" }, body: changeUserRoleSchema },
-  responses: { 200: { description: "Saved.", schema: itemOf(settingsUser) } },
+  responses: { 200: { description: "Saved.", schema: z.object({ item: settingsUser, revokedOverrides }) } },
   errors: [409],
 });
 
@@ -197,7 +222,9 @@ describeRoute({
   path: "/api/settings/users/:id/disable",
   operationId: "users.disable",
   summary: "Disable a user",
-  description: "Revokes every refresh token in the same transaction, and the user's live session ends on its next request. You cannot disable yourself (409).",
+  description:
+    "Revokes every refresh token in the same transaction, and the user's live session ends on its next request. You cannot disable yourself (409), nor the tenant's last active Super Admin (409). " +
+    "Someone who holds a role that assigns roles can only be disabled with `role:assign` as well, and someone who holds one that manages roles with `role:manage` — 403 otherwise (fix 09).",
   tag: "users",
   guard: settingsGuard,
   request: { params: { id: "The user's id" } },
@@ -271,7 +298,7 @@ describeRoute({
   tag: "roles",
   guard: roleManageGuard,
   request: { params: { roleId: "The role to edit" }, body: updateRoleGrantsSchema },
-  responses: { 200: { description: "Saved.", schema: itemOf(roleItem) } },
+  responses: { 200: { description: "Saved.", schema: z.object({ item: roleItem, revokedOverrides }) } },
   errors: [409],
 });
 
@@ -338,7 +365,7 @@ describeRoute({
   tag: "roles",
   guard: roleAssignGuard,
   request: { params: { id: "The user's id" }, body: assignRoleSchema },
-  responses: { 201: { description: "Assigned.", schema: itemOf(userRoleItem) } },
+  responses: { 201: { description: "Assigned.", schema: z.object({ item: userRoleItem, revokedOverrides }) } },
   errors: [409],
 });
 
@@ -353,8 +380,181 @@ describeRoute({
   tag: "roles",
   guard: roleAssignGuard,
   request: { params: { id: "The user's id", userRoleId: "The assignment's id" }, body: revokeRoleSchema },
-  responses: { 200: { description: "Revoked.", schema: okBody } },
+  responses: { 200: { description: "Revoked.", schema: okBody.extend({ revokedOverrides }) } },
   errors: [409],
+});
+
+// ─── Individual user permissions (spec 78, RBAC-OVR-1) ───────────────────────────────────────────
+
+const overrideScope = z.enum(OVERRIDE_ALLOW_SCOPES);
+const permissionTarget = z.object({
+  kind: z.enum(["entity", "branch", "department"]),
+  id: z.string(),
+  name: z.string().nullable(),
+});
+const overrideReviewRow = row({
+  id: z.string().describe("The override id — what confirm and revoke act on."),
+  userId: z.string(),
+  userName: z.string(),
+  userEmail: z.string(),
+  permission: z.string(),
+  effect: z.enum(["allow", "deny"]),
+  scope: overrideScope.nullable(),
+  target: z.string().nullable(),
+  reason: z.string(),
+  createdBy: z.string(),
+  createdAt: isoTimestamp,
+  lastConfirmedAt: isoTimestamp.nullable(),
+  lastConfirmedBy: z.string().nullable(),
+});
+const userPermissions = z.object({
+  user: row({
+    id: z.string(),
+    name: z.string(),
+    email: z.string(),
+    status: z.string(),
+    role: z.string().describe("The primary role label. It carries no authority."),
+    employee: z.object({ id: z.string(), code: z.string(), name: z.string() }).nullable(),
+  }),
+  roles: z.array(row({ id: z.string(), roleName: z.string(), scope: z.string().nullable() })),
+  permissions: z.array(
+    row({
+      permission: z.string(),
+      category: z.enum(PERMISSION_CATEGORIES),
+      description: z.string(),
+      inherited: z.object({
+        scope,
+        sources: z.array(z.object({ roleName: z.string(), scope, target: z.string().nullable() })),
+      }),
+      override: row({
+        id: z.string(),
+        effect: z.enum(["allow", "deny"]),
+        scope: overrideScope.nullable(),
+        target: permissionTarget.nullable(),
+        reason: z.string(),
+        createdBy: z.string(),
+        createdAt: isoTimestamp,
+      }).nullable(),
+      effective: z.object({ scope }),
+      eligibility: z.object({
+        allow: z.boolean(),
+        deny: z.boolean(),
+        allowScopes: z.array(overrideScope),
+        lockedReason: z.string().nullable(),
+      }),
+      noEffect: z.boolean().describe("The override changes nothing today (an Allow the roles already cover, a Deny of something not held)."),
+    }),
+  ),
+  targets: z.object({
+    entities: z.array(z.object({ id: z.string(), name: z.string() })),
+    branches: z.array(z.object({ id: z.string(), name: z.string(), legalEntityId: z.string() })),
+    departments: z.array(z.object({ id: z.string(), name: z.string() })),
+  }),
+  fingerprint: z.string().describe("Send it back with a change: a save made from a stale view is refused with 409."),
+  editable: z.boolean(),
+  notEditableReason: z.string().nullable(),
+});
+const savedUserPermissions = userPermissions.extend({ notified: z.boolean().describe("Whether the person was sent an in-app notice.") });
+
+const overrideRules =
+  "Only keys the central policy marks eligible may be set: protected keys (users and security, role administration, audit, " +
+  "payroll and bank changes) cannot be overridden, protected fields use field grants, and some keys are Deny only or Allow only. " +
+  "An Allow never reaches beyond the administrator's own access, by placement. You cannot change your own permissions (403), " +
+  "nor a role administrator's unless you could revoke their roles (403). Changes apply on the person's next request.";
+
+describeRoute({
+  method: "get",
+  path: "/api/settings/users/:id/permissions",
+  operationId: "userPermissions.get",
+  summary: "One user's inherited, individual and effective permissions",
+  description:
+    "Every permission with what the user's roles give (and which roles), any active individual Allow or Deny, the effective result " +
+    "every route enforces, what may be set per person, and the places an Allow can be limited to. Another company's user is a 404.",
+  tag: "roles",
+  guard: roleManageGuard,
+  request: { params: { id: "The user's id" } },
+  responses: { 200: { description: "The user's permissions.", schema: userPermissions } },
+});
+
+describeRoute({
+  method: "put",
+  path: "/api/settings/users/:id/permissions",
+  operationId: "userPermissions.save",
+  summary: "Change a user's individual permissions",
+  description:
+    `Each change sets one permission to inherit (no override), allow (with a scope, and a target for a legal entity, branch or department) or deny. ` +
+    `All changes are saved together or not at all, with one reason. ${overrideRules} ` +
+    "409 when the permissions changed since they were read (stale fingerprint), when it would create a segregation-of-duties conflict, " +
+    "or when it would leave an open approval waiting on someone who could no longer approve it.",
+  tag: "roles",
+  guard: roleManageGuard,
+  request: {
+    params: { id: "The user's id" },
+    body: saveUserPermissionsSchema,
+    example: {
+      reason: "Can update their own contact details; document uploads paused during the records audit",
+      fingerprint: "the-fingerprint-from-the-last-read",
+      changes: [
+        { permission: "employee:write", mode: "allow", scope: "self" },
+        { permission: "document:upload", mode: "deny" },
+        { permission: "document:view", mode: "allow", scope: "branch", targetId: "example-branch-id" },
+        { permission: "report:view", mode: "inherit" },
+      ],
+    },
+  },
+  responses: { 200: { description: "Saved; the user's permissions as they are now.", schema: savedUserPermissions } },
+  errors: [409],
+});
+
+describeRoute({
+  method: "post",
+  path: "/api/settings/users/:id/permissions/reset",
+  operationId: "userPermissions.reset",
+  summary: "Reset a user to their role defaults",
+  description:
+    `Revokes every active individual override (the history is kept). ${reasonNote} You cannot reset your own (403). ` +
+    "409 when the permissions changed since they were read, or an open approval would be left without an eligible approver.",
+  tag: "roles",
+  guard: roleManageGuard,
+  request: {
+    params: { id: "The user's id" },
+    body: resetUserPermissionsSchema,
+    example: { reason: "Back to the standard Employee access after the audit", fingerprint: "the-fingerprint-from-the-last-read" },
+  },
+  responses: { 200: { description: "Reset; the user's permissions as they are now.", schema: savedUserPermissions } },
+  errors: [409],
+});
+
+describeRoute({
+  method: "get",
+  path: "/api/settings/users/:id/permissions/history",
+  operationId: "userPermissions.history",
+  summary: "A user's individual permission history",
+  description: "Every override the user has had, newest first, including ended ones and why they ended. Rows are never deleted.",
+  tag: "roles",
+  guard: roleManageGuard,
+  request: { params: { id: "The user's id" } },
+  responses: {
+    200: {
+      description: "Newest first.",
+      schema: itemsOf(
+        row({
+          id: z.string(),
+          permission: z.string(),
+          effect: z.enum(["allow", "deny"]),
+          scope: overrideScope.nullable(),
+          target: permissionTarget.nullable(),
+          reason: z.string(),
+          createdBy: z.string(),
+          createdAt: isoTimestamp,
+          revokedAt: isoTimestamp.nullable(),
+          revokedBy: z.string().nullable(),
+          revokeReason: z.string().nullable(),
+          endReason: z.enum(["changed", "reset", "revoked", "access_review", "revalidation"]).nullable(),
+        }),
+      ),
+    },
+  },
 });
 
 // ─── Access review ───────────────────────────────────────────────────────────────────────────────
@@ -369,22 +569,25 @@ describeRoute({
   responses: {
     200: {
       description: "One row per sensitive assignment.",
-      schema: itemsOf(
-        row({
-          id: z.string().describe("The assignment id — what confirm and revoke act on."),
-          userId: z.string(),
-          userName: z.string(),
-          userEmail: z.string(),
-          roleId: z.string(),
-          roleName: z.string(),
-          scope: z.string().nullable(),
-          sensitivePermissions: z.array(z.string()),
-          grantedBy: z.string(),
-          grantedAt: isoTimestamp,
-          lastConfirmedAt: isoTimestamp.nullable(),
-          lastConfirmedBy: z.string().nullable(),
-        }),
-      ),
+      schema: z.object({
+        items: z.array(
+          row({
+            id: z.string().describe("The assignment id — what confirm and revoke act on."),
+            userId: z.string(),
+            userName: z.string(),
+            userEmail: z.string(),
+            roleId: z.string(),
+            roleName: z.string(),
+            scope: z.string().nullable(),
+            sensitivePermissions: z.array(z.string()),
+            grantedBy: z.string(),
+            grantedAt: isoTimestamp,
+            lastConfirmedAt: isoTimestamp.nullable(),
+            lastConfirmedBy: z.string().nullable(),
+          }),
+        ),
+        overrides: z.array(overrideReviewRow).describe("Active individual permission overrides to review (spec 78): every active Allow and Deny (RBAC-OVR-1)."),
+      }),
     },
   },
 });
@@ -404,6 +607,31 @@ describeRoute({
 
 describeRoute({
   method: "post",
+  path: "/api/settings/access-review/overrides/:overrideId/confirm",
+  operationId: "accessReview.confirmOverride",
+  summary: "Confirm an individual permission is still right",
+  description: `${reasonNote} You cannot confirm your own access (403).`,
+  tag: "access-review",
+  guard: roleManageGuard,
+  request: { params: { overrideId: "The override's id" }, body: overrideReviewSchema, example: { reason: "Still needed for the branch records project" } },
+  responses: { 200: { description: "Confirmed.", schema: okBody } },
+});
+
+describeRoute({
+  method: "post",
+  path: "/api/settings/access-review/overrides/:overrideId/revoke",
+  operationId: "accessReview.revokeOverride",
+  summary: "Revoke an individual permission from the review",
+  description: `${reasonNote} The person goes back to their role default for that permission; the history is kept. 409 when an open approval would be left without an eligible approver.`,
+  tag: "access-review",
+  guard: roleManageGuard,
+  request: { params: { overrideId: "The override's id" }, body: overrideReviewSchema, example: { reason: "The project that needed it has ended" } },
+  responses: { 200: { description: "Revoked.", schema: okBody } },
+  errors: [409],
+});
+
+describeRoute({
+  method: "post",
   path: "/api/settings/access-review/:userRoleId/revoke",
   operationId: "accessReview.revoke",
   summary: "Revoke an assignment from the review",
@@ -411,7 +639,7 @@ describeRoute({
   tag: "access-review",
   guard: roleManageGuard,
   request: { params: { userRoleId: "The assignment's id" }, body: revokeRoleSchema },
-  responses: { 200: { description: "Revoked.", schema: okBody } },
+  responses: { 200: { description: "Revoked.", schema: okBody.extend({ revokedOverrides }) } },
   errors: [409],
 });
 

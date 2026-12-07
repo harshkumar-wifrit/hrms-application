@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { tx, tenantPrismaMock, writeAuditMock, notifyMock, usersConflictMock, lastAdminMock, sendAuthLinkMock } = vi.hoisted(() => {
+const { tx, tenantPrismaMock, writeAuditMock, notifyMock, usersConflictMock, lastAdminMock, sendAuthLinkMock, authorityMock, lockMock, beyondMock } = vi.hoisted(() => {
   const delegate = () => ({
     findMany: vi.fn(),
     findUnique: vi.fn(),
@@ -32,6 +32,9 @@ const { tx, tenantPrismaMock, writeAuditMock, notifyMock, usersConflictMock, las
     usersConflictMock: vi.fn(),
     lastAdminMock: vi.fn(),
     sendAuthLinkMock: vi.fn(),
+    authorityMock: vi.fn(),
+    lockMock: vi.fn(),
+    beyondMock: vi.fn(async (): Promise<Map<string, string | null>> => new Map()),
   };
 });
 
@@ -42,6 +45,21 @@ vi.mock("../../lib/tenant-scope.js", () => ({
   tenantTransaction: (callback: (client: unknown) => unknown, options?: unknown) => tenantPrismaMock.$transaction(callback, options),
 }));
 vi.mock("../../lib/audit.js", () => ({ writeAudit: writeAuditMock }));
+vi.mock("../../lib/access/ownership.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  // Decision OWN-1: no owner and no legacy owner record in these tests.
+  isOrganizationOwner: async () => false,
+  outsideWorkforceIds: async () => [],
+  workforceWhere: async () => ({}),
+  isInWorkforce: async () => true,
+  assertInWorkforce: async () => undefined,
+}));
+// Spec 78 §10: override revalidation runs inside these writes; it is tested in user-permission-service.test.ts and
+// user-permissions.int.test.ts. Here nobody holds an override, so it revokes nothing.
+vi.mock("./override-revalidation.js", () => ({
+  beginOverrideRevalidation: async (_tx: unknown, tenantId: string) => ({ tenantId, userIds: [], snapshot: null }),
+  finishOverrideRevalidation: async () => [],
+}));
 vi.mock("../../lib/notify/notify-role-change.js", () => ({ notifyRoleChange: notifyMock }));
 // The invite link itself (issuing it, emailing it) is covered in lib/auth; here only that it is asked for, in this transaction.
 vi.mock("../../lib/auth/auth-notices.js", () => ({ sendAuthLink: sendAuthLinkMock }));
@@ -50,9 +68,17 @@ vi.mock("../../lib/auth/auth-transaction.js", () => ({
 }));
 vi.mock("../../lib/access/role-guards.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/access/role-guards.js")>()),
-  lockRoleAdministration: vi.fn(),
+  lockRoleAdministration: lockMock,
   assertUsersConflictFree: usersConflictMock,
   assertNotLastSuperAdmin: lastAdminMock,
+}));
+// The actor's live authority (fix 09) is read from the database inside the lock; here it is whatever a test says.
+vi.mock("../../lib/access/access.js", () => ({ resolveRoleAdminAuthority: authorityMock }));
+// PLT-004: which protected administrators the viewer may not change is read from the database; here it is whatever a test says.
+vi.mock("../../lib/access/target-protection.js", () => ({
+  protectedUsersBeyondAuthority: beyondMock,
+  assertMayAdministerUserRoles: async () => undefined,
+  assertMayChangeUserAccount: async () => undefined,
 }));
 vi.mock("bcrypt", () => ({ default: { hash: vi.fn(async () => "placeholder-hash") } }));
 
@@ -70,6 +96,21 @@ import {
 } from "./user-service.js";
 
 const ctx = { tenantId: "tenant-a", actorUserId: "admin-1" };
+const SUPER_ADMIN = { canAssignRoles: true, canManageRoles: true };
+const ORG_ADMIN = { canAssignRoles: true, canManageRoles: false };
+const SETTINGS_ONLY = { canAssignRoles: false, canManageRoles: false };
+
+/** The live grants of the templates the primary roles map to, as far as these tests need them. */
+const TEMPLATE_GRANTS: Record<string, { permission: string; scope: string }[]> = {
+  super_admin: [
+    { permission: "settings:manage", scope: "all" },
+    { permission: "role:manage", scope: "all" },
+    { permission: "role:assign", scope: "all" },
+  ],
+  hr_admin: [{ permission: "employee:read", scope: "all" }],
+  manager: [{ permission: "employee:read", scope: "team" }],
+  employee: [],
+};
 
 const userRow = (overrides: Record<string, unknown> = {}) => ({
   id: "user-2",
@@ -91,6 +132,7 @@ beforeEach(() => {
     id: `role-${where.tenantId_code.code}`,
     name: where.tenantId_code.code,
     status: "active",
+    grants: TEMPLATE_GRANTS[where.tenantId_code.code] ?? [],
   }));
   tx.userRole.findFirst.mockResolvedValue(null);
   tx.userRole.findMany.mockResolvedValue([]);
@@ -98,6 +140,10 @@ beforeEach(() => {
   notifyMock.mockReset();
   usersConflictMock.mockReset();
   lastAdminMock.mockReset();
+  sendAuthLinkMock.mockReset();
+  lockMock.mockReset();
+  authorityMock.mockReset();
+  authorityMock.mockResolvedValue(SUPER_ADMIN);
   tenantPrismaMock.$transaction.mockClear();
 });
 
@@ -118,6 +164,16 @@ describe("toSettingsUser", () => {
 });
 
 describe("listUsers", () => {
+  it("marks a protected administrator the viewer may not change as not administrable (PLT-004), and everyone else as administrable", async () => {
+    tx.user.findMany.mockResolvedValue([userRow({ id: "u-sa" }), userRow({ id: "u-b", employee: { id: "e-b", code: "B", name: "Zed" } })]);
+    tx.mfaFactor.findMany.mockResolvedValue([]);
+    beyondMock.mockResolvedValue(new Map([["u-sa", "e-sa"]]));
+    const users = await listUsers("actor");
+    expect(users.find((u) => u.id === "u-sa")?.canAdminister).toBe(false);
+    expect(users.find((u) => u.id === "u-b")?.canAdminister).toBe(true);
+    expect(beyondMock).toHaveBeenCalledWith(expect.anything(), "actor", "change the roles of");
+  });
+
   it("returns the tenant's users sorted by name", async () => {
     tx.user.findMany.mockResolvedValue([
       userRow({ id: "u-b", employee: { id: "e-b", code: "B", name: "Rahul Verma" } }),
@@ -126,7 +182,7 @@ describe("listUsers", () => {
 
     tx.mfaFactor.findMany.mockResolvedValue([{ userId: "u-a" }]);
 
-    const users = await listUsers();
+    const users = await listUsers("actor");
 
     expect(users.map((u) => u.name)).toEqual(["Neha Kapoor", "Rahul Verma"]);
     // Who has a second factor on (spec 32), so the list offers a reset only where there is one.
@@ -141,7 +197,7 @@ describe("listUsers", () => {
     ]);
     tx.department.findMany.mockResolvedValue([{ id: "d1", name: "Production" }]);
 
-    const users = await listUsers();
+    const users = await listUsers("actor");
 
     const withRoles = users.find((u) => u.id === "u-a")!;
     expect(withRoles.roles).toEqual([
@@ -299,6 +355,52 @@ describe("inviteUser", () => {
 
     await expect(inviteUser(input, ctx)).rejects.toThrow("audit down");
   });
+
+  describe("fix 09: an invite gives a role, so it needs the authority to give that role", () => {
+    it("refuses an actor without role:assign, before anything is created, emailed or audited", async () => {
+      authorityMock.mockResolvedValue(SETTINGS_ONLY);
+
+      await expect(inviteUser(input, ctx)).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+
+      expect(tx.user.create).not.toHaveBeenCalled();
+      expect(tx.userRole.create).not.toHaveBeenCalled();
+      expect(sendAuthLinkMock).not.toHaveBeenCalled();
+      expect(writeAuditMock).not.toHaveBeenCalled();
+    });
+
+    it("refuses an assigner who cannot manage roles an invite as Tenant Admin — no second Super Admin account by the back door", async () => {
+      authorityMock.mockResolvedValue(ORG_ADMIN);
+
+      await expect(inviteUser({ ...input, role: "tenant_admin" as const }, ctx)).rejects.toMatchObject({
+        status: 403,
+        message: expect.stringMatching(/Only a Super Admin/),
+      });
+      expect(tx.user.create).not.toHaveBeenCalled();
+      expect(sendAuthLinkMock).not.toHaveBeenCalled();
+    });
+
+    it("lets an assigner invite with a role that does not manage roles", async () => {
+      authorityMock.mockResolvedValue(ORG_ADMIN);
+      tx.user.findFirst.mockResolvedValue(null);
+      tx.employee.findUnique.mockResolvedValue({ status: "active", user: null });
+      tx.user.create.mockResolvedValue(userRow({ id: "user-9", role: "hr", status: "invited" }));
+
+      await expect(inviteUser({ ...input, role: "hr" as const }, ctx)).resolves.toMatchObject({ status: "invited" });
+      expect(writeAuditMock).toHaveBeenCalledWith(tx, expect.objectContaining({ action: "user.invite" }));
+    });
+
+    it("takes the role-administration lock and reads the actor's authority after it", async () => {
+      tx.user.findFirst.mockResolvedValue(null);
+      tx.employee.findUnique.mockResolvedValue({ status: "active", user: null });
+      tx.user.create.mockResolvedValue(userRow({ id: "user-9", status: "invited" }));
+
+      await inviteUser(input, ctx);
+
+      expect(lockMock).toHaveBeenCalledWith(tx, "tenant-a");
+      expect(authorityMock).toHaveBeenCalledWith(tx, "admin-1");
+      expect(authorityMock.mock.invocationCallOrder[0]!).toBeGreaterThan(lockMock.mock.invocationCallOrder[0]!);
+    });
+  });
 });
 
 describe("changeUserRole", () => {
@@ -426,6 +528,75 @@ describe("changeUserRole", () => {
 
     await expect(changeUserRole("user-2", change("manager"), ctx)).rejects.toThrow("audit down");
   });
+
+  describe("fix 09: a main-role change needs the authority to take the old role and give the new one", () => {
+    it("refuses an actor without role:assign and changes nothing", async () => {
+      authorityMock.mockResolvedValue(SETTINGS_ONLY);
+      tx.user.findUnique.mockResolvedValue(userRow({ role: "employee" }));
+
+      await expect(changeUserRole("user-2", change("hr"), ctx)).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+
+      expect(tx.user.update).not.toHaveBeenCalled();
+      expect(tx.userRole.create).not.toHaveBeenCalled();
+      expect(tx.userRole.deleteMany).not.toHaveBeenCalled();
+      expect(writeAuditMock).not.toHaveBeenCalled();
+      expect(notifyMock).not.toHaveBeenCalled();
+    });
+
+    it("refuses an assigner who cannot manage roles a promotion to Tenant Admin (the super_admin template manages roles)", async () => {
+      authorityMock.mockResolvedValue(ORG_ADMIN);
+      tx.user.findUnique.mockResolvedValue(userRow({ role: "employee" }));
+
+      await expect(changeUserRole("user-2", change("tenant_admin"), ctx)).rejects.toMatchObject({
+        status: 403,
+        message: expect.stringMatching(/Only a Super Admin/),
+      });
+      expect(tx.user.update).not.toHaveBeenCalled();
+      expect(writeAuditMock).not.toHaveBeenCalled();
+    });
+
+    it("refuses an assigner who cannot manage roles a demotion of a Tenant Admin", async () => {
+      authorityMock.mockResolvedValue(ORG_ADMIN);
+      tx.user.findUnique.mockResolvedValue(userRow({ role: "tenant_admin" }));
+
+      await expect(changeUserRole("user-2", change("employee"), ctx)).rejects.toMatchObject({ status: 403 });
+      expect(tx.user.update).not.toHaveBeenCalled();
+      expect(tx.userRole.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it("judges by the template's live grants, not its name: a tenant whose hr_admin template manages roles needs role:manage", async () => {
+      authorityMock.mockResolvedValue(ORG_ADMIN);
+      tx.user.findUnique.mockResolvedValue(userRow({ role: "employee" }));
+      tx.roleDefinition.findUnique.mockImplementation(async ({ where }: { where: { tenantId_code: { code: string } } }) => ({
+        id: `role-${where.tenantId_code.code}`,
+        name: where.tenantId_code.code,
+        status: "active",
+        grants: where.tenantId_code.code === "hr_admin" ? [{ permission: "role:manage", scope: "all" }] : [],
+      }));
+
+      await expect(changeUserRole("user-2", change("hr"), ctx)).rejects.toMatchObject({ status: 403 });
+      expect(tx.user.update).not.toHaveBeenCalled();
+    });
+
+    it("lets an assigner move someone between roles that do not manage roles", async () => {
+      authorityMock.mockResolvedValue(ORG_ADMIN);
+      tx.user.findUnique.mockResolvedValue(userRow({ role: "employee" }));
+      tx.user.update.mockResolvedValue(userRow({ role: "hr" }));
+
+      await expect(changeUserRole("user-2", change("hr"), ctx)).resolves.toMatchObject({ role: "hr" });
+      expect(writeAuditMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("reads the actor's authority after taking the lock", async () => {
+      tx.user.findUnique.mockResolvedValue(userRow({ role: "hr" }));
+      tx.user.update.mockResolvedValue(userRow({ role: "manager" }));
+
+      await changeUserRole("user-2", change("manager"), ctx);
+
+      expect(authorityMock).toHaveBeenCalledWith(tx, "admin-1");
+      expect(authorityMock.mock.invocationCallOrder[0]!).toBeGreaterThan(lockMock.mock.invocationCallOrder[0]!);
+    });
+  });
 });
 
 describe("disableUser", () => {
@@ -490,6 +661,76 @@ describe("disableUser", () => {
     writeAuditMock.mockRejectedValue(new Error("audit down"));
 
     await expect(disableUser("user-2", ctx)).rejects.toThrow("audit down");
+  });
+
+  describe("fix 09: disabling someone who administers roles is guarded like taking their roles away", () => {
+    const holding = (code: string, ...permissions: string[]) => ({
+      role: { code, grants: permissions.map((permission) => ({ permission, scope: "all" })) },
+    });
+
+    it("still lets a settings manager disable someone who administers no roles", async () => {
+      authorityMock.mockResolvedValue(SETTINGS_ONLY);
+      tx.userRole.findMany.mockResolvedValueOnce([holding("employee", "attendance:self")]);
+      tx.user.findUnique.mockResolvedValue(userRow({ status: "active" }));
+      tx.user.update.mockResolvedValue(userRow({ status: "disabled" }));
+
+      await expect(disableUser("user-2", ctx)).resolves.toMatchObject({ status: "disabled" });
+      expect(lastAdminMock).not.toHaveBeenCalled();
+    });
+
+    it("refuses a settings manager without role:assign disabling an Organization Admin, and changes nothing", async () => {
+      authorityMock.mockResolvedValue(SETTINGS_ONLY);
+      tx.userRole.findMany.mockResolvedValueOnce([holding("organization_admin", "role:assign")]);
+      tx.user.findUnique.mockResolvedValue(userRow({ status: "active" }));
+
+      await expect(disableUser("user-2", ctx)).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+      expect(tx.user.update).not.toHaveBeenCalled();
+      expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
+      expect(writeAuditMock).not.toHaveBeenCalled();
+    });
+
+    it("refuses an assigner who cannot manage roles disabling a Super Admin (or a copy of one)", async () => {
+      authorityMock.mockResolvedValue(ORG_ADMIN);
+      tx.userRole.findMany.mockResolvedValueOnce([holding("custom_copy", "role:manage", "role:assign")]);
+      tx.user.findUnique.mockResolvedValue(userRow({ status: "active" }));
+
+      await expect(disableUser("user-2", ctx)).rejects.toMatchObject({ status: 403, message: expect.stringMatching(/Only a Super Admin/) });
+      expect(tx.user.update).not.toHaveBeenCalled();
+      expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("refuses to disable the last active Super Admin, revoking no session and writing no audit row", async () => {
+      tx.userRole.findMany.mockResolvedValueOnce([holding("super_admin", "role:manage", "role:assign")]);
+      tx.user.findUnique.mockResolvedValue(userRow({ status: "active" }));
+      lastAdminMock.mockRejectedValue(Object.assign(new Error("last Super Admin"), { status: 409 }));
+
+      await expect(disableUser("user-2", ctx)).rejects.toMatchObject({ status: 409 });
+      expect(lastAdminMock).toHaveBeenCalledWith(tx, "user-2");
+      expect(tx.user.update).not.toHaveBeenCalled();
+      expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
+      expect(writeAuditMock).not.toHaveBeenCalled();
+    });
+
+    it("lets a Super Admin disable another Super Admin while one remains", async () => {
+      tx.userRole.findMany.mockResolvedValueOnce([holding("super_admin", "role:manage", "role:assign")]);
+      tx.user.findUnique.mockResolvedValue(userRow({ status: "active" }));
+      tx.user.update.mockResolvedValue(userRow({ status: "disabled" }));
+
+      await expect(disableUser("user-2", ctx)).resolves.toMatchObject({ status: "disabled" });
+      expect(lastAdminMock).toHaveBeenCalledWith(tx, "user-2");
+      expect(tx.refreshToken.updateMany).toHaveBeenCalled();
+    });
+
+    it("reads only active roles, under the lock, with the actor's authority read after it", async () => {
+      tx.user.findUnique.mockResolvedValue(userRow({ status: "active" }));
+      tx.user.update.mockResolvedValue(userRow({ status: "disabled" }));
+
+      await disableUser("user-2", ctx);
+
+      expect(tx.userRole.findMany.mock.calls[0]?.[0].where).toEqual({ userId: "user-2", role: { status: "active" } });
+      expect(lockMock).toHaveBeenCalledWith(tx, "tenant-a");
+      expect(authorityMock.mock.invocationCallOrder[0]!).toBeGreaterThan(lockMock.mock.invocationCallOrder[0]!);
+    });
   });
 });
 

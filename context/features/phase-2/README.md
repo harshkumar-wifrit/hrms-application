@@ -64,6 +64,9 @@ Same as Phase 1 (`../README.md`): copy the spec into `context/current-feature.md
 | 74 | `74-device-mapping-health.md` *(optional)* | ATT-011, NT-24, AC-06 | 73 |
 | 75 | `75-sso.md` *(optional)* | PLT-010, §12 identity provider | 31, 32, 27, 44 |
 | 76 | `76-phase-2-gate.md` | §18 Phase 2 completion, §17 release gates | 44 – 75 |
+| 78 | `78-individual-user-permissions.md` *(P0 approved 2026-12-06; implemented and locally verified 2026-12-07, uncommitted; PRD-author sign-off and Neon run pending)* | RBAC-OVR-1 (PRD amendment to §7 rule 8), PLT-004 extension | 25, 26, 26a, 27, 28, 30, 32, 37, 38, 43, fix 09 |
+
+**Spec 78 (added 2026-12-06)** is P0 and is to be built **before the remaining Phase 2 specs (49 onward) continue**. Approved by the owner 2026-12-06 (D-78-1 to D-78-6). Number 77 is intentionally unassigned (decision 09-7 moved Fix 09 off it).
 
 **Parallel tracks.** After 44: 45, 46 and 47 can run beside 48–50. 64–65 need only 50 and 36. 72 can start once 56 is merged. 73–75 are built only if spec 44 records the pilot needs them, and can run any time after their dependencies. The leave track (57–62) needs the attendance core (48–56) because days, holidays and locks come from it.
 

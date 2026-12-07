@@ -4,6 +4,15 @@ const { tenantPrismaMock } = vi.hoisted(() => ({
   tenantPrismaMock: { tenantModule: { findMany: vi.fn() }, employee: { count: vi.fn() }, user: { count: vi.fn() } },
 }));
 vi.mock("../../lib/tenant-scope.js", () => ({ tenantPrisma: tenantPrismaMock }));
+vi.mock("../../lib/access/ownership.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  // Decision OWN-1: no owner and no legacy owner record in these tests.
+  isOrganizationOwner: async () => false,
+  outsideWorkforceIds: async () => [],
+  workforceWhere: async () => ({}),
+  isInWorkforce: async () => true,
+  assertInWorkforce: async () => undefined,
+}));
 
 import { getSubscription } from "./subscription-service.js";
 

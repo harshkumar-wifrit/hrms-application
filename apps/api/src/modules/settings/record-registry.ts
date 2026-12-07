@@ -137,6 +137,20 @@ registerRecordType({
   ),
 });
 
+// Spec 78: one individual Allow/Deny. Named after its holder and permission, whether active or ended.
+registerRecordType({
+  type: "UserPermissionOverride",
+  label: "Individual permission",
+  names: lookup(
+    (ids) =>
+      tenantPrisma.userPermissionOverride.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, permission: true, effect: true, user: { select: { name: true, email: true, employee: { select: { name: true } } } } },
+      }),
+    (row) => [row.id, `${displayName(row.user)} · ${row.effect === "allow" ? "Allow" : "Deny"} ${row.permission}`],
+  ),
+});
+
 registerRecordType({
   type: "FieldGrant",
   label: "Field access grant",
@@ -312,6 +326,75 @@ registerRecordType({
         select: { id: true, holidayName: true, date: true, employee: { select: { name: true } } },
       }),
     (row) => [row.id, `${row.holidayName} · ${row.date.toISOString().slice(0, 10)} · ${row.employee.name}`],
+  ),
+});
+
+// Spec 49: shifts, their versions, rotation patterns, defaults, assignments (one by one and in batches) and one-day changes.
+const day = (value: Date): string => value.toISOString().slice(0, 10);
+
+registerRecordType({
+  type: "Shift",
+  label: "Shift",
+  names: lookup(
+    (ids) => tenantPrisma.shift.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true } }),
+    (row) => [row.id, `${row.code} · ${row.name}`],
+  ),
+});
+
+registerRecordType({
+  type: "ShiftVersion",
+  label: "Shift version",
+  names: lookup(
+    (ids) => tenantPrisma.shiftVersion.findMany({ where: { id: { in: ids } }, select: { id: true, effectiveFrom: true, shift: { select: { code: true } } } }),
+    (row) => [row.id, `${row.shift.code} from ${day(row.effectiveFrom)}`],
+  ),
+});
+
+registerRecordType({
+  type: "RotationPattern",
+  label: "Rotation pattern",
+  names: lookup((ids) => tenantPrisma.rotationPattern.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }), byName),
+});
+
+registerRecordType({
+  type: "ShiftDefault",
+  label: "Default shift",
+  names: lookup(
+    (ids) =>
+      tenantPrisma.shiftDefault.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, effectiveFrom: true, shift: { select: { code: true } }, branch: { select: { name: true } } },
+      }),
+    (row) => [row.id, `${row.branch?.name ?? "Company default"} · ${row.shift.code} from ${day(row.effectiveFrom)}`],
+  ),
+});
+
+registerRecordType({
+  type: "ShiftAssignment",
+  label: "Shift assignment",
+  names: lookup(
+    (ids) =>
+      tenantPrisma.shiftAssignment.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, effectiveFrom: true, employee: { select: { name: true } }, shift: { select: { code: true } }, rotationPattern: { select: { name: true } } },
+      }),
+    (row) => [row.id, `${row.employee.name} · ${row.shift?.code ?? row.rotationPattern?.name ?? ""} from ${day(row.effectiveFrom)}`],
+  ),
+});
+
+// A bulk run is audited once for the whole batch; its id is the batch id on each assignment it created.
+registerRecordType({
+  type: "ShiftAssignmentBatch",
+  label: "Bulk shift assignment",
+  names: async (ids) => new Map(ids.map((id) => [id, `Bulk assignment ${id.slice(0, 8)}`])),
+});
+
+registerRecordType({
+  type: "RosterOverride",
+  label: "One-day roster change",
+  names: lookup(
+    (ids) => tenantPrisma.rosterOverride.findMany({ where: { id: { in: ids } }, select: { id: true, date: true, employee: { select: { name: true } } } }),
+    (row) => [row.id, `${row.employee.name} · ${day(row.date)}`],
   ),
 });
 

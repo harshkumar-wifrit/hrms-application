@@ -23,6 +23,9 @@ process.env.TRUST_PROXY_HOPS = "0";
 // Every suite signs in as Super Admin or a platform admin, who would otherwise be held to a second factor (spec 32). The
 // spec 32 file turns enforcement back on for itself.
 process.env.MFA_ENFORCEMENT = "off";
+// The suites assert the production password policy, whatever the developer's own .env says (the relaxed development
+// policy is unit-tested with an explicit mode).
+process.env.AUTH_RELAXED_PASSWORD_POLICY = "false";
 // Documents (spec 36) go to the local disk under a fresh temporary folder, never the developer's own `.storage`, and
 // the scanner is the EICAR test one whatever .env says.
 process.env.STORAGE_PROVIDER = "local";

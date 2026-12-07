@@ -16,14 +16,15 @@ import { randomUUID } from "node:crypto";
 import { isMandatoryNotificationCategory, type NotificationCategory, type NotificationChannel } from "@hrms/shared";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { enqueue } from "../../jobs/enqueue.js";
-import { loadAccess } from "../access/access.js";
+import { allowHolderIds, keepEffectiveHolders, loadAccess } from "../access/access.js";
 import { renderText, getNotificationType, isMandatoryType, textFor, type NotificationOverrides, type NotificationTypeDefinition } from "./notification-types.js";
 import { planEmail, type EmailPlan } from "./delivery-plan.js";
 import { digestEnabledFor, loadCompanySettings, loadUserSettings } from "./notification-settings.js";
 import { effectiveQuietWindow } from "./quiet-hours.js";
 import { canReachEmployee } from "../access/scope.js";
 import { getTenantContext, type TenantTransactionClient } from "../tenant-scope.js";
-import type { Permission } from "../access/rbac.js";
+import { hasPermission, OWNER_PERMISSIONS, type Permission } from "../access/rbac.js";
+import { ownerUserIdOf } from "../access/ownership.js";
 
 export const EMAIL_JOB_TYPE = "notification.email";
 
@@ -98,9 +99,14 @@ export const effectiveChoice = (
   return row ? { inApp: row.inApp, email: row.email } : { inApp: true, email: true };
 };
 
-/** The active users of this tenant whose roles give them `permission` at any scope (e.g. who is told an integration failed). */
+/**
+ * The active users of this tenant whose EFFECTIVE access gives them `permission` at any scope (e.g. who is told an
+ * integration failed): role holders plus individual Allow holders, minus anyone an individual Deny removed it from
+ * (spec 78 §11) — plus the organization owner, who holds every owner permission through ownership rather than a role
+ * (decision OWN-1).
+ */
 export const resolveUsersWithPermission = async (
-  tx: Pick<TenantTransactionClient, "userRole">,
+  tx: Pick<TenantTransactionClient, "userRole" | "roleGrant" | "userPermissionOverride" | "user" | "legalEntity" | "branch" | "tenant">,
   permission: Permission,
 ): Promise<string[]> => {
   const rows = await tx.userRole.findMany({
@@ -110,7 +116,17 @@ export const resolveUsersWithPermission = async (
     },
     select: { userId: true },
   });
-  return [...new Set(rows.map((row) => row.userId))];
+  const allowIds = await allowHolderIds(tx, permission);
+  const liveAllowIds = allowIds.length
+    ? (await tx.user.findMany({ where: { id: { in: allowIds }, status: { not: "disabled" } }, select: { id: true } })).map((user) => user.id)
+    : [];
+  const tenantId = getTenantContext()?.tenantId;
+  const ownerId = tenantId && (OWNER_PERMISSIONS as readonly string[]).includes(permission) ? await ownerUserIdOf(tx, tenantId) : null;
+  const liveOwnerId = ownerId
+    ? (await tx.user.findFirst({ where: { id: ownerId, status: { not: "disabled" } }, select: { id: true } }))?.id ?? null
+    : null;
+  const candidates = [...new Set([...rows.map((row) => row.userId), ...liveAllowIds, ...(liveOwnerId ? [liveOwnerId] : [])])];
+  return keepEffectiveHolders(tx, candidates, (access) => hasPermission(access, permission));
 };
 
 export const emailJobKey = (deliveryId: string, round: string | number): string => `notification-email:${deliveryId}:${round}`;

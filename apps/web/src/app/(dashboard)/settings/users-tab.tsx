@@ -28,7 +28,8 @@ import { FailureView } from "./failure-view";
 import { InviteUserDialog } from "./invite-user-dialog";
 import { ManageRolesDialog } from "./manage-roles-dialog";
 import { RevokeSessionsDialog } from "./revoke-sessions-dialog";
-import { ALL_ROLES, matchesUser, roleFilterOptions, scopeTarget } from "./settings-format";
+import { ALL_ROLES, assignableMainRoles, canDisableUser, matchesUser, roleFilterOptions, scopeTarget } from "./settings-format";
+import { UserPermissionsSheet } from "./user-permissions-sheet";
 import { useApiResource } from "./use-api-resource";
 
 const STATUS_LABELS: Record<UserStatus, string> = {
@@ -95,6 +96,9 @@ function UserActions({
   isSelf,
   canManageUsers,
   canAssignRoles,
+  canManageRoles,
+  canDisable,
+  onPermissions,
   onManageRoles,
   onDisable,
   onResend,
@@ -107,13 +111,21 @@ function UserActions({
   canManageUsers: boolean;
   /** `role:assign` — Manage roles. */
   canAssignRoles: boolean;
+  /** `role:manage` — User permissions (spec 78). */
+  canManageRoles: boolean;
+  /** Whether this admin may disable this user (fix 09: someone who administers roles needs more than `settings:manage`). */
+  canDisable: boolean;
+  onPermissions: (user: SettingsUser) => void;
   onManageRoles: (user: SettingsUser) => void;
   onDisable: (user: SettingsUser) => void;
   onResend: (user: SettingsUser) => void;
   onRevokeSessions: (user: SettingsUser) => void;
   onResetMfa: (user: SettingsUser) => void;
 }) {
-  const showMenu = !isSelf && user.status !== UserStatus.Disabled && (canAssignRoles || canManageUsers);
+  // PLT-004: the server says per person whether the viewer may change them; a protected administrator beyond the viewer's
+  // authority offers no action here. The API refuses the same writes regardless.
+  const may = user.canAdminister === true;
+  const showMenu = !isSelf && user.status !== UserStatus.Disabled && may && (canAssignRoles || canManageUsers || canManageRoles);
 
   return (
     <div className="flex shrink-0 items-center justify-end gap-1">
@@ -128,15 +140,17 @@ function UserActions({
             <MoreHorizontal />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {canAssignRoles && <DropdownMenuItem onClick={() => onManageRoles(user)}>Manage roles</DropdownMenuItem>}
-            {canAssignRoles && canManageUsers && <DropdownMenuSeparator />}
-            {canManageUsers && user.status === UserStatus.Active && (
+            {/* Spec 78: immediately above Manage roles. The API re-checks authority on every read and write. */}
+            {canManageRoles && may && <DropdownMenuItem onClick={() => onPermissions(user)}>User permissions</DropdownMenuItem>}
+            {canAssignRoles && may && <DropdownMenuItem onClick={() => onManageRoles(user)}>Manage roles</DropdownMenuItem>}
+            {(canAssignRoles || canManageRoles) && canManageUsers && may && <DropdownMenuSeparator />}
+            {canManageUsers && may && user.status === UserStatus.Active && (
               <DropdownMenuItem onClick={() => onRevokeSessions(user)}>Sign out of all devices</DropdownMenuItem>
             )}
-            {canManageUsers && user.mfaEnrolled && (
+            {canManageUsers && may && user.mfaEnrolled && (
               <DropdownMenuItem onClick={() => onResetMfa(user)}>Reset two-factor authentication</DropdownMenuItem>
             )}
-            {canManageUsers && (
+            {canDisable && (
               <DropdownMenuItem variant="destructive" onClick={() => onDisable(user)}>
                 Disable user
               </DropdownMenuItem>
@@ -153,11 +167,14 @@ export function UsersTab({
   timeZone,
   canManageUsers,
   canAssignRoles,
+  canManageRoles,
 }: {
   currentUserId: string;
   timeZone: string;
   canManageUsers: boolean;
   canAssignRoles: boolean;
+  /** `role:manage` — needed to give or take a main role that manages roles, or to disable someone who does (fix 09). */
+  canManageRoles: boolean;
 }) {
   const { data, failure, reload } = useApiResource<SettingsUsersResponse>("/api/settings/users");
   const [search, setSearch] = useState("");
@@ -165,6 +182,7 @@ export function UsersTab({
   const [inviting, setInviting] = useState(false);
   // The id, not the user: the dialog reads the person from the reloaded list, so each change shows up in it.
   const [managingId, setManagingId] = useState<string | null>(null);
+  const [permissionsFor, setPermissionsFor] = useState<SettingsUser | null>(null);
   const [disabling, setDisabling] = useState<SettingsUser | null>(null);
   const [revoking, setRevoking] = useState<SettingsUser | null>(null);
   const [resettingMfa, setResettingMfa] = useState<SettingsUser | null>(null);
@@ -217,7 +235,8 @@ export function UsersTab({
           </SelectContent>
         </Select>
         <div className="grow" />
-        {canManageUsers && (
+        {/* An invite gives the new login a role, so it needs role:assign too (fix 09). */}
+        {canManageUsers && canAssignRoles && (
           <Button size="sm" onClick={() => setInviting(true)}>
             <MailPlus /> Invite user
           </Button>
@@ -249,6 +268,9 @@ export function UsersTab({
                       isSelf={isSelf}
                       canManageUsers={canManageUsers}
                       canAssignRoles={canAssignRoles}
+                      canManageRoles={canManageRoles}
+                      canDisable={canDisableUser(user, { canManageUsers })}
+                      onPermissions={setPermissionsFor}
                       onManageRoles={(target) => setManagingId(target.id)}
                       onDisable={setDisabling}
                       onResend={resendInvite}
@@ -313,6 +335,9 @@ export function UsersTab({
                           isSelf={isSelf}
                           canManageUsers={canManageUsers}
                           canAssignRoles={canAssignRoles}
+                          canManageRoles={canManageRoles}
+                          canDisable={canDisableUser(user, { canManageUsers })}
+                          onPermissions={setPermissionsFor}
                           onManageRoles={(target) => setManagingId(target.id)}
                           onDisable={setDisabling}
                           onResend={resendInvite}
@@ -334,14 +359,18 @@ export function UsersTab({
         accountant, say) does not need to be.
       </p>
 
-      {inviting && <InviteUserDialog onClose={() => setInviting(false)} onSaved={reload} />}
+      {inviting && <InviteUserDialog roleOptions={assignableMainRoles(canManageRoles)} onClose={() => setInviting(false)} onSaved={reload} />}
       {managing && (
         <ManageRolesDialog
           user={managing}
-          canChangeMainRole={canManageUsers}
+          canChangeMainRole={canManageUsers && canAssignRoles && managing.canAdminister === true}
+          mainRoleOptions={assignableMainRoles(canManageRoles)}
           onClose={() => setManagingId(null)}
           onChanged={reload}
         />
+      )}
+      {permissionsFor && (
+        <UserPermissionsSheet user={permissionsFor} timeZone={timeZone} onClose={() => setPermissionsFor(null)} onSaved={reload} />
       )}
       {disabling && <DisableUserDialog user={disabling} onClose={() => setDisabling(null)} onSaved={reload} />}
       {revoking && <RevokeSessionsDialog user={revoking} onClose={() => setRevoking(null)} />}

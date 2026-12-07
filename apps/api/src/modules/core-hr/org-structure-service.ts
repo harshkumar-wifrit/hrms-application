@@ -9,9 +9,11 @@ import {
   type LegalEntityItem,
 } from "@hrms/shared";
 import { Prisma } from "../../generated/prisma/client.js";
+import { lockRoleAdministration } from "../../lib/access/role-guards.js";
 import { writeAudit, type AuditDiff } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
 import { tenantPrisma, tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
+import { beginOverrideRevalidation, finishOverrideRevalidation, type RevalidationToken } from "../settings/override-revalidation.js";
 
 // Legal entities, branches and cost centres (spec 24, PLT-001 / HRO-001). Unlike departments they are
 // deactivated, never deleted. Every function runs inside the tenant context withTenant sets up, and
@@ -93,6 +95,23 @@ export const lockOrgUnit = async (
     Prisma.sql`SELECT "status"::text AS status FROM ${Prisma.raw(`"${table}"`)} WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR ${Prisma.raw(mode)}`,
   );
   return rows[0]?.status ?? null;
+};
+
+/**
+ * Spec 78 §10 ("Allow target inactive → revoke"): before a legal entity or branch is deactivated, find who holds an
+ * active individual Allow targeted at it, so `finishOverrideRevalidation` (after the status write, same transaction)
+ * ends those rows — revoked with end reason `revalidation`, audited, the user told — and reactivating the place does not
+ * silently restore them. Read time already ignores them (`loadAccess`). Takes the role-administration lock first, as the
+ * override service does, and only then the unit's row lock (no path takes them the other way round), so an Allow being
+ * granted at this place either commits first and is ended here, or waits and then finds the place inactive.
+ */
+const beginTargetRevalidation = async (
+  tx: TenantTransactionClient,
+  tenantId: string,
+  target: { scopeEntityId: string } | { scopeBranchId: string },
+): Promise<RevalidationToken> => {
+  const holders = await tx.userPermissionOverride.findMany({ where: { ...target, effect: "allow", revokedAt: null }, select: { userId: true } });
+  return beginOverrideRevalidation(tx, tenantId, [...new Set(holders.map((row) => row.userId))]);
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -216,10 +235,13 @@ export const setLegalEntityStatus = async (id: string, status: OrgUnitStatus, ct
     if (!current) throw legalEntityNotFound();
     if (current.status === status) return toLegalEntityItem(current);
 
+    let revalidation: RevalidationToken | null = null;
     if (status === OrgUnitStatus.Inactive) {
+      await lockRoleAdministration(tx, ctx.tenantId);
       await lockOrgUnit(tx, "LegalEntity", id, ctx.tenantId, "UPDATE");
       const active = await tx.employee.count({ where: { legalEntityId: id, status: "active" } });
       if (active > 0) throw inUseError("legal entity", active);
+      revalidation = await beginTargetRevalidation(tx, ctx.tenantId, { scopeEntityId: id });
     }
 
     const updated = await tx.legalEntity.update({ where: { id }, data: { status }, include: ACTIVE_EMPLOYEES });
@@ -231,6 +253,7 @@ export const setLegalEntityStatus = async (id: string, status: OrgUnitStatus, ct
       recordId: id,
       diff: { status: { from: current.status, to: status } },
     });
+    if (revalidation) await finishOverrideRevalidation(tx, revalidation, "a legal entity was deactivated", ctx.actorUserId);
     return toLegalEntityItem(updated);
   });
 
@@ -360,10 +383,13 @@ export const setBranchStatus = async (id: string, status: OrgUnitStatus, ctx: Or
     if (!current) throw branchNotFound();
     if (current.status === status) return toBranchItem(current);
 
+    let revalidation: RevalidationToken | null = null;
     if (status === OrgUnitStatus.Inactive) {
+      await lockRoleAdministration(tx, ctx.tenantId);
       await lockOrgUnit(tx, "Branch", id, ctx.tenantId, "UPDATE");
       const active = await tx.employee.count({ where: { branchId: id, status: "active" } });
       if (active > 0) throw inUseError("branch", active);
+      revalidation = await beginTargetRevalidation(tx, ctx.tenantId, { scopeBranchId: id });
     }
 
     const updated = await tx.branch.update({ where: { id }, data: { status }, include: BRANCH_INCLUDE });
@@ -375,6 +401,7 @@ export const setBranchStatus = async (id: string, status: OrgUnitStatus, ctx: Or
       recordId: id,
       diff: { status: { from: current.status, to: status } },
     });
+    if (revalidation) await finishOverrideRevalidation(tx, revalidation, "a branch was deactivated", ctx.actorUserId);
     return toBranchItem(updated);
   });
 

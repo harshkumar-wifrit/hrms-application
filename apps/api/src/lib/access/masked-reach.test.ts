@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { accessFrom, accessWith, assignment } from "../../test-support/access.js";
 import { can, hasPermission, resolvedGrant, widerScope } from "./rbac.js";
 import { canReachEmployee } from "./scope.js";
+import { runWithTenantContext } from "../tenant-scope.js";
 import type { Access } from "./rbac.js";
 
 describe("masked reach", () => {
@@ -41,6 +42,7 @@ describe("masked reach", () => {
       reportingLine: { findFirst: async () => null },
       tenant: { findUnique: async () => ({ timezone: "UTC" }) },
     } as unknown as Parameters<typeof canReachEmployee>[0];
-    expect(await canReachEmployee(tx, access, "employee:read-personal", "emp-x")).toBe(false);
+    // A tenant context, as every real call has (decision OWN-1 reads the tenant's legacy owner record — none here).
+    expect(await runWithTenantContext("tenant-a", () => canReachEmployee(tx, access, "employee:read-personal", "emp-x"))).toBe(false);
   });
 });

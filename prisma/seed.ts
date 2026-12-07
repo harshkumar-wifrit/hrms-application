@@ -283,25 +283,77 @@ async function seedRoles(tenantId: string) {
   }
 }
 
+// Decision OWN-1: the demo company's OWNER — its initial Super Admin, a login with no employee record. Priya (ACM-0001)
+// stays a Super Admin who is also an employee: a delegated administrator, not the owner. The owner is only recorded when
+// the tenant has none yet, so re-running the seed never moves ownership.
+const DEMO_OWNER = { name: "Rajiv Bansal", email: "owner@acmetextiles.in" };
+
+async function seedOwner(tenantId: string) {
+  const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { ownerUserId: true } });
+  if (tenant.ownerUserId) return;
+  const existing = await prisma.user.findFirst({ where: { email: { equals: DEMO_OWNER.email, mode: "insensitive" } }, select: { id: true } });
+  const owner = existing ?? (await prisma.user.create({
+    data: { tenantId, name: DEMO_OWNER.name, email: DEMO_OWNER.email, password: await bcrypt.hash(DEMO_PASSWORD, SALT_ROUNDS), role: Role.TenantAdmin, employeeId: null, status: "active" },
+    select: { id: true },
+  }));
+  const superAdmin = await prisma.roleDefinition.findUniqueOrThrow({ where: { tenantId_code: { tenantId, code: PRIMARY_ROLE_TEMPLATE[Role.TenantAdmin] } }, select: { id: true } });
+  const held = await prisma.userRole.findFirst({ where: { userId: owner.id, roleId: superAdmin.id }, select: { id: true } });
+  if (!held) await prisma.userRole.create({ data: { tenantId, userId: owner.id, roleId: superAdmin.id, grantedBy: SYSTEM_GRANTOR } });
+  await prisma.tenant.update({ where: { id: tenantId }, data: { ownerUserId: owner.id } });
+}
+
+/**
+ * The demo company's one shift (spec 49): an identity plus its first version. Idempotent; a seeded shift is never edited.
+ * Written as `hrms_app` inside one transaction that first sets `app.tenant_id` (what `tenantTransaction` does), because
+ * the platform role only reads the shift tables (migration 20261208100000); row-level security checks every row.
+ */
 async function seedShift(tenantId: string) {
-  await prisma.shift.upsert({
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) throw new Error("DATABASE_URL (the hrms_app connection) must be set to seed the demo shift");
+  const appPrisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+  try {
+    await appPrisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+      await seedShiftRows(tx, tenantId);
+    });
+  } finally {
+    await appPrisma.$disconnect();
+  }
+}
+
+async function seedShiftRows(db: Pick<PrismaClient, "shift" | "shiftVersion">, tenantId: string) {
+  const shift = await db.shift.upsert({
     where: { tenantId_name: { tenantId, name: "General" } },
     update: {},
-    create: {
-      tenantId,
-      name: "General",
-      startTime: "09:00",
-      endTime: "18:00",
-      graceMinutes: 15,
-      halfDayMinutes: 240,
-    },
+    create: { tenantId, code: "GENERAL", name: "General", kind: "fixed", createdBy: "seed" },
   });
+  const existing = await db.shiftVersion.count({ where: { tenantId, shiftId: shift.id } });
+  if (existing === 0) {
+    await db.shiftVersion.create({
+      data: {
+        tenantId,
+        shiftId: shift.id,
+        effectiveFrom: new Date("2020-01-01T00:00:00.000Z"),
+        startTime: "09:00",
+        endTime: "18:00",
+        crossesMidnight: false,
+        graceInMinutes: 15,
+        halfDayMinutes: 240,
+        createdBy: "seed",
+      },
+    });
+  }
 }
 
 // Demo data (a tenant whose users share a known password) is created only against a local database, or when
 // SEED_DEMO_DATA=true is set on purpose. Anything else gets the platform admin and the module catalogue only.
 // Decided by the database host, not NODE_ENV, because `prisma db seed` may run with NODE_ENV unset.
+// Never in production, whatever SEED_DEMO_DATA says: the demo users (the demo owner included) share a known password.
 const demoDataAllowed = (): boolean => {
+  if (process.env.NODE_ENV === "production") {
+    if (process.env.SEED_DEMO_DATA === "true") throw new Error("SEED_DEMO_DATA=true is not allowed when NODE_ENV=production: demo users share a known password.");
+    return false;
+  }
   if (process.env.SEED_DEMO_DATA === "true") return true;
   if (process.env.SEED_DEMO_DATA === "false") return false;
   try {
@@ -332,6 +384,7 @@ async function main() {
   await seedDocumentStore(tenant.id, tenant.timezone);
   await seedTenantUsers(tenant.id, employeeIds);
   await seedRoles(tenant.id);
+  await seedOwner(tenant.id);
   await seedShift(tenant.id);
 
   console.log("Seed complete.");

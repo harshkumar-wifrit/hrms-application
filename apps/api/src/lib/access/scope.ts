@@ -3,6 +3,7 @@ import { dateOfIso, todayInTimeZone } from "../dates.js";
 import { AppError } from "../errors.js";
 import { resolvedGrant, type Access, type Permission } from "./rbac.js";
 import { getTenantContext, tenantPrisma, type TenantTransactionClient } from "../tenant-scope.js";
+import { outsideWorkforceIds } from "./ownership.js";
 
 type LineReader = Pick<TenantTransactionClient, "reportingLine" | "tenant">;
 
@@ -65,7 +66,15 @@ export const resolveVisibleEmployeeIds = async (
   options: { includeSelf?: boolean } = {},
 ): Promise<string[] | null> => {
   const grant = resolvedGrant(access, permission);
-  if (grant.scope === "all") return null;
+  // Decision OWN-1: the owner's legacy employee record (tenants created before OWN-1) is outside the workforce, so no
+  // scope reaches it. Where one exists, `all` becomes the explicit list of everyone else — every caller already handles a
+  // list, so lists, rosters, bulk runs and by-id checks all leave it out. A tenant without one keeps `null` (no cost).
+  const outside = await outsideWorkforceIds(tenantPrisma);
+  if (grant.scope === "all") {
+    if (outside.length === 0) return null;
+    const rows = await tenantPrisma.employee.findMany({ where: { id: { notIn: outside } }, select: { id: true } });
+    return rows.map((row) => row.id);
+  }
 
   const ids = new Set<string>();
 
@@ -86,6 +95,7 @@ export const resolveVisibleEmployeeIds = async (
 
   if (options.includeSelf && grant.self && access.employeeId) ids.add(access.employeeId);
 
+  for (const id of outside) ids.delete(id);
   return [...ids];
 };
 
@@ -122,6 +132,8 @@ export const canReachEmployee = async (
 ): Promise<boolean> => {
   const grant = resolvedGrant(access, permission);
   if (grant.scope === "none") return false;
+  // Decision OWN-1: the owner's legacy employee record is outside the workforce — no scope, `all` included, reaches it.
+  if ((await outsideWorkforceIds(tx)).includes(employeeId)) return false;
   if (grant.scope === "all") return true;
   if (grant.self && access.employeeId === employeeId) return true;
 
@@ -155,4 +167,15 @@ export const assertDirectoryAccess = (access: Access, permission: Permission): v
   const reachesOthers =
     grant.scope === "all" || grant.team || grant.entityIds.length > 0 || grant.branchIds.length > 0 || grant.departmentIds.length > 0;
   if (!reachesOthers) throw new AppError(403, "FORBIDDEN", "You do not have permission to perform this action");
+};
+
+/**
+ * Nobody changes their own official employment record or contract terms, whatever their grant reaches (HR's whole-tenant
+ * scope included). The rule belongs to the person, not the role, so other people's records keep following the grant.
+ */
+export const ownRecordRefusal = (): AppError =>
+  new AppError(403, "FORBIDDEN", "You cannot change your own employment record or contract terms. Ask HR.");
+
+export const assertNotOwnRecord = (access: Access, employeeId: string): void => {
+  if (access.employeeId === employeeId) throw ownRecordRefusal();
 };

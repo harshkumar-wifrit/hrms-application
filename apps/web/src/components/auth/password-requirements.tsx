@@ -1,18 +1,22 @@
 "use client";
 
 import { Check, Circle } from "lucide-react";
-import { PASSWORD_MIN_LENGTH, newPasswordSchema, passwordPolicyIssue, type PasswordContext } from "@hrms/shared";
+import { newPasswordSchemaFor, passwordMinLength, passwordPolicyIssue, type PasswordContext } from "@hrms/shared";
+import { passwordPolicyMode } from "@/lib/password-policy";
 
 /**
  * What a new password must satisfy, ticked off as the person types. It previews the rules the API enforces again
  * (`@hrms/shared`); the breached-password check can only be done by the server, so it is mentioned, not ticked.
  */
 export function PasswordRequirements({ password, context }: { password: string; context?: PasswordContext }) {
-  const longEnough = newPasswordSchema.safeParse(password).success;
-  const policyIssue = password.length === 0 ? null : passwordPolicyIssue(password, context);
+  const relaxed = passwordPolicyMode === "relaxed";
+  const longEnough = newPasswordSchemaFor(passwordPolicyMode).safeParse(password).success;
+  const policyIssue = password.length === 0 || relaxed ? null : passwordPolicyIssue(password, context);
   const rows = [
-    { ok: longEnough, label: `At least ${PASSWORD_MIN_LENGTH} characters` },
-    { ok: password.length > 0 && policyIssue === null, label: policyIssue ?? "Not your email or name, and not a common password" },
+    { ok: longEnough, label: `At least ${passwordMinLength(passwordPolicyMode)} characters${relaxed ? " (relaxed development policy)" : ""}` },
+    ...(relaxed
+      ? []
+      : [{ ok: password.length > 0 && policyIssue === null, label: policyIssue ?? "Not your email or name, and not a common password" }]),
   ];
 
   return (
@@ -24,7 +28,7 @@ export function PasswordRequirements({ password, context }: { password: string; 
           <span className="sr-only">{row.ok ? "met" : "not met yet"}</span>
         </li>
       ))}
-      <li className="pl-5 text-muted-foreground">We also check it against passwords known from data breaches.</li>
+      {!relaxed && <li className="pl-5 text-muted-foreground">We also check it against passwords known from data breaches.</li>}
     </ul>
   );
 }

@@ -18,6 +18,10 @@ Browser walkthrough, keyboard checks and traceability were completed in the Spec
 
 Field policy pending owner confirmation: only phone is saved directly in this increment. Bank details, legal name, statutory IDs, and address require the approval chain; all other employee fields remain unavailable for self-service until their privacy classification is confirmed. Salary, bank and identity data remain protected.
 
+## Spec 49 — Shift master and roster
+
+In Progress — **implemented and locally verified 2026-12-07; not committed, not owner-approved, not run on Neon, not formally accepted.** Evidence, dependencies (50, 53, 56 not built) and limitations: `context/spec-49-progress.md`; decisions D-49, 49-1 … 49-14 in `decisions-made.md`.
+
 ## Spec 44 — Phase 2 kickoff (running alongside 42)
 
 In Progress — **blocked on external inputs; not complete.** `context/features/phase-2/44-phase-2-kickoff.md` writes no product code (its Notes allow it to run while 39–43 finish). Done 2026-12-02: `context/pilot.md` (D-2 open, no customer data), `context/phase-2-policy-coverage.md` (document intake checklist, the configuration slots of specs 46–63 as mapping targets, the automatic-penalty list, conditional exceptions, the §13 counsel review list of every seeded default, the state and monitoring review tables), `decisions-made.md` "Phase 2 kickoff" (dated entries for D-2, D-8, D-9, D-10, D-12, Q-1, Q-2 and SSO, **all open**; stand-in deviation P2K-1 proposed, not signed off), and `prd-traceability.md` (every Phase 2 ID cites its planned spec). Waiting on: a named pilot and its policy documents (testing items 1–2), owner decisions with dates (item 3), counsel review, persona interviews. No Phase 2 spec was edited (P2K-2). Building 45+ still waits for the spec 42 gate.
@@ -33,6 +37,10 @@ In Progress — **implemented and locally verified; not committed, migration not
 ## Spec 48 — Holiday calendars per location
 
 In Progress — **locally implemented, verified on local PostgreSQL and owner-approved (2026-12-04: 48-1, 48-3, 48-10, 48-11, 48-19); not committed, pushed or merged — awaiting permission to commit. Neon / cloud deployment verification is intentionally deferred to the cloud deployment phase (48-23) and has not been run. LVE-007 stays Partial (floating holidays, spec 57).** Branch `feature/48-holiday-calendars`. Tenant-configured calendars per year (mandatory and optional holidays, configurable optional allowance, policy-based eligibility), branch and company-default assignments with history, publication, copy from last year, CSV import with preview and confirm, ESS picks and cancellation, lock protection, `holiday.changed`, and the `holidayFor` / `holidaysBetween` service. Screens: `/attendance/settings` → Holidays (`holiday:manage`) and `/ess/leave` → Holidays. Status, evidence and open items: `context/spec-48-progress.md`; decisions 48-1 … 48-25 (OPEN: 48-1, 48-3, 48-10, 48-11, 48-19).
+
+## Spec 78 — Individual user permissions (RBAC-OVR-1)
+
+In Progress — **P0 implemented and locally verified (2026-12-07); ready for local acceptance; not committed, not formally accepted, not production-ready.** Owner-approved 2026-12-06 (D-78-1 … D-78-6); owner manual testing reported completed 2026-12-07. Per-user Inherit / Allow / Deny on top of roles, resolved only in `loadAccess` → `buildAccess`; Settings → Users → User permissions drawer; access review of every active override; role-change revalidation with `revokedOverrides`; database guard on employee-link changes (78-7); an Allow at a deactivated legal entity or branch gives nothing and is ended at deactivation (78-11, P0 defect fixed in the closure pass). Closure pass 2026-12-07 (§24.4): the five pre-Spec 78 integration failures and the web lint error resolved (fixtures, outdated expectations, decision 40-1a; no permission weakened); dependency-aware commit sequence prepared and verified in a scratch worktree. Spec, evidence and open items: `context/features/phase-2/78-individual-user-permissions.md` §24. Open: PRD-author sign-off on RBAC-OVR-1, owner confirmation of 78-7 … 78-11 and 40-1a, Neon integration run, permission to commit. P1/P2 deferred (spec §21, `todos.md`). Spec 49 has not started.
 
 ## Notes
 

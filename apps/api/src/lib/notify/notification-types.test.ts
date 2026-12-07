@@ -39,7 +39,7 @@ const base: NotificationTypeDefinition = {
 
 describe("NTF-001 the catalogue", () => {
   it("defines NT-01 … NT-06, NT-12 and NT-24, each once", () => {
-    expect(NOTIFICATION_TYPES.map((definition) => definition.type)).toEqual(["NT-21", "NT-21-WITHDRAWN", "NT-01", "NT-02", "NT-03", "NT-04", "NT-05", "NT-06", "NT-12", "NT-24", "NT-19", "NT-19-DUE", "NT-19-OVERDUE", "NT-19-RETURNED", "NT-19-RESCHEDULED", "HOLIDAY-PICK-REVOKED"]);
+    expect(NOTIFICATION_TYPES.map((definition) => definition.type)).toEqual(["NT-21", "NT-21-WITHDRAWN", "NT-01", "NT-02", "NT-03", "NT-04", "NT-05", "NT-06", "NT-12", "NT-24", "NT-19", "NT-19-DUE", "NT-19-OVERDUE", "NT-19-RETURNED", "NT-19-RESCHEDULED", "HOLIDAY-PICK-REVOKED", "USER-PERMISSION-CHANGED", "OWNER-ACTIVITY", "OWNER-SECURITY-ACTIVITY"]);
   });
 
   it.each(NOTIFICATION_TYPES.map((definition) => [definition.type, definition] as const))(
@@ -228,6 +228,10 @@ describe("spec 45: delivery priority", () => {
       "NT-21-WITHDRAWN": "normal+immediate",
       // Spec 48: the employee must know at once that a picked day is a working day again.
       "HOLIDAY-PICK-REVOKED": "normal+immediate",
+      // Spec 78 (D-78-2): a mandatory security notice, in-app only.
+      "USER-PERMISSION-CHANGED": "urgent+immediate",
+      "OWNER-ACTIVITY": "low",
+      "OWNER-SECURITY-ACTIVITY": "urgent+immediate",
     });
   });
 
@@ -246,6 +250,10 @@ describe("spec 45: delivery priority", () => {
       "NT-21": "P1",
       "NT-21-WITHDRAWN": "P1",
       "HOLIDAY-PICK-REVOKED": "P1",
+      // Spec 78: PRD §7 rule 6 (permission change notice) is P0 (decision D-78-2).
+      "USER-PERMISSION-CHANGED": "P0",
+      "OWNER-ACTIVITY": "P1",
+      "OWNER-SECURITY-ACTIVITY": "P0",
     });
   });
 });

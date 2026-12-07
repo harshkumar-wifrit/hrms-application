@@ -26,7 +26,7 @@ import { AppError } from "../../lib/errors.js";
 import { tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { parseImportCsv } from "../core-hr/import-csv.js";
 import { audit, effectOnDates, getCalendar, lockProblemOn, openCalendar, type CalendarRow, type CalendarView } from "./calendar-service.js";
-import { formatDay, isIsoDate, yearOf } from "./holiday-dates.js";
+import { formatDay, isIsoDate, normalizeImportDate, yearOf } from "./holiday-dates.js";
 import { assertHolidayManager, type HolidayAdminContext } from "./optional-picks.js";
 
 type Tx = TenantTransactionClient;
@@ -74,13 +74,15 @@ const validate = async (tx: Tx, ctx: HolidayAdminContext, calendar: CalendarRow,
   for (const { rowNumber, values } of parsed.rows) {
     const rowIssues: HolidayImportIssue[] = [];
     const issue = (column: string, message: string) => rowIssues.push({ rowNumber, column, message });
-    const date = (values.date ?? "").trim();
+    // Values are stored exactly as given: no apostrophe is removed (see holiday-export.ts on formula protection).
+    const raw = (values.date ?? "").trim();
+    const date = normalizeImportDate(raw) ?? raw;
     const name = (values.name ?? "").trim();
     const kindRaw = lower((values.kind ?? "").trim());
     const note = (values.note ?? "").trim();
 
-    if (!date) issue("date", "Enter the date as YYYY-MM-DD");
-    else if (!isIsoDate(date)) issue("date", `"${date}" is not a real date as YYYY-MM-DD`);
+    if (!raw) issue("date", "Enter the date as YYYY-MM-DD, for example 2027-01-26");
+    else if (!isIsoDate(date)) issue("date", `"${raw}" is not a valid date. Use YYYY-MM-DD (2027-01-26) or DD-MM-YYYY (26-01-2027)`);
     else if (yearOf(date) !== calendar.year) issue("date", `The date must be in ${calendar.year}, the calendar's year`);
     if (!name) issue("name", "Name the holiday");
     else if (name.length > HOLIDAY_NAME_MAX) issue("name", `At most ${HOLIDAY_NAME_MAX} characters`);

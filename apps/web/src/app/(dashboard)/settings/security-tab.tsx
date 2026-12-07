@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { CircleAlert, Laptop, LogOut } from "lucide-react";
 import { toast } from "sonner";
 import {
-  changePasswordSchema,
+  passwordRequestSchemas,
   securityPolicySchema,
   type SecurityPolicy,
   type SecurityPolicyResponse,
@@ -18,6 +18,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Input } from "@/components/ui/input";
 import { LoadingState } from "@/components/states";
 import { apiClient, ApiError } from "@/lib/api-client";
+import { passwordPolicyMode } from "@/lib/password-policy";
 import { formatDateTime } from "../core-hr/employees/[id]/employee-format";
 import { Field } from "./field";
 import { FailureView } from "./failure-view";
@@ -135,7 +136,7 @@ function ChangePasswordCard({ userEmail }: { userEmail: string }) {
     event.preventDefault();
     setFormError(null);
 
-    const parsed = changePasswordSchema.safeParse({ currentPassword, newPassword });
+    const parsed = passwordRequestSchemas(passwordPolicyMode).changePassword.safeParse({ currentPassword, newPassword });
     if (!parsed.success) {
       const next: PasswordErrors = {};
       for (const issue of parsed.error.issues) {

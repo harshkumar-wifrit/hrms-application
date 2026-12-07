@@ -281,5 +281,12 @@ export const delegateIneligibility = async (
   const away = await tx.delegation.findFirst({ where: { delegatorUserId: delegateUserId, ...activeDelegationOn(rc.day) }, select: { id: true } });
   if (away) return `${person.name} is away and has delegated their own approvals`;
 
+  // Spec 78 §8.6: someone whose own approval authority was individually denied cannot decide approvals as a delegate either.
+  const denied = await tx.userPermissionOverride.findFirst({
+    where: { userId: delegateUserId, permission: "approval:act", effect: "deny", revokedAt: null },
+    select: { id: true },
+  });
+  if (denied) return `${person.name} may not approve requests (their approval permission is denied)`;
+
   return ineligibility(rc, person, taken, await loadAccess(tx, delegator));
 };

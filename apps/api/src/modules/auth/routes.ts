@@ -21,20 +21,19 @@ import {
   mfaVerifyIpRateLimit,
   mfaVerifyUserRateLimit,
 } from "../../middleware/rate-limit.js";
-import {
-  acceptInviteSchema,
-  changePasswordSchema,
-  forgotPasswordSchema,
-  loginSchema,
-  mfaConfirmSchema,
-  mfaProofSchema,
-  mfaVerifySchema,
-  resetPasswordSchema,
-} from "./schema.js";
+import { passwordRequests } from "../../lib/auth/password-check.js";
+import { forgotPasswordSchema, loginSchema, mfaConfirmSchema, mfaProofSchema, mfaSetupSchema, mfaVerifySchema } from "./schema.js";
 import * as mfaService from "./mfa-service.js";
 import * as authService from "./service.js";
 
 export const authRouter = Router();
+
+// Every answer here is about one browser's own session (who is signed in, their permissions, their devices), so no
+// browser or proxy may keep a copy: without this, `/me` was answered from the HTTP cache by ETag revalidation (304).
+authRouter.use((_req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
 
 const requestMeta = (req: import("express").Request) => ({
   userAgent: req.get("user-agent") ?? null,
@@ -106,21 +105,21 @@ authRouter.post("/forgot-password", forgotPasswordIpRateLimit, forgotPasswordEma
 });
 
 authRouter.post("/reset-password", linkTokenIpRateLimit, async (req, res) => {
-  await authService.resetPassword(parseBody(resetPasswordSchema, req.body));
+  await authService.resetPassword(parseBody(passwordRequests.resetPassword, req.body));
   // Every session of the account was just revoked; any cookies this browser holds are dead.
   clearAuthCookies(res);
   res.status(200).json({ ok: true });
 });
 
 authRouter.post("/accept-invite", linkTokenIpRateLimit, async (req, res) => {
-  await authService.acceptInvite(parseBody(acceptInviteSchema, req.body));
+  await authService.acceptInvite(parseBody(passwordRequests.acceptInvite, req.body));
   res.status(200).json({ ok: true });
 });
 
 // The signed-in user's own security (spec 31).
 
 authRouter.post("/change-password", requireAuth, changePasswordRateLimit, async (req, res) => {
-  await authService.changePassword(req.auth!, parseBody(changePasswordSchema, req.body), refreshCookie(req));
+  await authService.changePassword(req.auth!, parseBody(passwordRequests.changePassword, req.body), refreshCookie(req));
   res.status(200).json({ ok: true });
 });
 
@@ -162,7 +161,8 @@ authRouter.get("/mfa", requireAuth, async (req, res) => {
 });
 
 authRouter.post("/mfa/setup", requireAuth, mfaProofRateLimit, async (req, res) => {
-  res.status(200).json(await mfaService.beginSetup(req.auth!));
+  // An empty body is a first set-up; a password and a code replace the authenticator that is on.
+  res.status(200).json(await mfaService.beginSetup(req.auth!, parseBody(mfaSetupSchema, req.body ?? {})));
 });
 
 authRouter.post("/mfa/confirm", requireAuth, mfaProofRateLimit, async (req, res) => {

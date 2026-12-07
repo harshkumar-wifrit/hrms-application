@@ -12,6 +12,7 @@ import {
   type MfaConfirmInput,
   type MfaProofInput,
   type MfaRecoveryCodesResponse,
+  type MfaSetupInput,
   type MfaSetupResponse,
   type MfaStatus,
   type MfaVerifyInput,
@@ -21,7 +22,7 @@ import { env } from "../../lib/env.js";
 import { writeAudit, type AuditDiff } from "../../lib/audit.js";
 import { hashField } from "../../lib/field-protection/field-encryption-provider.js";
 import { inAuthTransaction, type AuthTransaction } from "../../lib/auth/auth-transaction.js";
-import { signMfaChallenge, verifyMfaChallenge } from "../../lib/mfa/challenge.js";
+import { signMfaChallenge, signMfaReplacement, verifyMfaChallenge, verifyMfaReplacement } from "../../lib/mfa/challenge.js";
 import { mfaChallengeBypassed } from "../../lib/mfa/policy.js";
 import { hasConfirmedFactor, platformMfaState, tenantMfaState, type MfaState } from "../../lib/mfa/enforcement.js";
 import { MFA_NOTICES, sendMfaNotice } from "../../lib/mfa/mfa-notices.js";
@@ -42,6 +43,10 @@ const liveUser = async (userId: string): Promise<LoginUser> => {
   if (!user || user.status === "disabled") throw unauthorized();
   return user;
 };
+
+/** Decision OWN-1: is this login its company's owner? (A platform admin has no tenant and owns nothing.) */
+const isTenantOwner = async (user: LoginUser): Promise<boolean> =>
+  user.tenantId !== null && (await platformPrisma.tenant.count({ where: { id: user.tenantId, ownerUserId: user.id } })) > 0;
 
 const stateOf = (scope: AuthTransaction, user: LoginUser): Promise<MfaState> =>
   scope.tenantTx ? tenantMfaState(scope.tenantTx, user.id) : platformMfaState(user.id);
@@ -64,38 +69,74 @@ export const getMfaStatus = async (auth: { userId: string }): Promise<MfaStatus>
     const factor = await scope.db.mfaFactor.findFirst({ where: { userId: user.id, confirmedAt: { not: null } }, select: { confirmedAt: true } });
     const state = await stateOf(scope, user);
     const remaining = factor ? await scope.db.mfaRecoveryCode.count({ where: { userId: user.id, usedAt: null } }) : 0;
-    return { enrolled: factor !== null, confirmedAt: factor?.confirmedAt?.toISOString() ?? null, required: state.required, recoveryCodesRemaining: remaining };
+    const canTurnOff = !(await isTenantOwner(user));
+    return { enrolled: factor !== null, confirmedAt: factor?.confirmedAt?.toISOString() ?? null, required: state.required, recoveryCodesRemaining: remaining, canTurnOff };
   });
 };
 
 /**
  * Starts set-up: a new secret, replacing any earlier unconfirmed one, returned as a QR code and as the key to type in.
- * Nothing is active yet. Refused while a factor is already on — turn it off first (with password and code).
+ * Nothing is active yet. While a factor is on, this is a REPLACEMENT and needs the password and a code (or recovery code):
+ * the new secret is not stored but handed back sealed in `replacementToken`, and the old factor keeps counting until
+ * `confirmSetup` swaps them — so the account is never without a factor, and a lost phone never locks anyone out.
  */
-export const beginSetup = async (auth: { userId: string }): Promise<MfaSetupResponse> => {
+export const beginSetup = async (auth: { userId: string }, input: MfaSetupInput = {}, now = new Date()): Promise<MfaSetupResponse> => {
   const user = await liveUser(auth.userId);
   const secret = newTotpSecret();
   const sealed = sealTotpSecret(secret, user.tenantId);
+  let replacementToken: string | undefined;
 
-  await inAuthTransaction(user.tenantId, async ({ db }) => {
-    if (await hasConfirmedFactor(db, user.id)) {
-      throw new AppError(409, "CONFLICT", "Two-factor authentication is already on. Turn it off first to set it up again");
-    }
-    await db.mfaFactor.upsert({
-      where: { userId: user.id },
-      create: { userId: user.id, secret: sealed },
-      update: { secret: sealed, lastUsedStep: null, createdAt: new Date() },
+  if (input.password !== undefined) {
+    const factor = await platformPrisma.mfaFactor.findFirst({ where: { userId: user.id, confirmedAt: { not: null } }, select: { id: true, confirmedAt: true } });
+    if (!factor?.confirmedAt) throw new AppError(409, "CONFLICT", "Two-factor authentication is not on");
+    await requireProof(user, { password: input.password, code: input.code, recoveryCode: input.recoveryCode }, now);
+    replacementToken = signMfaReplacement({ userId: user.id, factorId: factor.id, confirmedAt: factor.confirmedAt.getTime(), sealed });
+  } else {
+    await inAuthTransaction(user.tenantId, async ({ db }) => {
+      if (await hasConfirmedFactor(db, user.id)) {
+        throw new AppError(409, "CONFLICT", "Two-factor authentication is already on. Enter your password and a code to replace your authenticator");
+      }
+      await db.mfaFactor.upsert({
+        where: { userId: user.id },
+        create: { userId: user.id, secret: sealed },
+        update: { secret: sealed, lastUsedStep: null, createdAt: new Date() },
+      });
     });
-  });
+  }
 
   const otpauthUri = totpUri({ issuer: env.MFA_ISSUER, label: user.email, secret });
   const qrDataUrl = await QRCode.toDataURL(otpauthUri, { margin: 1, width: 240, errorCorrectionLevel: "M" });
-  return { secret, otpauthUri, qrDataUrl };
+  return replacementToken ? { secret, otpauthUri, qrDataUrl, replacementToken } : { secret, otpauthUri, qrDataUrl };
+};
+
+/**
+ * The second half of a replacement: the first code from the NEW app swaps it in for the old one, in one conditional
+ * update (single use; refused if the factor changed since the replacement began), and issues new recovery codes — the
+ * old ones belonged to the old factor. Audited `mfa.replace`; the person is notified.
+ */
+const confirmReplacement = async (user: LoginUser, token: string, code: string, now: Date): Promise<string[]> => {
+  const payload = verifyMfaReplacement(token);
+  if (!payload || payload.userId !== user.id) throw new AppError(409, "CONFLICT", "This replacement has expired. Start again");
+  const step = matchTotpStep(openTotpSecret(payload.sealed, user.tenantId), code, now.getTime());
+  if (step === null) throw new AppError(400, "VALIDATION_ERROR", "That code is not correct. Check the code and try again", "code");
+
+  return inAuthTransaction(user.tenantId, async (scope) => {
+    const swapped = await scope.db.mfaFactor.updateMany({
+      where: { id: payload.factorId, userId: user.id, confirmedAt: new Date(payload.confirmedAt) },
+      data: { secret: payload.sealed as object, confirmedAt: now, lastUsedStep: BigInt(step) },
+    });
+    if (swapped.count !== 1) throw new AppError(409, "CONFLICT", "This replacement has expired. Start again");
+    const codes = await writeRecoveryCodes(scope, user.id);
+    await mfaAudit(scope, user, "mfa.replace", { authenticator: { from: "previous", to: "replaced" } });
+    await sendMfaNotice(scope, user.id, MFA_NOTICES.replaced);
+    return codes;
+  });
 };
 
 /** The first valid code turns the factor on and returns the recovery codes — the only time they are ever shown. */
 export const confirmSetup = async (auth: { userId: string }, input: MfaConfirmInput, now = new Date()): Promise<MfaRecoveryCodesResponse> => {
   const user = await liveUser(auth.userId);
+  if (input.replacementToken !== undefined) return { recoveryCodes: await confirmReplacement(user, input.replacementToken, input.code, now) };
 
   const recoveryCodes = await inAuthTransaction(user.tenantId, async (scope) => {
     const factor = await scope.db.mfaFactor.findUnique({ where: { userId: user.id } });
@@ -167,10 +208,19 @@ const requireEnrolled = async (scope: AuthTransaction, userId: string): Promise<
   if (!(await hasConfirmedFactor(scope.db, userId))) throw new AppError(409, "CONFLICT", "Two-factor authentication is not on");
 };
 
-/** Turns the factor off. Needs the password and a valid code (or recovery code). */
+export const OWNER_KEEPS_MFA_MESSAGE =
+  "As the organization owner, you must keep two-factor authentication on. To move it to a new device, replace your authenticator instead";
+
+/**
+ * Turns the factor off. Needs the password and a valid code (or recovery code). Refused for the organization owner
+ * (decision OWN-16): their factor is mandatory, and turning it off would leave a window in which the password alone
+ * could enrol someone else's authenticator. The owner replaces it instead (`beginSetup` with proof), which never
+ * leaves the account without one. Checked before the proof, so no code is spent on a refusal.
+ */
 export const disableMfa = async (auth: { userId: string }, input: MfaProofInput, now = new Date()): Promise<void> => {
   const user = await liveUser(auth.userId);
   if (!(await platformHasFactor(user.id))) throw new AppError(409, "CONFLICT", "Two-factor authentication is not on");
+  if (await isTenantOwner(user)) throw new AppError(409, "CONFLICT", OWNER_KEEPS_MFA_MESSAGE);
   await requireProof(user, input, now);
 
   await inAuthTransaction(user.tenantId, async (scope) => {

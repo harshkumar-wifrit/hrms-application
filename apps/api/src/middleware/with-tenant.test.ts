@@ -38,7 +38,8 @@ vi.mock("../lib/prisma.js", () => {
     mfaFactor: { findFirst: mfaFactorFindFirst },
     employeeJoining: { findUnique: joiningFindUnique },
     employmentEvent: { findFirst: joinEventFindFirst },
-    tenant: { findUnique: async () => ({ timezone: "UTC" }) },
+    // Decision OWN-1: nobody here owns the company (`findFirst`), and there is no legacy owner record.
+    tenant: { findUnique: async () => ({ timezone: "UTC" }), findFirst: async () => null },
     // `userRoleFindMany` is where a test says which roles the user holds, in a nested shape (assignment + its
     // role + grants). loadAccess asks the database for them in two flat queries, so these two views of the same
     // data are derived from it — in the order loadAccess calls them.
@@ -49,6 +50,8 @@ vi.mock("../lib/prisma.js", () => {
         return heldNow.map((held, index) => ({ roleId: `role-${index}`, scopeEntityId: held.scopeEntityId, scopeBranchId: held.scopeBranchId, scopeDepartmentId: held.scopeDepartmentId }));
       },
     },
+    // Spec 78: nobody here has an individual override, so effective access is the role union (and no Allow adds MFA).
+    userPermissionOverride: { findMany: async () => [], findFirst: async () => null },
     roleGrant: {
       findMany: async () =>
         heldNow.flatMap((held, index) => (held.role.status === "active" ? held.role.grants.map((grant) => ({ roleId: `role-${index}`, ...grant })) : [])),

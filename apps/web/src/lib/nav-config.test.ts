@@ -14,6 +14,7 @@ function sessionWith(permissions: Partial<Record<PermissionKey, PermissionScope>
       role: Role.Hr,
       status: UserStatus.Active,
       tenantId: "tenant-1",
+      owner: false,
       employeeId: "emp-1",
       employeeName: "Person",
       employeeCode: "E-1",
@@ -46,6 +47,20 @@ describe("visibleNavGroups — gated on permissions, not the primary role (spec 
     expect(itemIds(sessionWith({ "employee:read": "self", "attendance:read": "all" }))).not.toContain("attendance-settings");
   });
 
+  it("spec 49: shift:manage no longer opens Attendance settings; Shifts & policies opens for shift:manage, or for those who read others' attendance or assign shifts", () => {
+    expect(itemIds(sessionWith({ "shift:manage": "all" }))).not.toContain("attendance-settings");
+    expect(itemIds(sessionWith({ "shift:manage": "all" }))).toContain("policies");
+    expect(itemIds(sessionWith({ "attendance:read": "team" }))).toContain("policies");
+    expect(itemIds(sessionWith({ "roster:assign": "department" }))).toContain("policies");
+    expect(itemIds(sessionWith({ "attendance:read": "self" }))).not.toContain("policies");
+  });
+
+  it("spec 49: the Roster has no sidebar item of its own any more — it lives under Shifts & policies", () => {
+    expect(itemIds(sessionWith({ "attendance:read": "team", "roster:assign": "all", "shift:manage": "all" }))).not.toContain("roster");
+    const nav = TENANT_NAV.flatMap((group) => group.items);
+    expect(nav.find((item) => item.id === "policies")).toMatchObject({ label: "Shifts & policies", href: "/attendance/policies", built: true });
+  });
+
   it("an Auditor (label employee): employee:read at all reaches the directory and the dashboard", () => {
     const session = sessionWith({ "employee:read": "all", "report:view": "all" }, { role: Role.Employee });
 
@@ -58,9 +73,19 @@ describe("visibleNavGroups — gated on permissions, not the primary role (spec 
   it("a plain Employee: Dashboard, their own notifications, My tasks (spec 46) and Settings (notifications + security), nothing else", () => {
     const session = sessionWith({ "employee:read": "self", "attendance:read": "self" });
 
-    expect(itemIds(session)).toEqual(["ess", "requests", "my-leave", "resignation", "notifications", "tasks", "personal-notifications"]);
+    expect(itemIds(session)).toEqual(["ess", "requests", "my-leave", "my-roster", "resignation", "notifications", "tasks", "my-profile", "personal-notifications"]);
     const dashboard = visibleNavGroups(TENANT_NAV, session).flatMap((group) => group.items).find((item) => item.id === "ess");
     expect(dashboard).toMatchObject({ label: "Dashboard", href: "/employee", icon: "layout-dashboard" });
+  });
+
+  it("My Profile sits in My Account just above Personal settings, for an ESS employee with a record only", () => {
+    const employee = sessionWith({ "employee:read": "self" });
+    const account = visibleNavGroups(TENANT_NAV, employee).find((group) => group.label === "My Account");
+    expect(account?.items.map((item) => item.id)).toEqual(["my-profile", "personal-notifications"]);
+    expect(account?.items[0]).toMatchObject({ label: "My Profile", href: "/employee/profile", icon: "circle-user-round", built: true });
+    expect(itemIds(sessionWith({ "employee:read": "self" }, { employeeId: null }))).not.toContain("my-profile");
+    expect(itemIds(sessionWith({ "employee:read": "all" }))).not.toContain("my-profile");
+    expect(itemIds(sessionWith({ "employee:read": "team" }, { role: Role.Manager }))).not.toContain("my-profile");
   });
 
   it("personal settings are open to every role, while administration needs a relevant grant", () => {
@@ -166,4 +191,25 @@ describe("nav items marked built have a page", () => {
       expect(routes).toContain(href.split("?")[0]);
     },
   );
+});
+
+describe("organization owner (decision OWN-1)", () => {
+  // What `/me` sends for the owner: every non-personal permission at `all`, and no employee identity.
+  const ownerPermissions: Partial<Record<PermissionKey, PermissionScope>> = {
+    "employee:read": "all", "employee:write": "all", "org:manage": "all", "settings:manage": "all", "role:manage": "all", "role:assign": "all",
+    "shift:manage": "all", "roster:assign": "all", "attendance:read": "all", "holiday:manage": "all", "resignation:manage": "all", "audit:read": "all",
+    "document:view": "all", "onboarding:manage": "all", "approval:configure": "all",
+  };
+  const owner = sessionWith(ownerPermissions, { role: Role.TenantAdmin, owner: true, employeeId: null, employeeName: null, employeeCode: null, name: "Rajiv Bansal" });
+
+  it("gets the administration screens and none of the personal employee ones", () => {
+    const ids = itemIds(owner);
+    for (const id of ["employees", "org", "settings"]) expect(ids).toContain(id);
+    for (const id of ["ess-staff", "my-leave", "my-roster", "resignation", "my-profile"]) expect(ids).not.toContain(id);
+  });
+
+  it("an HR Admin who is an employee keeps their personal employee screens", () => {
+    const ids = itemIds(sessionWith({ "employee:read": "all", "employee:write": "all", "roster:assign": "all" }, { role: Role.Hr }));
+    for (const id of ["my-leave", "my-roster", "resignation"]) expect(ids).toContain(id);
+  });
 });

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { calendarDate, optionalId, optionalText, REASON_MAX_LENGTH } from "./common.ts";
+import { calendarDate, optionalId, optionalPhone, optionalText, REASON_MAX_LENGTH } from "./common.ts";
 
 // Core HR employees. Mirrors the Prisma EmployeeStatus enum.
 export const EmployeeStatus = {
@@ -84,7 +84,7 @@ export const employeeInputSchema = z.object({
     .nullish()
     .transform((value) => (value ? value : null))
     .refine((value) => value === null || z.email().safeParse(value).success, { message: "Enter a valid email address" }),
-  phone: optionalText(30, "Phone must be 30 characters or fewer"),
+  phone: optionalPhone,
   joinedAt: isoDate,
   departmentId: optionalId,
   designationId: optionalId,
@@ -102,6 +102,13 @@ export type EmployeeFormInput = z.input<typeof employeeInputSchema>;
 
 export type EmployeeRef = { id: string; name: string };
 
+/**
+ * A reporting manager. `organizationOwner` (decision OWN-9) marks the organization owner kept as the reporting authority
+ * through an older tenant's legacy owner record: the owner is not an employee, so there is no profile to open, and
+ * `name` is the owner's login name.
+ */
+export type ManagerRef = EmployeeRef & { organizationOwner?: true };
+
 export type CostCentreRef = { id: string; code: string; name: string };
 
 export type EmployeeListItem = {
@@ -118,7 +125,7 @@ export type EmployeeListItem = {
   legalEntity: EmployeeRef;
   branch: EmployeeRef | null;
   costCentre: CostCentreRef | null;
-  manager: EmployeeRef | null;
+  manager: ManagerRef | null;
 };
 
 export type EmployeeListResponse = {

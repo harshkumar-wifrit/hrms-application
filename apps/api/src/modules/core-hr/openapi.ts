@@ -242,7 +242,14 @@ const employee = row({
   legalEntity: ref,
   branch: ref.nullable(),
   costCentre: z.object({ id: z.string(), code: z.string(), name: z.string() }).nullable(),
-  manager: ref.nullable(),
+  manager: ref
+    .extend({
+      organizationOwner: z
+        .literal(true)
+        .optional()
+        .describe("Employee detail only (decision OWN-9): the reporting authority is the organization owner, who is not an employee — there is no profile to open."),
+    })
+    .nullable(),
 });
 
 describeRoute({
@@ -504,6 +511,7 @@ const employeeDetail = employee.extend({
   }),
   canEdit: z.object({
     core: z.boolean(),
+    notice: z.boolean(),
     personal: z.boolean(),
     education: z.boolean(),
     emergencyContacts: z.boolean(),
@@ -560,7 +568,7 @@ describeRoute({
   path: "/api/core-hr/employees/:id/personal",
   operationId: "employees.updatePersonal",
   summary: "Save the personal section",
-  description: `Date of birth, gender, personal email, marital status, nationality and the two structured addresses. ${duplicateNote} ${sectionNote}`,
+  description: `Date of birth, gender, personal email, marital status, nationality and the two structured addresses. Optional \`phone\` is the mobile number (for example \`+91 98450 12345\` or \`+44 20 7946 0958\`): left out, it is unchanged; sent blank, it is cleared. ${duplicateNote} ${sectionNote}`,
   tag: "employees",
   guard: writeGuard,
   request: { params: id, body: employeePersonalInputSchema },
