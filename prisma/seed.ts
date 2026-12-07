@@ -302,16 +302,34 @@ async function seedOwner(tenantId: string) {
   await prisma.tenant.update({ where: { id: tenantId }, data: { ownerUserId: owner.id } });
 }
 
-/** The demo company's one shift (spec 49): an identity plus its first version. Idempotent; a seeded shift is never edited. */
+/**
+ * The demo company's one shift (spec 49): an identity plus its first version. Idempotent; a seeded shift is never edited.
+ * Written as `hrms_app` inside one transaction that first sets `app.tenant_id` (what `tenantTransaction` does), because
+ * the platform role only reads the shift tables (migration 20261208100000); row-level security checks every row.
+ */
 async function seedShift(tenantId: string) {
-  const shift = await prisma.shift.upsert({
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) throw new Error("DATABASE_URL (the hrms_app connection) must be set to seed the demo shift");
+  const appPrisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+  try {
+    await appPrisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+      await seedShiftRows(tx, tenantId);
+    });
+  } finally {
+    await appPrisma.$disconnect();
+  }
+}
+
+async function seedShiftRows(db: Pick<PrismaClient, "shift" | "shiftVersion">, tenantId: string) {
+  const shift = await db.shift.upsert({
     where: { tenantId_name: { tenantId, name: "General" } },
     update: {},
     create: { tenantId, code: "GENERAL", name: "General", kind: "fixed", createdBy: "seed" },
   });
-  const existing = await prisma.shiftVersion.count({ where: { tenantId, shiftId: shift.id } });
+  const existing = await db.shiftVersion.count({ where: { tenantId, shiftId: shift.id } });
   if (existing === 0) {
-    await prisma.shiftVersion.create({
+    await db.shiftVersion.create({
       data: {
         tenantId,
         shiftId: shift.id,
