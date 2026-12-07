@@ -723,10 +723,13 @@ describe("AU-14 the worker loop and /health/worker", () => {
     } finally {
       await runner.stop();
     }
+    // Stopped means stopped: the tick that `start()` began has finished too, so nothing writes a heartbeat afterwards.
+    await ownerPrisma.workerHeartbeat.deleteMany({ where: { workerId: "w-loop" } });
     // Stopped: later work stays queued.
     const later = await newJob({ type: "itest.count", payload: { i: 2 } });
     await sleep(100);
     expect((await ownerPrisma.job.findUniqueOrThrow({ where: { id: later.id } })).status).toBe("queued");
+    expect(await ownerPrisma.workerHeartbeat.count({ where: { workerId: "w-loop" } })).toBe(0);
   });
 
   it("reports 503 when no worker has ticked, and 200 with the queue depth once one has", async () => {
