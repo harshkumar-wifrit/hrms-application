@@ -127,6 +127,12 @@ describeRoute({
   errors: [429],
 });
 
+// The schemas below are the production policy. The development-only relaxed policy is described in words, not schema.
+const PASSWORD_POLICY_NOTE =
+  " Password policy (production): 12 to 72 bytes, not the person's email or name, not one repeated character, not a common " +
+  "password and not in a known breach — e.g. `correct horse battery staple`. Local development only: with " +
+  "`AUTH_RELAXED_PASSWORD_POLICY=true` (refused in production and against a non-local database) any 4 to 72 bytes is accepted, e.g. `test`.";
+
 describeRoute({
   method: "post",
   path: "/api/auth/reset-password",
@@ -135,7 +141,8 @@ describeRoute({
   description:
     "The link is single use. Sets the password, ends every session of the account, clears any lock, audits `auth.password_reset` and " +
     "notifies the person and HR. A weak or breached password is refused (400 on `password`) without spending the link. " +
-    "An unknown, used or expired link is 400 on `token`.",
+    "An unknown, used or expired link is 400 on `token`." +
+    PASSWORD_POLICY_NOTE,
   tag: "auth",
   guard: { kind: "public" },
   request: { body: resetPasswordSchema },
@@ -150,7 +157,8 @@ describeRoute({
   summary: "Choose a password from an invite link",
   description:
     "The link is single use and valid 7 days. Sets the first password and changes the account from `invited` to `active`; " +
-    "the person then signs in as usual. Same refusals as reset-password.",
+    "the person then signs in as usual. Same refusals as reset-password." +
+    PASSWORD_POLICY_NOTE,
   tag: "auth",
   guard: { kind: "public" },
   request: { body: acceptInviteSchema },
@@ -165,7 +173,8 @@ describeRoute({
   summary: "Change your own password",
   description:
     "Needs the current password (a wrong one is 400 on `currentPassword`, not 401). Signs out every OTHER device and keeps this one. " +
-    "Rate limited to five tries per user.",
+    "Rate limited to five tries per user." +
+    PASSWORD_POLICY_NOTE,
   tag: "auth",
   guard: { kind: "session" },
   request: { body: changePasswordSchema },

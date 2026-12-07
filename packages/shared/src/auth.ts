@@ -27,10 +27,30 @@ const byteLength = (value: string): number => {
   return bytes;
 };
 
-export const newPasswordSchema = z
-  .string()
-  .min(PASSWORD_MIN_LENGTH, `Use at least ${PASSWORD_MIN_LENGTH} characters`)
-  .refine((value) => byteLength(value) <= PASSWORD_MAX_BYTES, `Use at most ${PASSWORD_MAX_BYTES} bytes (about ${PASSWORD_MAX_BYTES} letters)`);
+const buildNewPasswordSchema = (minLength: number) =>
+  z
+    .string()
+    .min(minLength, `Use at least ${minLength} characters`)
+    .refine((value) => byteLength(value) <= PASSWORD_MAX_BYTES, `Use at most ${PASSWORD_MAX_BYTES} bytes (about ${PASSWORD_MAX_BYTES} letters)`);
+
+/** The production rule. Unchanged by the relaxed development policy below. */
+export const newPasswordSchema = buildNewPasswordSchema(PASSWORD_MIN_LENGTH);
+
+/**
+ * `strict` is the PLT-002 policy above and the only one production ever uses. `relaxed` exists for local development
+ * and tests (`AUTH_RELAXED_PASSWORD_POLICY=true`, refused by the API in production and against a non-local database):
+ * at least 4 characters, the same 72-byte cap, and none of the extra checks (own name, repeated character, common or
+ * breached password). It changes only what a NEW password must be; hashing, sign-in and everything else are the same.
+ */
+export type PasswordPolicyMode = "strict" | "relaxed";
+export const RELAXED_PASSWORD_MIN_LENGTH = 4;
+
+const relaxedNewPasswordSchema = buildNewPasswordSchema(RELAXED_PASSWORD_MIN_LENGTH);
+
+export const passwordMinLength = (mode: PasswordPolicyMode): number =>
+  mode === "relaxed" ? RELAXED_PASSWORD_MIN_LENGTH : PASSWORD_MIN_LENGTH;
+
+export const newPasswordSchemaFor = (mode: PasswordPolicyMode) => (mode === "relaxed" ? relaxedNewPasswordSchema : newPasswordSchema);
 
 // Passwords that meet the length rule and are still among the first things anyone tries. Compared after
 // lower-casing and removing everything but letters and digits, so "Pass-word 1234" is caught as well. The
@@ -92,16 +112,28 @@ export const forgotPasswordSchema = z.object({
 });
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
 
-export const resetPasswordSchema = z.object({ token: linkTokenSchema, password: newPasswordSchema });
+// The three bodies that set a password, for one policy. The exported constants are the strict (production) ones.
+export const passwordRequestSchemas = (mode: PasswordPolicyMode) => {
+  const password = newPasswordSchemaFor(mode);
+  return {
+    resetPassword: z.object({ token: linkTokenSchema, password }),
+    acceptInvite: z.object({ token: linkTokenSchema, password }),
+    changePassword: z.object({
+      currentPassword: z.string().min(1, "Enter your current password").max(1000),
+      newPassword: password,
+    }),
+  };
+};
+
+const strictPasswordRequests = passwordRequestSchemas("strict");
+
+export const resetPasswordSchema = strictPasswordRequests.resetPassword;
 export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
 
-export const acceptInviteSchema = z.object({ token: linkTokenSchema, password: newPasswordSchema });
+export const acceptInviteSchema = strictPasswordRequests.acceptInvite;
 export type AcceptInviteInput = z.infer<typeof acceptInviteSchema>;
 
-export const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1, "Enter your current password").max(1000),
-  newPassword: newPasswordSchema,
-});
+export const changePasswordSchema = strictPasswordRequests.changePassword;
 export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
 
 // ─── Sessions ────────────────────────────────────────────────────────────────────────────────

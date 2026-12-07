@@ -21,16 +21,8 @@ import {
   mfaVerifyIpRateLimit,
   mfaVerifyUserRateLimit,
 } from "../../middleware/rate-limit.js";
-import {
-  acceptInviteSchema,
-  changePasswordSchema,
-  forgotPasswordSchema,
-  loginSchema,
-  mfaConfirmSchema,
-  mfaProofSchema,
-  mfaVerifySchema,
-  resetPasswordSchema,
-} from "./schema.js";
+import { passwordRequests } from "../../lib/auth/password-check.js";
+import { forgotPasswordSchema, loginSchema, mfaConfirmSchema, mfaProofSchema, mfaVerifySchema } from "./schema.js";
 import * as mfaService from "./mfa-service.js";
 import * as authService from "./service.js";
 
@@ -106,21 +98,21 @@ authRouter.post("/forgot-password", forgotPasswordIpRateLimit, forgotPasswordEma
 });
 
 authRouter.post("/reset-password", linkTokenIpRateLimit, async (req, res) => {
-  await authService.resetPassword(parseBody(resetPasswordSchema, req.body));
+  await authService.resetPassword(parseBody(passwordRequests.resetPassword, req.body));
   // Every session of the account was just revoked; any cookies this browser holds are dead.
   clearAuthCookies(res);
   res.status(200).json({ ok: true });
 });
 
 authRouter.post("/accept-invite", linkTokenIpRateLimit, async (req, res) => {
-  await authService.acceptInvite(parseBody(acceptInviteSchema, req.body));
+  await authService.acceptInvite(parseBody(passwordRequests.acceptInvite, req.body));
   res.status(200).json({ ok: true });
 });
 
 // The signed-in user's own security (spec 31).
 
 authRouter.post("/change-password", requireAuth, changePasswordRateLimit, async (req, res) => {
-  await authService.changePassword(req.auth!, parseBody(changePasswordSchema, req.body), refreshCookie(req));
+  await authService.changePassword(req.auth!, parseBody(passwordRequests.changePassword, req.body), refreshCookie(req));
   res.status(200).json({ ok: true });
 });
 
