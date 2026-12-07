@@ -8,6 +8,8 @@ import { tenantPrisma, tenantTransaction } from "../../lib/tenant-scope.js";
 import { describeScopes } from "./role-labels.js";
 import { revokeRole, type RoleContext } from "./role-service.js";
 import { displayName } from "./user-service.js";
+import type { RevalidationReport } from "./override-revalidation.js";
+import { listOverrideReviewItems } from "./user-permission-service.js";
 
 type ReviewContext = { tenantId: string; actorUserId: string };
 
@@ -20,9 +22,11 @@ const USER_SELECT = { id: true, name: true, email: true, employee: { select: { n
  * Every role assignment, held by a login that can still sign in, whose role is active and gives at least one
  * sensitive permission (PRD §7 rule 7). One row per assignment, not per person: the same person holding two
  * such roles appears twice, because Confirm and Revoke act on one assignment. Rows with the oldest
- * confirmation (or none) come first, so the page opens on what most needs a look.
+ * confirmation (or none) come first, so the page opens on what most needs a look. `overrides` lists the active
+ * individual permission overrides to review alongside them (spec 78 §13).
  */
 export const listAccessReview = async (): Promise<AccessReviewResponse> => {
+  const overrides = await listOverrideReviewItems();
   const assignments = await tenantPrisma.userRole.findMany({
     where: { role: { status: "active" }, user: { status: { not: "disabled" } } },
     select: {
@@ -48,7 +52,7 @@ export const listAccessReview = async (): Promise<AccessReviewResponse> => {
         .sort(),
     }))
     .filter(({ permissions }) => permissions.length > 0);
-  if (sensitive.length === 0) return { items: [] };
+  if (sensitive.length === 0) return { items: [], overrides };
 
   const rows = sensitive.map(({ row }) => row);
   const grantorIds = [...new Set(rows.map((row) => row.grantedBy).filter((id) => id !== "system"))];
@@ -97,6 +101,7 @@ export const listAccessReview = async (): Promise<AccessReviewResponse> => {
         a.userName.localeCompare(b.userName, undefined, { sensitivity: "base" }) ||
         a.roleName.localeCompare(b.roleName),
     ),
+    overrides,
   };
 };
 
@@ -133,8 +138,8 @@ export const confirmAccess = async (userRoleId: string, input: ConfirmAccessInpu
 };
 
 /** Removes the assignment from the review page: the same revoke as on the Users tab, with the same rules and audit row. */
-export const revokeAccess = async (userRoleId: string, input: RevokeRoleInput, ctx: RoleContext): Promise<void> => {
+export const revokeAccess = async (userRoleId: string, input: RevokeRoleInput, ctx: RoleContext, report?: RevalidationReport): Promise<void> => {
   const assignment = await tenantPrisma.userRole.findUnique({ where: { id: userRoleId }, select: { userId: true } });
   if (!assignment) throw new AppError(404, "NOT_FOUND", "Role assignment not found");
-  await revokeRole(assignment.userId, userRoleId, input, ctx);
+  await revokeRole(assignment.userId, userRoleId, input, ctx, report);
 };

@@ -311,6 +311,11 @@ export const submitProfileChange = async (input: ProfileChangeInput, ctx: SelfSe
 export const updateMyPhone = async (input: SelfServicePhoneInput, ctx: SelfServiceContext): Promise<void> => {
   const employeeId = requireEmployee(ctx);
   await tenantTransaction(async (tx) => {
+    // The mobile number is part of the personal section, so the same `employee:write` reach that edits the rest of it
+    // decides it. Being this employee is not enough: a role whose personal write is `none` keeps the number read-only.
+    if (!(await canReachEmployee(tx, ctx.access, "employee:write", employeeId))) {
+      throw new AppError(403, "FORBIDDEN", "You do not have permission to change your mobile number");
+    }
     const employee = await tx.employee.findUnique({ where: { id: employeeId }, select: { phone: true } });
     if (!employee) throw notFound();
     if (employee.phone === input.phone) return;

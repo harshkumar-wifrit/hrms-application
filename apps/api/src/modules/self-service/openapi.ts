@@ -31,7 +31,7 @@ describeRoute({
   path: "/api/self-service/phone",
   operationId: "selfService.updateMyPhone",
   summary: "Update my phone number",
-  description: "Saves only the caller's own phone number immediately. Duplicate numbers require an acknowledgement and reason; the change is audited.",
+  description: "Saves only the caller's own mobile number immediately, for example `+91 98450 12345` or `+44 20 7946 0958`; blank clears it. It needs the same personal write permission (`employee:write`) that edits the rest of the personal section, reaching the caller's own record: without it the answer is a 403, and the number stays as it is. A number with fewer than 7 or more than 15 digits, or with letters, is a 400. Duplicate numbers require an acknowledgement and reason; the change is audited.",
   tag: "self-service",
   guard: sessionGuard,
   request: { body: selfServicePhoneSchema },

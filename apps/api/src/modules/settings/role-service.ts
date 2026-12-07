@@ -1,3 +1,4 @@
+import { assertMayAdministerUserRoles } from "../../lib/access/target-protection.js";
 import {
   type AssignRoleInput,
   type CloneRoleInput,
@@ -30,6 +31,7 @@ import {
 import { ROLE_TEMPLATE_CODES } from "../../lib/access/role-templates.js";
 import { isMfaMandatoryRole } from "../../lib/mfa/mandatory-roles.js";
 import { tenantPrisma, tenantTransaction } from "../../lib/tenant-scope.js";
+import { beginOverrideRevalidation, finishOverrideRevalidation, type RevalidationReport } from "./override-revalidation.js";
 
 /**
  * Who is acting, in which tenant. What the actor may do in role administration is not carried here: every write
@@ -181,7 +183,7 @@ export const toUserRoleItem = (row: UserRoleRow): UserRoleItem => ({
  * (404 — another tenant's id is simply not found), then the target (400), then segregation of duties across
  * everything the user would hold (409), which rolls the assignment back.
  */
-export const assignRole = async (userId: string, input: AssignRoleInput, ctx: RoleContext): Promise<UserRoleItem> => {
+export const assignRole = async (userId: string, input: AssignRoleInput, ctx: RoleContext, report?: RevalidationReport): Promise<UserRoleItem> => {
   if (userId === ctx.actorUserId) throw new AppError(409, "CONFLICT", SELF_ASSIGNMENT_MESSAGE);
 
   try {
@@ -199,6 +201,9 @@ export const assignRole = async (userId: string, input: AssignRoleInput, ctx: Ro
       if (!role) throw roleNotFound();
       if (role.status !== "active") throw fieldError("roleId", "That role is inactive");
       assertMayAdministerRole(authority, role.grants);
+      // PLT-004: the role being given is not the only thing at stake: a protected administrator's roles change only with
+      // authority over them.
+      await assertMayAdministerUserRoles(tx, authority, userId, "change the roles of");
 
       const targets = [
         ["scopeEntityId", input.scopeEntityId],
@@ -234,6 +239,8 @@ export const assignRole = async (userId: string, input: AssignRoleInput, ctx: Ro
       });
       if (duplicate) throw new AppError(409, "CONFLICT", "This user already holds that role with the same scope");
 
+      // Spec 78 §10: the user's individual overrides are revalidated against the new role set, in this transaction.
+      const revalidation = await beginOverrideRevalidation(tx, ctx.tenantId, [userId]);
       const created = await tx.userRole.create({
         data: {
           tenantId: ctx.tenantId,
@@ -249,6 +256,8 @@ export const assignRole = async (userId: string, input: AssignRoleInput, ctx: Ro
 
       // After the write, so the check sees the union the user would really hold; a conflict rolls it back.
       await assertUsersConflictFree(tx, [userId]);
+      const revoked = await finishOverrideRevalidation(tx, revalidation, "a role was assigned", ctx.actorUserId);
+      if (report) report.revokedOverrides = revoked;
 
       const diff: AuditDiff = { role: { from: null, to: role.code } };
       if (field && id) diff[field] = { from: null, to: id };
@@ -284,7 +293,13 @@ export const assignRole = async (userId: string, input: AssignRoleInput, ctx: Ro
  * Takes a role away from a user, effective on their next request. Refused for yourself, like `assignRole`,
  * and for the last Super Admin of the company.
  */
-export const revokeRole = async (userId: string, userRoleId: string, input: RevokeRoleInput, ctx: RoleContext): Promise<void> => {
+export const revokeRole = async (
+  userId: string,
+  userRoleId: string,
+  input: RevokeRoleInput,
+  ctx: RoleContext,
+  report?: RevalidationReport,
+): Promise<void> => {
   if (userId === ctx.actorUserId) throw new AppError(409, "CONFLICT", SELF_ASSIGNMENT_MESSAGE);
 
   await tenantTransaction(async (tx) => {
@@ -297,10 +312,14 @@ export const revokeRole = async (userId: string, userRoleId: string, input: Revo
     });
     if (!current) throw new AppError(404, "NOT_FOUND", "Role assignment not found");
     assertMayAdministerRole(authority, current.role.grants);
+    await assertMayAdministerUserRoles(tx, authority, userId, "change the roles of");
 
     if (current.role.code === SUPER_ADMIN_ROLE_CODE) await assertNotLastSuperAdmin(tx, userId);
 
+    const revalidation = await beginOverrideRevalidation(tx, ctx.tenantId, [userId]);
     await tx.userRole.delete({ where: { id: userRoleId } });
+    const revoked = await finishOverrideRevalidation(tx, revalidation, "a role was removed", ctx.actorUserId);
+    if (report) report.revokedOverrides = revoked;
 
     const diff: AuditDiff = { role: { from: current.role.code, to: null } };
     for (const [field, value] of [
@@ -418,7 +437,7 @@ export const cloneRole = async (roleId: string, input: CloneRoleInput, ctx: Role
  * limit set (their assignment would silently stop giving them that permission). After the writes, every
  * holder's union of roles is checked for a conflict; one rolls the whole edit back.
  */
-export const updateRoleGrants = async (roleId: string, input: UpdateRoleGrantsInput, ctx: RoleContext): Promise<TenantRole> => {
+export const updateRoleGrants = async (roleId: string, input: UpdateRoleGrantsInput, ctx: RoleContext, report?: RevalidationReport): Promise<TenantRole> => {
   return tenantTransaction(async (tx) => {
     await lockRoleAdministration(tx, ctx.tenantId);
     assertMayManageRoles(await resolveRoleAdminAuthority(tx, ctx.actorUserId));
@@ -479,6 +498,7 @@ export const updateRoleGrants = async (roleId: string, input: UpdateRoleGrantsIn
       }
     }
 
+    const revalidation = await beginOverrideRevalidation(tx, ctx.tenantId, holders);
     for (const { permission, scope } of changes) {
       const current = existing.get(permission);
       if (scope === "none") {
@@ -492,6 +512,8 @@ export const updateRoleGrants = async (roleId: string, input: UpdateRoleGrantsIn
 
     // A holder's other roles may already carry the other half of a pair; only an active role counts.
     if (role.status === "active") await assertUsersConflictFree(tx, holders, { named: true });
+    const revoked = await finishOverrideRevalidation(tx, revalidation, `a change to the permissions of the role ${role.name}`, ctx.actorUserId);
+    if (report) report.revokedOverrides = revoked;
 
     await writeAudit(tx, {
       tenantId: ctx.tenantId,

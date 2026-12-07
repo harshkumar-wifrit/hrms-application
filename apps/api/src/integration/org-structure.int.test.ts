@@ -98,7 +98,9 @@ describe("PLT-001 / HRO-001 organization structure", () => {
     ownerPrisma.auditLog.findMany({ where: { recordId }, orderBy: { createdAt: "asc" } });
 
   // ── PLT-001: tenant creation ───────────────────────────────────────────────────────────────────
-  it("PLT-001 a new tenant starts with one legal entity named after it, and its first admin belongs to it", async () => {
+  // Decision OWN-1 changed the second half: the first admin is the organization OWNER, a login with no employee record, so
+  // the tenant starts with its legal entity and no employees (it used to create an ADMIN-0001 employee in that entity).
+  it("PLT-001 a new tenant starts with one legal entity named after it, and its first admin is the owner, not an employee", async () => {
     const platform = createClient(server.baseUrl, tokenFor(await createPlatformAdmin()));
     const slug = `org-${rand()}`;
     const response = await platform.post<{ tenant: { id: string; name: string } }>("/api/tenants", {
@@ -116,9 +118,9 @@ describe("PLT-001 / HRO-001 organization structure", () => {
     const entities = await ownerPrisma.legalEntity.findMany({ where: { tenantId } });
     expect(entities).toHaveLength(1);
     expect(entities[0]).toMatchObject({ name: `Fresh Company ${slug}`, fiscalYearStartMonth: 4, status: "active" });
-    const employees = await ownerPrisma.employee.findMany({ where: { tenantId } });
-    expect(employees).toHaveLength(1);
-    expect(employees[0]!.legalEntityId).toBe(entities[0]!.id);
+    expect(await ownerPrisma.employee.count({ where: { tenantId } })).toBe(0);
+    const tenant = await ownerPrisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { ownerUserId: true } });
+    expect(await ownerPrisma.user.findUniqueOrThrow({ where: { id: tenant.ownerUserId! } })).toMatchObject({ tenantId, name: "First Admin", employeeId: null });
   });
 
   // ── create, duplicates ─────────────────────────────────────────────────────────────────────────

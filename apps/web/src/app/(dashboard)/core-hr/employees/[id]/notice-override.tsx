@@ -6,17 +6,54 @@ import { apiClient, ApiError } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
-export function NoticeOverride({ employeeId, editable }: { employeeId: string; editable: boolean }) {
-  const [duration, setDuration] = useState<{ length: number; unit: "days" | "months" } | null>(null);
+type Duration = { length: number; unit: "days" | "months" };
+
+/** Who sees what: the employee reads their own term; HR with `employee:write` on someone else edits it. */
+export function NoticeOverride({ employeeId, editable, isSelf }: { employeeId: string; editable: boolean; isSelf: boolean }) {
+  if (isSelf) return <MyNoticeTerm />;
+  if (!editable) return null;
+  return <NoticeOverrideEditor employeeId={employeeId} />;
+}
+
+const formatDuration = (duration: Duration | null): string => {
+  if (!duration) return "Not configured";
+  const unit = duration.unit === "days" ? (duration.length === 1 ? "day" : "days") : (duration.length === 1 ? "month" : "months");
+  return `${duration.length} ${unit}`;
+};
+
+/** Read-only: the applicable term, the company default, whether an override applies, and where the term comes from. */
+function MyNoticeTerm() {
+  const [term, setTerm] = useState<{ duration: Duration | null; source: "contract" | "policy" | null; policyVersion: number | null;
+    companyDefault: Duration | null; override: Duration | null } | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    apiClient<{ item: NonNullable<typeof term> }>("/api/resignations/mine/notice-term")
+      .then(({ item }) => setTerm(item))
+      .catch(() => setFailed(true));
+  }, []);
+  if (failed) return null;
+  const source = !term ? "" : term.source === "contract" ? "Employee-specific contract override"
+    : term.source === "policy" ? `Company policy${term.policyVersion ? ` (version ${term.policyVersion})` : ""}` : "Not configured";
+  return <Card><CardHeader><CardTitle>Contract notice period</CardTitle></CardHeader><CardContent>
+    {!term ? <p className="text-sm">Loading notice term…</p> : <dl className="grid gap-2 text-sm sm:grid-cols-2">
+      <div><dt className="text-muted-foreground">Applicable notice</dt><dd className="font-medium">{formatDuration(term.duration)}</dd></div>
+      <div><dt className="text-muted-foreground">Company default</dt><dd>{formatDuration(term.companyDefault)}</dd></div>
+      <div><dt className="text-muted-foreground">Employee-specific override</dt><dd>{term.override ? "Yes" : "No"}</dd></div>
+      <div><dt className="text-muted-foreground">Source</dt><dd>{source}</dd></div>
+      <p className="text-xs text-muted-foreground sm:col-span-2">Set by HR. You can view this term but cannot change it.</p>
+    </dl>}
+  </CardContent></Card>;
+}
+
+function NoticeOverrideEditor({ employeeId }: { employeeId: string }) {
+  const [duration, setDuration] = useState<Duration | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (!editable) return;
-    apiClient<{ item: { duration: typeof duration } }>(`/api/resignations/employees/${employeeId}/notice-override`)
+    apiClient<{ item: { duration: Duration | null } }>(`/api/resignations/employees/${employeeId}/notice-override`)
       .then(({ item }) => { setDuration(item.duration); setLoaded(true); })
       .catch(() => setLoaded(true));
-  }, [employeeId, editable]);
-  if (!editable) return null;
+  }, [employeeId]);
   const save = async () => {
     setBusy(true);
     try { await apiClient(`/api/resignations/employees/${employeeId}/notice-override`, { method: "PUT", body: { duration } });

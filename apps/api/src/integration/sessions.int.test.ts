@@ -257,6 +257,27 @@ describe("PLT-002 / PLT-003 session gates", () => {
       expect(platformResponse.status, platformResponse.text).toBe(200);
       expect(platformResponse.body.user.permissions).toEqual({});
     });
+
+    it("is never cached: no-store on every answer, and a revalidation is answered in full, not 304", async () => {
+      const tenantUser = createClient(server.baseUrl, tokenFor(admin));
+      const first = await tenantUser.get("/api/auth/me");
+      expect(first.status, first.text).toBe(200);
+      expect(first.headers.get("cache-control")).toBe("no-store");
+
+      // A browser that still held another account's copy would revalidate with its ETag; it must get a full answer.
+      const platform = createClient(server.baseUrl, tokenFor(await createPlatformAdmin()));
+      const etag = first.headers.get("etag");
+      const revalidated = await platform.get("/api/auth/me", etag ? { headers: { "if-none-match": etag } } : {});
+      expect(revalidated.status).toBe(200);
+      expect(revalidated.headers.get("cache-control")).toBe("no-store");
+
+      // The refusal and the session-changing answers carry it too.
+      const refused = await anonymous.get("/api/auth/me");
+      expect(refused.status).toBe(401);
+      expect(refused.headers.get("cache-control")).toBe("no-store");
+      const signedOut = await anonymous.post("/api/auth/logout");
+      expect(signedOut.headers.get("cache-control")).toBe("no-store");
+    });
   });
 
   describe("tokens", () => {

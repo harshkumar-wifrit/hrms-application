@@ -1,3 +1,4 @@
+import { assertMayChangeEmployeeAccount } from "../../lib/access/target-protection.js";
 import { openJoiningIfFuture } from "../onboarding/joining-service.js";
 import {
   EmployeeStatus,
@@ -14,13 +15,14 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { writeAudit, type AuditDiff } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
 import type { Access } from "../../lib/access/rbac.js";
-import { coversPlacement, resolveVisibleEmployeeIds } from "../../lib/access/scope.js";
+import { coversPlacement, ownRecordRefusal, resolveVisibleEmployeeIds } from "../../lib/access/scope.js";
 import { tenantPrisma, tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { issueEmployeeCode, previewEmployeeCode, resolveCodeFormat, type CodeScope } from "./employee-code.js";
 import { checkContactDuplicates, type AcknowledgedDuplicates } from "./employee-duplicates.js";
 import { recordJoin } from "./employment-join.js";
 import { lockOrgUnit } from "./org-structure-service.js";
 import { csvLine } from "./import-csv.js";
+import { assertInWorkforce, workforceWhere } from "../../lib/access/ownership.js";
 
 /** `access` is the actor's resolved roles: a scoped writer (HR Executive, one department) may only touch their scope. */
 export type MutationContext = { tenantId: string; actorUserId: string; access: Access; source?: "import" };
@@ -117,6 +119,7 @@ export const buildEmployeeOrderBy = (
 
 export const listEmployees = async (query: EmployeeListQuery, ctx: ReadContext): Promise<EmployeeListResponse> => {
   const visibleIds = await visibleEmployeeIds(ctx);
+  // Decision OWN-1: `visibleIds` already leaves out the owner's legacy record (resolveVisibleEmployeeIds).
   const where = buildEmployeeWhere(query, visibleIds);
 
   const [rows, total] = await Promise.all([
@@ -139,6 +142,7 @@ export const exportEmployeesCsv = async (
   ctx: ReadContext & { tenantId: string; actorUserId: string },
 ): Promise<{ csv: string; rowCount: number }> => {
   const visibleIds = await visibleEmployeeIds(ctx);
+  // Decision OWN-1: `visibleIds` already leaves out the owner's legacy record (resolveVisibleEmployeeIds).
   const where = buildEmployeeWhere(query, visibleIds);
   const rows = await tenantPrisma.employee.findMany({
     where,
@@ -183,6 +187,9 @@ export const exportEmployeesCsv = async (
 export const getEmployee = async (id: string, ctx: ReadContext): Promise<EmployeeListItem> => {
   const visibleIds = await visibleEmployeeIds(ctx);
   if (visibleIds && !visibleIds.includes(id)) throw notFound();
+  // Decision OWN-1: the owner's legacy record is 404 for everyone, HR's company-wide reach included. Every section of the
+  // record (personal, bank, statutory, documents, history, audit) is read after this check.
+  await assertInWorkforce(tenantPrisma, id);
 
   const row = await tenantPrisma.employee.findUnique({ where: { id }, include: EMPLOYEE_INCLUDE });
   if (!row) throw notFound();
@@ -219,6 +226,7 @@ export const searchManagerOptions = async (q: string): Promise<ManagerOption[]> 
   const term = q.trim();
   return tenantPrisma.employee.findMany({
     where: {
+      ...(await workforceWhere(tenantPrisma)),
       status: EmployeeStatus.Active,
       ...(term
         ? {
@@ -282,7 +290,10 @@ const EDITABLE_FIELDS = [
  */
 const HISTORY_FIELDS = ["legalEntityId", "branchId", "departmentId", "designationId", "managerId", "status"] as const satisfies readonly (keyof EmployeeInput)[];
 
-const HISTORY_FIELD_MESSAGE = "Job details change with an effective date: use “Change job details” on the Job tab.";
+/** The official employment fields. Nobody may change their own (see `ownRecordRefusal`). */
+const OWN_OFFICIAL_FIELDS = ["code", "joinedAt", "status", ...HISTORY_FIELDS, "costCentreId"] as const satisfies readonly (keyof EmployeeInput)[];
+
+const HISTORY_FIELD_MESSAGE ="Job details change with an effective date: use “Change job details” on the Job tab.";
 
 /** The stored fields a save can change — the input without its duplicate acknowledgement, and with a resolved code. */
 export type EmployeeValues = Omit<EmployeeInput, "acknowledgeDuplicate" | "duplicateReason" | "code"> & { code: string };
@@ -564,12 +575,17 @@ export const updateEmployee = async (
         // tenantPrisma adds tenantId to this lookup, so another tenant's id resolves to null → 404.
         const current = await tx.employee.findUnique({ where: { id }, include: EMPLOYEE_INCLUDE });
         if (!current) throw notFound();
+        // PLT-004: a protected administrator's record is changed only by someone with authority over them.
+        await assertMayChangeEmployeeAccount(tx, ctx, id);
 
         // An empty code keeps the stored one.
         const next: EmployeeValues = { ...withoutAcknowledgement(input), code: input.code ?? current.code };
         const diff = diffEmployee(snapshotOf(current), next);
         // Nothing changed: no write, no audit row.
         if (Object.keys(diff).length === 0) return toItem(current);
+        // Own official record (job, cost centre, joining date, code, status): refused for one's own row, whatever the
+        // grant reaches. Name and contact details on one's own row are unchanged by this rule.
+        if (ctx.access.employeeId === id && OWN_OFFICIAL_FIELDS.some((field) => diff[field])) throw ownRecordRefusal();
 
         // The job fields and the status are the projection of the employment history (spec 35): they change only
         // through an effective-dated event, never by editing the record.

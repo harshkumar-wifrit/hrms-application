@@ -23,14 +23,17 @@ export function SidebarContent({
   session: Session;
   onNavigate?: () => void;
 }) {
-  const displayName = session.user.employeeName ?? session.user.email;
+  // `name` is the employee's name, else the login's own (the organization owner is not an employee), else the email.
+  const displayName = session.user.name || session.user.email;
+  // Decision OWN-1: the owner is the company's Super Admin; the label says so instead of an employee code.
+  const roleLabel = session.user.owner ? "Super Admin · Organization owner" : ROLE_LABELS[session.user.role];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-col gap-0.5 border-b px-4 py-3">
         <p className="truncate text-sm font-medium text-sidebar-foreground">{displayName}</p>
         <p className="truncate text-xs text-muted-foreground">
-          {ROLE_LABELS[session.user.role]}
+          {roleLabel}
           {session.user.employeeCode ? ` · ${session.user.employeeCode}` : ""}
         </p>
       </div>

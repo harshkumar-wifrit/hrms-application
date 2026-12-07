@@ -43,6 +43,15 @@ vi.mock("../../lib/tenant-scope.js", () => ({
   tenantTransaction: (callback: (client: unknown) => unknown, options?: unknown) => tenantPrismaMock.$transaction(callback, options),
 }));
 vi.mock("../../lib/audit.js", () => ({ writeAudit: writeAuditMock }));
+vi.mock("../../lib/access/ownership.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  // Decision OWN-1: no owner and no legacy owner record in these tests.
+  isOrganizationOwner: async () => false,
+  outsideWorkforceIds: async () => [],
+  workforceWhere: async () => ({}),
+  isInWorkforce: async () => true,
+  assertInWorkforce: async () => undefined,
+}));
 // Only the lookup is faked; `coversPlacement` is the real one, so a scoped writer is judged by the real rule.
 vi.mock("../../lib/access/scope.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/access/scope.js")>()),

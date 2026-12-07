@@ -462,13 +462,18 @@ export const getSession = async (auth: AccessTokenPayload) => {
   let permissions: ReturnType<typeof permissionsOf> = {};
   let mfaState: MfaState;
   let joining: SessionJoining | undefined;
+  // Decision OWN-1: the organization owner is not an employee — the session carries no employee record, code or joining
+  // state for them, so no self-service screen is offered (the API refuses those routes as well: `access.employeeId` is
+  // null for the owner). Read from the tenant row, never from the role.
+  const owner = user.tenant?.ownerUserId === user.id;
+  const employeeId = owner ? null : user.employeeId;
   if (user.tenantId) {
     const resolved = await runWithTenantContext(user.tenantId, () =>
       tenantTransaction(async (tx) => ({
         access: await loadAccess(tx, { id: user.id, employeeId: user.employeeId }),
         mfa: await tenantMfaState(tx, user.id),
         // Spec 46: the web mirrors the API's pre-joining restriction from this.
-        joining: user.employeeId ? await joiningAccessFor(tx, user.tenantId!, user.employeeId) : undefined,
+        joining: employeeId ? await joiningAccessFor(tx, user.tenantId!, employeeId) : undefined,
       })),
     );
     permissions = permissionsOf(resolved.access);
@@ -481,14 +486,15 @@ export const getSession = async (auth: AccessTokenPayload) => {
   return {
     user: {
       id: user.id,
-      name: personName(user),
+      name: owner ? (user.name ?? personName(user)) : personName(user),
       email: user.email,
       role: user.role,
       status: user.status,
       tenantId: user.tenantId,
-      employeeId: user.employeeId,
-      employeeName: user.employee?.name ?? null,
-      employeeCode: user.employee?.code ?? null,
+      owner,
+      employeeId,
+      employeeName: owner ? null : (user.employee?.name ?? null),
+      employeeCode: owner ? null : (user.employee?.code ?? null),
       permissions,
       mfa: sessionMfaOf(mfaState),
       // Only a restricted joiner carries it; everyone else's session is exactly as before (absent means "full").

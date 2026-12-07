@@ -9,7 +9,7 @@ import {
   optionalHolidayEligibilitySchema,
 } from "../../lib/policy/types/optional-holiday-eligibility.js";
 import { getPolicyType } from "../../lib/policy/registry.js";
-import { eachDay, isIsoDate, rangesOverlap, yearEnd, yearOf, yearStart } from "./holiday-dates.js";
+import { eachDay, isIsoDate, normalizeImportDate, rangesOverlap, yearEnd, yearOf, yearStart } from "./holiday-dates.js";
 import { holidayChangedPayloadSchema } from "./holiday-events.js";
 import { calendarOn, type ActiveAssignment } from "./holiday-resolution.js";
 
@@ -21,6 +21,18 @@ describe("holiday dates are calendar days, never instants", () => {
     expect(isIsoDate("2026-04-31")).toBe(false);
     expect(isIsoDate("2026-13-01")).toBe(false);
     expect(isIsoDate("26-01-01")).toBe(false);
+  });
+
+  it("an import date is YYYY-MM-DD, DD-MM-YYYY or DD/MM/YYYY, normalised day first and never guessed", () => {
+    expect(normalizeImportDate("2027-01-26")).toBe("2027-01-26");
+    expect(normalizeImportDate("26-01-2027")).toBe("2027-01-26");
+    expect(normalizeImportDate("26/01/2027")).toBe("2027-01-26");
+    // Shape only: an impossible day is still caught afterwards by isIsoDate.
+    expect(normalizeImportDate("30-02-2027")).toBe("2027-02-30");
+    expect(isIsoDate(normalizeImportDate("30-02-2027") ?? "")).toBe(false);
+    for (const refused of ["1/26/2027", "26-01/2027", "26.01.2027", "2027/01/26", "26-1-2027", "Jan 26 2027", ""]) {
+      expect(normalizeImportDate(refused), refused).toBeNull();
+    }
   });
 
   it("walks ranges across month, year and leap-day boundaries without shifting a day", () => {

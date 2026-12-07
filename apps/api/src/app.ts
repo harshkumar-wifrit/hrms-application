@@ -23,6 +23,7 @@ import { registerProfileChangeSource } from "./modules/self-service/profile-chan
 import { selfServiceRouter } from "./modules/self-service/routes.js";
 import { resignationRouter } from "./modules/resignations/routes.js";
 import { holidaysRouter } from "./modules/holidays/routes.js";
+import { rosterRouter, shiftsRouter } from "./modules/shifts/routes.js";
 import { registerResignationSource } from "./modules/resignations/service.js";
 import { essJoiningRouter, onboardingRouter, tasksRouter } from "./modules/onboarding/routes.js";
 import { settingsRouter } from "./modules/settings/routes.js";
@@ -46,6 +47,9 @@ export const API_MOUNTS: ReadonlyArray<readonly [string, Router]> = [
   ["/api/self-service", selfServiceRouter],
   ["/api/resignations", resignationRouter],
   ["/api/holidays", holidaysRouter],
+  // Spec 49: the shift master (`shift:manage`) and the roster (`attendance:read` to read, `roster:assign` to change).
+  ["/api/shifts", shiftsRouter],
+  ["/api/roster", rosterRouter],
   // Spec 46: onboarding templates and joinings, module tasks, and the joiner's own joining form.
   ["/api/onboarding", onboardingRouter],
   ["/api/tasks", tasksRouter],

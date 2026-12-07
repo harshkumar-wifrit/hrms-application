@@ -9,6 +9,8 @@ export default async function EmployeeProfilePage() {
   const result = await requireTenantSession("/employee/profile");
   if (!result.ok) return <ForbiddenState variant="platform-admin" />;
   const { session } = result;
+  // Decision OWN-1: the owner is not an employee; their own account is in Personal Settings.
+  if (session.user.owner) return <ForbiddenState variant="employees-only" />;
   const employeeId = session.user.employeeId;
   if (!employeeId) notFound();
   if (!session.enabledModules.includes(ModuleCode.CoreHr)) return <ModuleLockedState />;

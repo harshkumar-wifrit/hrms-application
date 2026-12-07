@@ -5,6 +5,7 @@
 // address). Everything else on the record is not self-service in this release: see the classification in
 // context/execution/spec-40-field-policy.md. The bodies drop unknown keys, like every other route's.
 import { z } from "zod";
+import { isMobileOrBlank, MOBILE_ERROR } from "./common.ts";
 import { addressSchema, bankAccountCreateSchema, STATUTORY_ID_TYPES, statutoryIdInputSchema, type StatutoryIdType } from "./employee-record.ts";
 
 /** The request type and source type the engine knows profile changes by. */
@@ -25,7 +26,13 @@ export type ProfileChangeStatus = (typeof PROFILE_CHANGE_STATUSES)[number];
 
 /** Phone is the only direct self-service edit enabled initially; protected or personal fields require approval. */
 export const selfServicePhoneSchema = z.object({
-  phone: z.string().trim().max(30, "Phone must be 30 characters or fewer").nullable().transform((value) => value || null),
+  phone: z
+    .string()
+    .trim()
+    .max(30, "Phone must be 30 characters or fewer")
+    .nullable()
+    .transform((value) => value || null)
+    .refine(isMobileOrBlank, MOBILE_ERROR),
   acknowledgeDuplicate: z.boolean().optional().default(false),
   duplicateReason: z.string().trim().max(500).nullable().optional(),
 });

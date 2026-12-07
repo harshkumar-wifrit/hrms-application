@@ -100,6 +100,8 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "onboarding:configure": "all",
       // Spec 48: holiday calendars ("G (HR policies)").
       "holiday:manage": "all",
+      // Spec 49: shift master and rotation patterns ("G", HR policies). Roster assignment is not a Super Admin default.
+      "shift:manage": "all",
     }),
   },
   {
@@ -126,6 +128,8 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "document:upload": "all",
       "approval:configure": "all",
       "resignation:manage": "all",
+      // Spec 49: assign shifts and roster changes across the company.
+      "roster:assign": "all",
       // Spec 46: verify joining forms, confirm or cancel joinings. No field permission comes with it.
       "onboarding:manage": "all",
     }),
@@ -167,6 +171,9 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "onboarding:manage": "all",
       // Spec 48: holiday calendars ("G (HR policies)").
       "holiday:manage": "all",
+      // Spec 49: shift master and rotation patterns, and roster assignment across the company.
+      "shift:manage": "all",
+      "roster:assign": "all",
     }),
   },
   {
@@ -187,6 +194,8 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       // Spec 46: joinings of the assigned department (verify, confirm, cancel).
       "onboarding:manage": "department",
       "resignation:manage": "department",
+      // Spec 49: assign shifts for the employees of their own department only.
+      "roster:assign": "department",
     }),
   },
   {

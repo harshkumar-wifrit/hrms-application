@@ -210,7 +210,7 @@ describe("NTF notifications", () => {
     it("lists every type with the effective choice, the mandatory ones locked on", async () => {
       const body = (await ashaClient.get<PreferencesBody>(`${NOTIFICATIONS}/preferences`)).body;
 
-      expect(body.items.map((item) => item.type)).toEqual(["NT-21", "NT-21-WITHDRAWN", "NT-01", "NT-02", "NT-03", "NT-04", "NT-05", "NT-06", "NT-12", "NT-24", "NT-19", "NT-19-DUE", "NT-19-OVERDUE", "NT-19-RETURNED", "NT-19-RESCHEDULED", "HOLIDAY-PICK-REVOKED"]);
+      expect(body.items.map((item) => item.type)).toEqual(["NT-21", "NT-21-WITHDRAWN", "NT-01", "NT-02", "NT-03", "NT-04", "NT-05", "NT-06", "NT-12", "NT-24", "NT-19", "NT-19-DUE", "NT-19-OVERDUE", "NT-19-RETURNED", "NT-19-RESCHEDULED", "HOLIDAY-PICK-REVOKED", "USER-PERMISSION-CHANGED", "OWNER-ACTIVITY", "OWNER-SECURITY-ACTIVITY"]);
       expect(body.items.find((item) => item.type === "NT-01")).toMatchObject({ mandatory: false, inApp: true, email: true });
       expect(body.items.find((item) => item.type === "NT-06")).toMatchObject({ mandatory: true, inApp: true, email: true });
       expect(body.mandatoryReason).toMatch(/cannot be switched off/);
@@ -580,9 +580,10 @@ describe("NTF notifications", () => {
     it("lists every default; saving an override changes the email, and removing it restores the default", async () => {
       const list = await adminClient.get<{ items: { type: string; channel: string; isOverridden: boolean; variables: string[] }[] }>(`${SETTINGS}/notification-templates`);
       expect(list.status).toBe(200);
-      // 27 type × channel texts (spec 46 added five two-channel NT-19 types; spec 48 the two-channel HOLIDAY-PICK-REVOKED),
-      // plus the daily digest email (spec 45).
-      expect(list.body.items).toHaveLength(32);
+      // 31 type × channel texts (spec 46 added five two-channel NT-19 types; spec 48 the two-channel HOLIDAY-PICK-REVOKED;
+      // spec 78 the in-app-only USER-PERMISSION-CHANGED; OWN-1 the two-channel OWNER-ACTIVITY and OWNER-SECURITY-ACTIVITY), plus the
+      // daily digest email (spec 45).
+      expect(list.body.items).toHaveLength(37);
       expect(list.body.items.every((item) => !item.isOverridden)).toBe(true);
 
       const saved = await adminClient.request<TemplateBody>("PUT", url("NT-03", "email"), {

@@ -5,7 +5,8 @@ import { itemOf, itemsOf, row, isoTimestamp } from "../../openapi/common.js";
 const session = { kind: "tenant-session" } as const;
 const submitGuard = { kind: "tenant", permission: "resignation:submit" } as const;
 const manage = { kind: "tenant", module: "core_hr", permission: "resignation:manage" } as const;
-const employeeWrite = { kind: "tenant", module: "core_hr", permission: "employee:write" } as const;
+// Contract notice overrides: the notice-term authority (`resignation:manage`), not generic `employee:write`.
+const noticeAuthority = { kind: "tenant", module: "core_hr", permission: "resignation:manage" } as const;
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const duration = row({ length: z.number().int(), unit: z.enum(["days", "months"]) });
 const notice = row({ length: z.number().int(), unit: z.enum(["days", "months"]), source: z.enum(["contract", "policy"]),
@@ -25,6 +26,8 @@ const acceptance = z.object({ agreedLastWorkingDay: day, adjustmentReason: z.str
 const filters = z.object({ legalEntityId: z.string().optional(), branchId: z.string().optional(), departmentId: z.string().optional(),
   month: z.string().optional(), status: z.enum(["open", "accepted"]).optional() });
 const override = z.object({ duration: duration.nullable() });
+const term = row({ duration: duration.nullable(), source: z.enum(["contract", "policy"]).nullable(), policyVersion: z.number().int().nullable(),
+  companyDefault: duration.nullable(), override: duration.nullable() });
 
 describeRoute({ method: "get", path: "/api/resignations/mine", operationId: "resignation.listMine", summary: "My resignations", tag: "resignations", guard: session,
   responses: { 200: { description: "Own historical and open resignations.", schema: itemsOf(item) } } });
@@ -48,7 +51,10 @@ describeRoute({ method: "get", path: "/api/resignations/managed/:id", operationI
 describeRoute({ method: "post", path: "/api/resignations/managed/:id/acceptance", operationId: "resignation.prepareAcceptance", summary: "Prepare final HR acceptance", tag: "resignations", guard: manage,
   description: "The current final HR approver sets the agreed date and waiver or buyout decision. Approval then occurs through the existing approval endpoint.",
   request: { params: { id: "Resignation ID" }, body: acceptance }, responses: { 200: { description: "Decision details saved.", schema: itemOf(item) } }, errors: [400, 404, 409] });
-describeRoute({ method: "get", path: "/api/resignations/employees/:id/notice-override", operationId: "resignation.getOverride", summary: "Read an employee's notice override", tag: "resignations", guard: employeeWrite,
+describeRoute({ method: "get", path: "/api/resignations/mine/notice-term", operationId: "resignation.myNoticeTerm", summary: "My applicable notice term", tag: "resignations", guard: session,
+  description: "The caller's own contract notice, read-only: the applicable term, the company default, any contract override and its source.",
+  responses: { 200: { description: "Own notice term.", schema: itemOf(term) } }, errors: [409] });
+describeRoute({ method: "get", path: "/api/resignations/employees/:id/notice-override",operationId: "resignation.getOverride", summary: "Read an employee's notice override", tag: "resignations", guard: noticeAuthority,
   request: { params: { id: "Employee ID" } }, responses: { 200: { description: "Contract override or null.", schema: itemOf(override) } }, errors: [404] });
-describeRoute({ method: "put", path: "/api/resignations/employees/:id/notice-override", operationId: "resignation.updateOverride", summary: "Set an employee's notice override", tag: "resignations", guard: employeeWrite,
+describeRoute({ method: "put", path: "/api/resignations/employees/:id/notice-override", operationId: "resignation.updateOverride", summary: "Set an employee's notice override", tag: "resignations", guard: noticeAuthority,
   request: { params: { id: "Employee ID" }, body: override }, responses: { 200: { description: "Override saved and audited.", schema: itemOf(override) } }, errors: [400, 404] });

@@ -620,6 +620,61 @@ describe("spec 32 multi-factor authentication", () => {
     });
   });
 
+  // ── replacing the authenticator (decision OWN-16) ─────────────────────────────────────────────
+  describe("replace", () => {
+    it("needs the password and a valid code; a wrong proof issues nothing and the factor is unchanged", async () => {
+      const user = await newUser();
+      const { secret } = await withFactor(user);
+      const client = sessionOf(user);
+      const before = await ownerPrisma.mfaFactor.findUniqueOrThrow({ where: { userId: user.id } });
+
+      expect((await client.post<ErrorBody>("/api/auth/mfa/setup", { password: PASSWORD })).status).toBe(400);
+      const badPassword = await client.post<ErrorBody>("/api/auth/mfa/setup", { password: "not-my-password", code: codeAt(secret, 1) });
+      expect(badPassword.status).toBe(400);
+      expect(badPassword.body.error).toMatchObject({ field: "password" });
+      const badCode = await client.post<ErrorBody>("/api/auth/mfa/setup", { password: PASSWORD, code: WRONG_CODE });
+      expect(badCode.status).toBe(400);
+      // An empty body while a factor is on is still the old 409.
+      expect((await client.post<ErrorBody>("/api/auth/mfa/setup")).status).toBe(409);
+      expect(await ownerPrisma.mfaFactor.findUniqueOrThrow({ where: { userId: user.id } })).toEqual(before);
+    });
+
+    it("a token is bound to its user, refused when forged, and dies if the factor changed meanwhile", async () => {
+      const user = await newUser();
+      const { secret } = await withFactor(user);
+      const client = sessionOf(user);
+      const started = await client.post<MfaSetupResponse>("/api/auth/mfa/setup", { password: PASSWORD, code: codeAt(secret, 1) });
+      expect(started.status, started.text).toBe(200);
+      const token = started.body.replacementToken!;
+
+      const stranger = await newUser();
+      await withFactor(stranger);
+      expect((await sessionOf(stranger).post<ErrorBody>("/api/auth/mfa/confirm", { code: codeAt(started.body.secret), replacementToken: token })).status).toBe(409);
+      expect((await client.post<ErrorBody>("/api/auth/mfa/confirm", { code: codeAt(started.body.secret), replacementToken: `${token}x` })).status).toBe(409);
+
+      // The factor is turned off and on again in between: the old token no longer matches it.
+      await ownerPrisma.mfaFactor.update({ where: { userId: user.id }, data: { confirmedAt: new Date(Date.now() + 1000) } });
+      expect((await client.post<ErrorBody>("/api/auth/mfa/confirm", { code: codeAt(started.body.secret), replacementToken: token })).status).toBe(409);
+      expect(await auditRows({ actorUserId: user.id, action: "mfa.replace" })).toHaveLength(0);
+    });
+
+    it("an ordinary user replaces their authenticator: audited, notified, new recovery codes", async () => {
+      const user = await newUser();
+      const { secret, recoveryCodes } = await withFactor(user);
+      const client = sessionOf(user);
+      expect((await client.get<MfaStatus>("/api/auth/mfa")).body).toMatchObject({ canTurnOff: true });
+      const started = await client.post<MfaSetupResponse>("/api/auth/mfa/setup", { password: PASSWORD, code: codeAt(secret, 1) });
+      expect(started.status, started.text).toBe(200);
+      const swapped = await client.post<MfaRecoveryCodesResponse>("/api/auth/mfa/confirm", { code: codeAt(started.body.secret), replacementToken: started.body.replacementToken });
+      expect(swapped.status, swapped.text).toBe(200);
+      expect(swapped.body.recoveryCodes).not.toContain(recoveryCodes[0]);
+      expect(await ownerPrisma.mfaRecoveryCode.count({ where: { userId: user.id, usedAt: null } })).toBe(10);
+      const [row] = await auditRows({ actorUserId: user.id, action: "mfa.replace" });
+      expect(row?.recordId).toBe(user.id);
+      expect(JSON.stringify(row)).not.toContain(started.body.secret);
+    });
+  });
+
   // ── 6 ── turning it off ──────────────────────────────────────────────────────────────────────
   describe("disable", () => {
     it("needs the password and a valid code; then removes the factor, audits and notifies", async () => {
@@ -664,6 +719,61 @@ describe("spec 32 multi-factor authentication", () => {
 
       expect((await client.post("/api/auth/mfa/disable", { password: PASSWORD, code: codeAt(secret, 1) })).status).toBe(200);
       expect((await client.get<ErrorBody>("/api/settings/company")).body.error.code).toBe("MFA_ENROLLMENT_REQUIRED");
+    });
+
+    it("the organization owner (OWN-1) holding no role at all must enrol, cannot turn it off, and replaces it without ever being unprotected", async () => {
+      // Ownership alone makes the factor mandatory: no role, no override. Decision OWN-16: the owner cannot turn it off
+      // (that would open a window in which the password alone could enrol someone else's app); a lost phone is handled
+      // by signing in with a recovery code and REPLACING the authenticator, the old one counting until the new one is in.
+      const owner = (await createUser(other, Role.TenantAdmin, { password: PASSWORD, withEmployee: false, templates: [] })).user;
+      await ownerPrisma.tenant.update({ where: { id: other.id }, data: { ownerUserId: owner.id } });
+      try {
+        const client = sessionOf(owner);
+        expect((await client.get<ErrorBody>("/api/settings/company")).body.error.code).toBe("MFA_ENROLLMENT_REQUIRED");
+        const first = await enrol(owner);
+        expect((await client.get("/api/settings/company")).status).toBe(200);
+        expect((await client.get<MfaStatus>("/api/auth/mfa")).body).toMatchObject({ enrolled: true, required: true, canTurnOff: false });
+
+        // Turning it off is refused before any proof is checked: the factor, and the recovery code offered, are untouched.
+        const off = await client.post<ErrorBody>("/api/auth/mfa/disable", { password: PASSWORD, recoveryCode: first.recoveryCodes[0] });
+        expect(off.status).toBe(409);
+        expect(off.body.error.message).toMatch(/organization owner/);
+        expect(await ownerPrisma.mfaFactor.count({ where: { userId: owner.id, confirmedAt: { not: null } } })).toBe(1);
+        expect(await ownerPrisma.mfaRecoveryCode.count({ where: { userId: owner.id, usedAt: null } })).toBe(10);
+
+        // Lost phone: sign in with a recovery code.
+        const cookie = await startChallenge(owner);
+        const signedIn = await verify(cookie, { recoveryCode: first.recoveryCodes[0] });
+        expect(signedIn.status, signedIn.text).toBe(200);
+
+        // Start the replacement with the password and another recovery code. Nothing is unprotected meanwhile: the old
+        // factor still counts, the gates still answer, and a password-only sign-in still meets the second step.
+        const started = await client.post<MfaSetupResponse>("/api/auth/mfa/setup", { password: PASSWORD, recoveryCode: first.recoveryCodes[1] });
+        expect(started.status, started.text).toBe(200);
+        expect(started.body.replacementToken).toBeTruthy();
+        expect((await client.get("/api/settings/company")).status).toBe(200);
+        expect((await logIn(owner.email)).body).toEqual({ mfaRequired: true });
+
+        const wrong = await client.post<ErrorBody>("/api/auth/mfa/confirm", { code: WRONG_CODE, replacementToken: started.body.replacementToken });
+        expect(wrong.status).toBe(400);
+        const swapped = await client.post<MfaRecoveryCodesResponse>("/api/auth/mfa/confirm", { code: codeAt(started.body.secret), replacementToken: started.body.replacementToken });
+        expect(swapped.status, swapped.text).toBe(200);
+        expect(swapped.body.recoveryCodes).toHaveLength(10);
+        expect((await client.get("/api/settings/company")).status).toBe(200);
+
+        // The new app signs in; the old app and the old recovery codes no longer do.
+        expect((await verify(await startChallenge(owner), { code: codeAt(first.secret, 1) })).status).toBe(401);
+        expect((await verify(await startChallenge(owner), { recoveryCode: first.recoveryCodes[2] })).status).toBe(401);
+        expect((await verify(await startChallenge(owner), { code: codeAt(started.body.secret, 1) })).status).toBe(200);
+
+        // Single use: the same token cannot swap again.
+        const replay = await client.post<ErrorBody>("/api/auth/mfa/confirm", { code: codeAt(started.body.secret), replacementToken: started.body.replacementToken });
+        expect(replay.status).toBe(409);
+        expect((await auditRows({ actorUserId: owner.id, action: "mfa.replace" }))).toHaveLength(1);
+        expect((await noticesFor(owner.id)).some((notice) => /authenticator app for your account was replaced/.test(notice.body))).toBe(true);
+      } finally {
+        await ownerPrisma.tenant.update({ where: { id: other.id }, data: { ownerUserId: null } });
+      }
     });
 
     it("is rate limited per user", async () => {

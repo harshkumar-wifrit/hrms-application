@@ -16,7 +16,7 @@ export default async function MyLeaveRoute() {
   if (!result.session.user.employeeId) {
     return (
       <div className="py-12">
-        <ForbiddenState variant="role" />
+        <ForbiddenState variant={result.session.user.owner ? "employees-only" : "role"} />
       </div>
     );
   }

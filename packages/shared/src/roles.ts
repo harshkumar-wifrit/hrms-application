@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { REASON_MAX_LENGTH, reasonSchema } from "./common.ts";
+import type { AccessReviewOverrideItem, RevokedOverride } from "./user-permissions.ts";
 
 /**
  * How far a grant reaches. `entity`, `branch` and `department` are narrowed to a target chosen when the
@@ -65,6 +66,11 @@ export const PERMISSION_KEYS = [
   // default assignments, publishing, and resolving employees' optional-holiday picks. Seeing one's own calendar and
   // picking one's own optional holidays needs no extra permission.
   "holiday:manage",
+  // Shift master and rotation patterns (spec 49, ATT-003): shift definitions, their versions, defaults and rotations.
+  // Seeing the roster and the shift list needs only `attendance:read`.
+  "shift:manage",
+  // Shift assignments, bulk assignment and one-day roster overrides (spec 49, ATT-003), within the caller's scope.
+  "roster:assign",
   // Field-level protection (spec 27): salary, bank, statutory_id, medical, disciplinary. A general profile
   // permission (employee:read, etc.) never implies these.
   "field:salary:read",
@@ -125,7 +131,8 @@ export type UserRoleItem = {
   grantedAt: string;
 };
 
-export type UserRoleResponse = { item: UserRoleItem };
+/** `revokedOverrides`: individual overrides the assignment revoked as no longer valid (spec 78 §10); usually empty. */
+export type UserRoleResponse = { item: UserRoleItem; revokedOverrides: RevokedOverride[] };
 
 const optionalScopeTarget = z
   .string()
@@ -232,4 +239,8 @@ export type AccessReviewItem = {
   lastConfirmedBy: string | null;
 };
 
-export type AccessReviewResponse = { items: AccessReviewItem[] };
+export type AccessReviewResponse = {
+  items: AccessReviewItem[];
+  /** Active individual permission overrides to review (spec 78): every active Allow and Deny (RBAC-OVR-1). */
+  overrides: AccessReviewOverrideItem[];
+};

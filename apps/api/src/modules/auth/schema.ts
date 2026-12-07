@@ -5,6 +5,7 @@ export {
   loginSchema,
   mfaConfirmSchema,
   mfaProofSchema,
+  mfaSetupSchema,
   mfaVerifySchema,
   resetPasswordSchema,
 } from "@hrms/shared";

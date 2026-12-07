@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  describeDraft as describeOverrideDraft,
+  draftComplete,
+  eligibilityNote,
+  matchesPermission,
+  overrideModeOptions,
+  permissionChanges,
+  previewScope,
+  savedDraft,
   ALL_ROLES,
   assignableMainRoles,
   canDisableUser,
@@ -234,10 +242,7 @@ describe("hasAuditFilters", () => {
 });
 
 describe("fix 09: what the Users tab offers mirrors the API's role-administration rules", () => {
-  const chips = (...codes: string[]) => ({ roles: codes.map((roleCode, i) => ({ id: `c${i}`, roleId: `r${i}`, roleCode, roleName: roleCode, scope: null })) });
   const superAdmin = { canManageUsers: true, canAssignRoles: true, canManageRoles: true };
-  const settingsAndAssign = { canManageUsers: true, canAssignRoles: true, canManageRoles: false };
-  const settingsOnly = { canManageUsers: true, canAssignRoles: false, canManageRoles: false };
 
   it("offers Tenant Admin as a main role only to someone who can manage roles", () => {
     expect(assignableMainRoles(true)).toContain("tenant_admin");
@@ -245,12 +250,72 @@ describe("fix 09: what the Users tab offers mirrors the API's role-administratio
     expect(assignableMainRoles(false)).toEqual(expect.arrayContaining(["hr", "manager", "employee"]));
   });
 
-  it("offers Disable on someone who administers roles only with the authority to take those roles away", () => {
-    expect(canDisableUser(chips("employee"), settingsOnly)).toBe(true);
-    expect(canDisableUser(chips("organization_admin"), settingsOnly)).toBe(false);
-    expect(canDisableUser(chips("organization_admin"), settingsAndAssign)).toBe(true);
-    expect(canDisableUser(chips("super_admin"), settingsAndAssign)).toBe(false);
-    expect(canDisableUser(chips("super_admin"), superAdmin)).toBe(true);
-    expect(canDisableUser(chips("employee"), { ...superAdmin, canManageUsers: false })).toBe(false);
+  it("offers Disable only where the server says the viewer may administer this person (PLT-004)", () => {
+    const may = { canAdminister: true };
+    const mayNot = { canAdminister: false };
+    expect(canDisableUser(may, { canManageUsers: true })).toBe(true);
+    expect(canDisableUser(mayNot, { canManageUsers: true })).toBe(false);
+    expect(canDisableUser(mayNot, { canManageUsers: false })).toBe(false);
+    // The flag missing (an older response) fails closed.
+    expect(canDisableUser({} as { canAdminister: boolean }, superAdmin)).toBe(false);
+  });
+});
+
+// ─────────── Spec 78: individual user permissions ───────────
+
+describe("individual permission helpers (spec 78)", () => {
+  const both = { allow: true, deny: true, allowScopes: ["all", "self"] as ("all" | "self")[], lockedReason: null };
+  const denyOnly = { allow: false, deny: true, allowScopes: [], lockedReason: null };
+  const allowOnly = { allow: true, deny: false, allowScopes: ["self"] as "self"[], lockedReason: null };
+  const locked = { allow: false, deny: false, allowScopes: [], lockedReason: "Role administration cannot be set per person." };
+
+  it("offers only the modes the policy allows", () => {
+    expect(overrideModeOptions(both)).toEqual(["inherit", "allow", "deny"]);
+    expect(overrideModeOptions(denyOnly)).toEqual(["inherit", "deny"]);
+    expect(overrideModeOptions(allowOnly)).toEqual(["inherit", "allow"]);
+    expect(overrideModeOptions(locked)).toEqual(["inherit"]);
+  });
+
+  it("explains restricted and locked permissions", () => {
+    expect(eligibilityNote(both)).toBeNull();
+    expect(eligibilityNote(denyOnly)).toMatch(/only be removed/);
+    expect(eligibilityNote(allowOnly)).toMatch(/only be added/);
+    expect(eligibilityNote(locked)).toBe("Role administration cannot be set per person.");
+  });
+
+  it("reads the saved state and sends only real changes", () => {
+    const rows: Parameters<typeof permissionChanges>[0] = [
+      { permission: "document:upload", override: { id: "o1", effect: "deny" as const, scope: null, target: null, reason: "r", createdBy: "A", createdAt: "x" } },
+      { permission: "employee:write", override: null },
+      { permission: "report:view", override: null },
+    ];
+    expect(savedDraft(rows[0]!)).toEqual({ mode: "deny", scope: null, targetId: null });
+    const changes = permissionChanges(rows, {
+      "document:upload": { mode: "deny", scope: null, targetId: null }, // unchanged
+      "employee:write": { mode: "allow", scope: "self", targetId: null },
+      "report:view": { mode: "inherit", scope: null, targetId: null }, // unchanged
+    });
+    expect(changes).toEqual([{ permission: "employee:write", mode: "allow", scope: "self", targetId: null }]);
+  });
+
+  it("requires a scope and a target for a targeted Allow", () => {
+    expect(draftComplete({ mode: "allow", scope: null, targetId: null })).toBe(false);
+    expect(draftComplete({ mode: "allow", scope: "branch", targetId: null })).toBe(false);
+    expect(draftComplete({ mode: "allow", scope: "branch", targetId: "b1" })).toBe(true);
+    expect(draftComplete({ mode: "deny", scope: null, targetId: null })).toBe(true);
+  });
+
+  it("previews the effective scope", () => {
+    expect(previewScope("self", { mode: "deny", scope: null, targetId: null })).toBe("None");
+    expect(previewScope("self", { mode: "inherit", scope: null, targetId: null })).toBe("Self");
+    expect(previewScope("none", { mode: "allow", scope: "self", targetId: null })).toBe("Self");
+    expect(previewScope("team", { mode: "allow", scope: "branch", targetId: "b1" })).toBe("Team + Branch");
+  });
+
+  it("searches key and description, and describes drafts", () => {
+    expect(matchesPermission({ permission: "document:upload", description: "Upload employee documents" }, "UPLOAD")).toBe(true);
+    expect(matchesPermission({ permission: "document:upload", description: "Upload employee documents" }, "payroll")).toBe(false);
+    expect(describeOverrideDraft({ mode: "allow", scope: "branch" }, "Pune")).toBe("Allow · Branch · Pune");
+    expect(describeOverrideDraft({ mode: "deny", scope: null })).toBe("Deny");
   });
 });

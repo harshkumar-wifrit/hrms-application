@@ -187,7 +187,7 @@ describe("EMP-001 / EMP-003 / EMP-005 / EMP-006 employee record v2", { timeout: 
       expect(own.bankAccounts?.[0]?.accountNumber).not.toBe(ACCOUNT);
       expect(own.statutoryIds?.[0]?.idNumber).toBe("••••••234F");
       expect(own.dependents?.[0]?.name).toBe("Meera Sharma");
-      expect(own.canEdit).toEqual({ core: false, personal: false, education: false, emergencyContacts: false, dependents: false, bank: false, statutory: false });
+      expect(own.canEdit).toEqual({ core: false, notice: false, personal: false, education: false, emergencyContacts: false, dependents: false, bank: false, statutory: false });
 
       expect((await s.self.get(`${EMPLOYEES}/${s.colleagueId}`)).status).toBe(404);
       // And they cannot change their own record here — that goes through self-service requests (spec 40).

@@ -8,10 +8,13 @@ import {
   confirmAccessSchema,
   inviteUserSchema,
   mfaResetSchema,
+  overrideReviewSchema,
   policyDraftEditSchema,
   policyDraftSchema,
   policyPreviewSchema,
+  resetUserPermissionsSchema,
   revokeRoleSchema,
+  saveUserPermissionsSchema,
   setRoleMfaSchema,
   roleStatusChangeSchema,
   securityPolicySchema,
@@ -28,10 +31,12 @@ import * as auditExport from "./audit-export.js";
 import * as auditService from "./audit-service.js";
 import * as companyService from "./company-service.js";
 import * as mfaAdminService from "./mfa-admin-service.js";
+import type { RevalidationReport } from "./override-revalidation.js";
 import * as policyService from "./policy-service.js";
 import * as roleService from "./role-service.js";
 import * as securityService from "./security-service.js";
 import * as subscriptionService from "./subscription-service.js";
+import * as userPermissionService from "./user-permission-service.js";
 import * as userService from "./user-service.js";
 
 export const settingsRouter = Router();
@@ -78,8 +83,8 @@ settingsRouter.patch(
 settingsRouter.get(
   "/users",
   withTenant(
-    async (_req, res) => {
-      res.status(200).json({ items: await userService.listUsers() });
+    async (req, res) => {
+      res.status(200).json({ items: await userService.listUsers(req.tenant!.userId) });
     },
     { permission: ["settings:manage", "role:assign"] },
   ),
@@ -105,8 +110,9 @@ settingsRouter.post(
 settingsRouter.patch(
   "/users/:id/role",
   guard(async (req, res) => {
-    const item = await userService.changeUserRole(String(req.params.id), parseBody(changeUserRoleSchema, req.body), context(req));
-    res.status(200).json({ item });
+    const report: RevalidationReport = { revokedOverrides: [] };
+    const item = await userService.changeUserRole(String(req.params.id), parseBody(changeUserRoleSchema, req.body), context(req), report);
+    res.status(200).json({ item, revokedOverrides: report.revokedOverrides });
   }),
 );
 
@@ -199,8 +205,9 @@ settingsRouter.post(
 settingsRouter.patch(
   "/roles/:roleId/grants",
   roleGuard(async (req, res) => {
-    const item = await roleService.updateRoleGrants(String(req.params.roleId), parseBody(updateRoleGrantsSchema, req.body), context(req));
-    res.status(200).json({ item });
+    const report: RevalidationReport = { revokedOverrides: [] };
+    const item = await roleService.updateRoleGrants(String(req.params.roleId), parseBody(updateRoleGrantsSchema, req.body), context(req), report);
+    res.status(200).json({ item, revokedOverrides: report.revokedOverrides });
   }),
 );
 
@@ -232,8 +239,9 @@ settingsRouter.post(
 settingsRouter.post(
   "/users/:id/roles",
   assignGuard(async (req, res) => {
-    const item = await roleService.assignRole(String(req.params.id), parseBody(assignRoleSchema, req.body), context(req));
-    res.status(201).json({ item });
+    const report: RevalidationReport = { revokedOverrides: [] };
+    const item = await roleService.assignRole(String(req.params.id), parseBody(assignRoleSchema, req.body), context(req), report);
+    res.status(201).json({ item, revokedOverrides: report.revokedOverrides });
   }),
 );
 
@@ -242,8 +250,44 @@ settingsRouter.post(
 settingsRouter.post(
   "/users/:id/roles/:userRoleId/revoke",
   assignGuard(async (req, res) => {
-    await roleService.revokeRole(String(req.params.id), String(req.params.userRoleId), parseBody(revokeRoleSchema, req.body), context(req));
-    res.status(200).json({ ok: true });
+    const report: RevalidationReport = { revokedOverrides: [] };
+    await roleService.revokeRole(String(req.params.id), String(req.params.userRoleId), parseBody(revokeRoleSchema, req.body), context(req), report);
+    res.status(200).json({ ok: true, revokedOverrides: report.revokedOverrides });
+  }),
+);
+
+// Individual user permissions (spec 78, RBAC-OVR-1) -------------------------------------------
+// Administered with `role:manage` — no new key. Every write also re-reads the actor's authority inside the
+// role-administration lock and refuses your own permissions, a protected administrator beyond your authority,
+// an Allow beyond your own reach, and an ineligible key (see user-permission-service.ts).
+
+settingsRouter.get(
+  "/users/:id/permissions",
+  roleGuard(async (req, res) => {
+    res.status(200).json(await userPermissionService.getUserPermissions(String(req.params.id), context(req)));
+  }),
+);
+
+settingsRouter.put(
+  "/users/:id/permissions",
+  roleGuard(async (req, res) => {
+    const body = await userPermissionService.saveUserPermissions(String(req.params.id), parseBody(saveUserPermissionsSchema, req.body), context(req));
+    res.status(200).json(body);
+  }),
+);
+
+settingsRouter.post(
+  "/users/:id/permissions/reset",
+  roleGuard(async (req, res) => {
+    const body = await userPermissionService.resetUserPermissions(String(req.params.id), parseBody(resetUserPermissionsSchema, req.body), context(req));
+    res.status(200).json(body);
+  }),
+);
+
+settingsRouter.get(
+  "/users/:id/permissions/history",
+  roleGuard(async (req, res) => {
+    res.status(200).json(await userPermissionService.getUserPermissionHistory(String(req.params.id)));
   }),
 );
 
@@ -254,6 +298,23 @@ settingsRouter.get(
   roleGuard(async (_req, res) => {
     const body: AccessReviewResponse = await accessReviewService.listAccessReview();
     res.status(200).json(body);
+  }),
+);
+
+// Individual overrides on the review (spec 78 §13). Four segments, so never read as `/access-review/:userRoleId/...`.
+settingsRouter.post(
+  "/access-review/overrides/:overrideId/confirm",
+  roleGuard(async (req, res) => {
+    await userPermissionService.confirmOverride(String(req.params.overrideId), parseBody(overrideReviewSchema, req.body), context(req));
+    res.status(200).json({ ok: true });
+  }),
+);
+
+settingsRouter.post(
+  "/access-review/overrides/:overrideId/revoke",
+  roleGuard(async (req, res) => {
+    await userPermissionService.revokeOverride(String(req.params.overrideId), parseBody(overrideReviewSchema, req.body), context(req));
+    res.status(200).json({ ok: true });
   }),
 );
 
@@ -268,8 +329,9 @@ settingsRouter.post(
 settingsRouter.post(
   "/access-review/:userRoleId/revoke",
   roleGuard(async (req, res) => {
-    await accessReviewService.revokeAccess(String(req.params.userRoleId), parseBody(revokeRoleSchema, req.body), context(req));
-    res.status(200).json({ ok: true });
+    const report: RevalidationReport = { revokedOverrides: [] };
+    await accessReviewService.revokeAccess(String(req.params.userRoleId), parseBody(revokeRoleSchema, req.body), context(req), report);
+    res.status(200).json({ ok: true, revokedOverrides: report.revokedOverrides });
   }),
 );
 

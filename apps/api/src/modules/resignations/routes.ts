@@ -38,6 +38,10 @@ resignationRouter.get("/preview", withTenantSession(async (req, res) => {
   const preferred = req.query.preferredLastWorkingDay ? parse(calendarDate, req.query.preferredLastWorkingDay) : null;
   res.json({ calculation: await service.previewMyNotice(context(req), preferred) });
 }));
+// Before `/mine/:id`, so the path is not read as a resignation id. Own record only: no permission beyond the session.
+resignationRouter.get("/mine/notice-term", withTenantSession(async (req, res) => {
+  res.json({ item: await service.getMyNoticeTerm(context(req)) });
+}));
 resignationRouter.post("/mine", withTenant(async (req, res) => {
   res.status(201).json({ item: await service.submit(parse(submission, req.body), context(req)) });
 }, { permission: "resignation:submit" }));
@@ -62,11 +66,13 @@ resignationRouter.get("/managed/:id", withTenant(async (req, res) => {
 resignationRouter.post("/managed/:id/acceptance", withTenant(async (req, res) => {
   res.json({ item: await service.prepareAcceptance(String(req.params.id), parse(acceptance, req.body), context(req)) });
 }, { module: "core_hr", permission: "resignation:manage" }));
+// Contract notice is governed by `resignation:manage` (the notice-term authority), not by generic `employee:write`:
+// a grant that only lets someone edit employee records does not let them change a contract term.
 resignationRouter.get("/employees/:id/notice-override", withTenant(async (req, res) => {
   const item = await service.getEmployeeOverride(String(req.params.id), context(req));
   res.json({ item });
-}, { module: "core_hr", permission: "employee:write" }));
+}, { module: "core_hr", permission: "resignation:manage" }));
 resignationRouter.put("/employees/:id/notice-override", withTenant(async (req, res) => {
   const input = parse(z.object({ duration: noticeDurationSchema.nullable() }), req.body);
   res.json({ item: await service.updateOverride(String(req.params.id), input.duration, context(req)) });
-}, { module: "core_hr", permission: "employee:write" }));
+}, { module: "core_hr", permission: "resignation:manage" }));

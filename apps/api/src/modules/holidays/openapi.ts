@@ -84,6 +84,10 @@ const LOCKS = "Changing a published calendar on a date inside a locked attendanc
 describeRoute({ method: "get", path: "/api/holidays/options", operationId: "holidays.options", summary: "Choices for the Holidays screen", tag: "holidays", guard: manage,
   description: "The tenant's branches (for assignments), departments and designations (for optional-holiday eligibility) and today on the tenant's clock.",
   responses: { 200: { description: "Options.", schema: options } } });
+describeRoute({ method: "get", path: "/api/holidays/import-template", operationId: "holidays.importTemplate", summary: "Download a holiday import template", tag: "holidays", guard: manage,
+  description: "`kind=blank` (default): the header row `date,name,kind,note` only, for entering the company's holidays. `kind=sample`: the same header with illustrative fixed-date rows dated in the year (Republic Day, Independence Day, Gandhi Jayanti, Christmas); the application labels these as examples. The file has no comment or instruction lines; instructions are shown in the application. UTF-8 with a byte-order mark. File names `holiday-calendar-template-<year>.csv` and `holiday-calendar-sample-<year>.csv`. Writes nothing.",
+  request: { query: holidayYearQuerySchema.extend({ kind: z.enum(["blank", "sample"]).default("blank") }) },
+  responses: { 200: { description: "The template (`Content-Disposition: attachment`).", schema: z.string(), contentType: "text/csv" } }, errors: [400] });
 describeRoute({ method: "get", path: "/api/holidays/calendars", operationId: "holidays.listCalendars", summary: "Holiday calendars for a year", tag: "holidays", guard: manage,
   description: "Every calendar of the year with its counts and branches, and what the published ones leave uncovered (no company default all year, branches with no calendar).",
   request: { query: holidayYearQuerySchema }, responses: { 200: { description: "The year's calendars.", schema: list } }, errors: [400] });
@@ -93,6 +97,10 @@ describeRoute({ method: "post", path: "/api/holidays/calendars", operationId: "h
   responses: { 201: { description: "The draft.", schema: itemOf(calendar) } }, errors: [409] });
 describeRoute({ method: "get", path: "/api/holidays/calendars/:id", operationId: "holidays.getCalendar", summary: "One calendar", tag: "holidays", guard: manage,
   request: { params: calendarId }, responses: { 200: { description: "The calendar with its holidays and assignments.", schema: itemOf(calendar) } } });
+describeRoute({ method: "get", path: "/api/holidays/calendars/:id/export", operationId: "holidays.exportCalendar", summary: "Export a calendar's holidays as CSV", tag: "holidays", guard: manage,
+  description: "Every holiday of the calendar, draft or published, sorted by date, in the import's columns (`date,name,kind,note`), so the file imports into another calendar of the same year unchanged. Employees' optional-holiday picks are never included. A calendar with no holidays exports the header row only. UTF-8 with a byte-order mark; a name or note starting with `=`, `+`, `-`, `@`, tab or CR is written with a leading apostrophe so a spreadsheet treats it as text. The import keeps every value exactly as given, so that apostrophe is read back as part of the value. File name `holiday-calendar-<name>-<year>.csv`. Another tenant's calendar is 404.",
+  request: { params: calendarId },
+  responses: { 200: { description: "The holidays (`Content-Disposition: attachment`).", schema: z.string(), contentType: "text/csv" } } });
 describeRoute({ method: "patch", path: "/api/holidays/calendars/:id", operationId: "holidays.updateCalendar", summary: "Rename a calendar or change its allowance", tag: "holidays", guard: manage,
   description: "On a published calendar a lower allowance that would strand employees' future picks is refused (409) until HR revokes them. Audited `holiday.calendar.updated`.",
   request: { params: calendarId, body: holidayCalendarUpdateSchema, example: { optionalAllowance: 2 } },
@@ -116,7 +124,7 @@ describeRoute({ method: "get", path: "/api/holidays/calendars/:id/picks", operat
   description: "Active picks dated after today (at most 500) — the reservations HR may need to revoke before a change.",
   request: { params: calendarId }, responses: { 200: { description: "Picks.", schema: itemsOf(futurePick) } } });
 describeRoute({ method: "post", path: "/api/holidays/calendars/:id/import/preview", operationId: "holidays.previewImport", summary: "Preview a holiday CSV", tag: "holidays", guard: manage,
-  description: "Columns `date,name,kind` and optionally `note`; at most 366 rows, 5 MB, UTF-8 or Windows-1252 (spec 41's parser). Lists each invalid row with its column and reason — bad dates, wrong year, missing names, unknown kinds, duplicates, dates the calendar already has, locked dates. Writes nothing. Send the `fingerprint` back to confirm.",
+  description: "Columns `date,name,kind` and optionally `note` (the same columns as the template and the export; dates as YYYY-MM-DD, DD-MM-YYYY or DD/MM/YYYY, normalised to YYYY-MM-DD; values stored exactly as given); at most 366 rows, 5 MB, UTF-8 or Windows-1252 (spec 41's parser). Lists each invalid row with its column and reason — bad dates, wrong year, missing names, unknown kinds, duplicates, dates the calendar already has, locked dates. Writes nothing. Send the `fingerprint` back to confirm.",
   request: { params: calendarId, contentType: "text/csv", body: z.string(), example: csv },
   responses: { 200: { description: "The preview.", schema: preview } }, errors: [413] });
 describeRoute({ method: "post", path: "/api/holidays/calendars/:id/import/confirm", operationId: "holidays.confirmImport", summary: "Import a previewed holiday CSV", tag: "holidays", guard: manage,

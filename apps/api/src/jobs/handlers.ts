@@ -22,6 +22,7 @@ import { purgeImportStaging } from "../modules/core-hr/import-retention.js";
 import { ONBOARDING_TASK_SCAN_JOB_TYPE } from "../modules/onboarding/onboarding-schedules.js";
 import { runOnboardingTaskScan } from "../modules/onboarding/task-scan.js";
 import { HOLIDAY_CHANGED_JOB_TYPE, deliverHolidayChanged, holidayChangedPayloadSchema } from "../modules/holidays/holiday-events.js";
+import { ROSTER_CHANGED_JOB_TYPE, deliverRosterChanged, rosterChangedPayloadSchema } from "../modules/shifts/roster-events.js";
 import { MAX_JOB_TIMEOUT_MS, registerJob } from "./registry.js";
 
 let registered = false;
@@ -169,6 +170,17 @@ export const registerJobHandlers = (): void => {
     timeoutMs: 5 * 60_000,
     handler: async (payload) => {
       await deliverHolidayChanged(payload);
+    },
+  });
+
+  // Spec 49: `roster.changed`, written in the transaction of a schedule change that touches today or a past day. Calls the
+  // listeners attendance recomputation (53) registers; none exist yet, so it completes at once. At least once.
+  registerJob(ROSTER_CHANGED_JOB_TYPE, {
+    schema: rosterChangedPayloadSchema,
+    idempotent: true,
+    timeoutMs: 5 * 60_000,
+    handler: async (payload) => {
+      await deliverRosterChanged(payload);
     },
   });
 };

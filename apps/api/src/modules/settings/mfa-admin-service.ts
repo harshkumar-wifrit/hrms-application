@@ -8,6 +8,7 @@ import type { MfaResetInput } from "@hrms/shared";
 import { writeAudit } from "../../lib/audit.js";
 import { authScopeOf } from "../../lib/auth/auth-transaction.js";
 import { AppError } from "../../lib/errors.js";
+import { assertMayChangeUserAccount } from "../../lib/access/target-protection.js";
 import { tenantTransaction } from "../../lib/tenant-scope.js";
 
 type ResetContext = { tenantId: string; actorUserId: string };
@@ -22,6 +23,8 @@ export const resetUserMfa = async (userId: string, input: MfaResetInput, ctx: Re
     // The scoped client only sees this tenant's users, so another tenant's id is simply not found.
     const target = await tx.user.findUnique({ where: { id: userId }, select: { id: true, status: true } });
     if (!target) throw new AppError(404, "NOT_FOUND", "User not found");
+    // PLT-004: resetting a protected administrator's second factor is a security change: authority over them first.
+    await assertMayChangeUserAccount(tx, ctx, userId, "reset the two-factor sign-in of");
 
     const factor = await tx.mfaFactor.findFirst({ where: { userId, confirmedAt: { not: null } }, select: { id: true } });
     if (!factor) throw new AppError(409, "CONFLICT", "This person has no two-factor authentication to reset");

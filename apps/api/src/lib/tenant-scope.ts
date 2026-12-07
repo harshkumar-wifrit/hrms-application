@@ -17,6 +17,8 @@ export const TENANT_SCOPED_MODELS = new Set([
   "RoleDefinition",
   "RoleGrant",
   "UserRole",
+  // Spec 78: individual Allow/Deny overrides on top of a user's roles.
+  "UserPermissionOverride",
   "FieldGrant",
   "Notification",
   "NotificationPreference",
@@ -58,6 +60,13 @@ export const TENANT_SCOPED_MODELS = new Set([
   "PunchLog",
   "AttendanceDay",
   "Shift",
+  // Spec 49: shift versions, rotation patterns and their steps, assignments, branch/company defaults, roster overrides.
+  "ShiftVersion",
+  "RotationPattern",
+  "RotationPatternStep",
+  "ShiftAssignment",
+  "ShiftDefault",
+  "RosterOverride",
   "LeaveRequest",
   "LeaveBalance",
   "AuditLog",

@@ -92,6 +92,13 @@ describe("EMP-004 / SSP-002 / MGR-001 / APR-007 self-service requests", { timeou
   it("audits direct phone edits and requires a reason when a duplicate is confirmed", async () => {
     const colleague = await createEmployee(tenant, { name: "Phone Match" });
     await ownerPrisma.employee.update({ where: { id: colleague.id }, data: { phone: "+1 555 123 4567" } });
+    // The direct phone edit is part of the personal section: the plain Employee role (personal write `none`) is
+    // refused, and personal write at `self` opens it (mobile-number.int.test.ts covers the permission in full).
+    const refused = await self.request("PATCH", "/api/self-service/phone", { body: { phone: "+1 555 987 6543" } });
+    expect(refused.status).toBe(403);
+    const selfWrite = await ownerPrisma.roleDefinition.create({ data: { tenantId: tenant.id, code: `selfwrite_${Date.now()}`, name: "Self writer", status: "active" } });
+    await ownerPrisma.roleGrant.create({ data: { tenantId: tenant.id, roleId: selfWrite.id, permission: "employee:write", scope: "self" } });
+    await ownerPrisma.userRole.create({ data: { tenantId: tenant.id, userId: employeeUserId, roleId: selfWrite.id, grantedBy: "system" } });
     const first = await self.request("PATCH", "/api/self-service/phone", { body: { phone: "+1 555 123 4567" } });
     expect(first.status).toBe(409);
     const confirmed = await self.request("PATCH", "/api/self-service/phone", { body: { phone: "+1 555 123 4567", acknowledgeDuplicate: true, duplicateReason: "This is my personal number" } });

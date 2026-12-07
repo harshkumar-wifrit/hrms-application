@@ -226,12 +226,20 @@ export type SeededRows = {
   branch: Prisma.BranchModel;
   costCentre: Prisma.CostCentreModel;
   shift: Prisma.ShiftModel;
+  shiftVersion: Prisma.ShiftVersionModel;
+  rotationPattern: Prisma.RotationPatternModel;
+  rotationPatternStep: Prisma.RotationPatternStepModel;
+  shiftAssignment: Prisma.ShiftAssignmentModel;
+  shiftDefault: Prisma.ShiftDefaultModel;
+  rosterOverride: Prisma.RosterOverrideModel;
   employee: Prisma.EmployeeModel;
   user: Prisma.UserModel;
   role: Prisma.RoleDefinitionModel;
   roleGrant: Prisma.RoleGrantModel;
   userRole: Prisma.UserRoleModel;
   fieldGrant: Prisma.FieldGrantModel;
+  /** Spec 78: one active individual override of the seeded user — a Deny of a key they do not hold, so it changes nothing. */
+  userPermissionOverride: Prisma.UserPermissionOverrideModel;
   notification: Prisma.NotificationModel;
   notificationPreference: Prisma.NotificationPreferenceModel;
   notificationDelivery: Prisma.NotificationDeliveryModel;
@@ -296,7 +304,18 @@ export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => 
     data: { tenantId: tenant.id, code: `CC-${tag}`, name: `Cost centre ${tag}` },
   });
   const shift = await ownerPrisma.shift.create({
-    data: { tenantId: tenant.id, name: `Shift ${tag}`, startTime: "09:00", endTime: "18:00" },
+    data: { tenantId: tenant.id, code: `SH-${tag}`.toUpperCase().slice(0, 20), name: `Shift ${tag}`, kind: "fixed", createdBy: "test" },
+  });
+  const shiftVersion = await ownerPrisma.shiftVersion.create({
+    data: {
+      tenantId: tenant.id,
+      shiftId: shift.id,
+      effectiveFrom: new Date("2020-01-01T00:00:00.000Z"),
+      startTime: "09:00",
+      endTime: "18:00",
+      crossesMidnight: false,
+      createdBy: "test",
+    },
   });
   const employee = await createEmployee(tenant, {
     name: `Seeded ${tag}`,
@@ -305,12 +324,35 @@ export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => 
     branchId: branch.id,
     costCentreId: costCentre.id,
   });
+  // Spec 49: one row of each roster table. The assignment and the one-day change are in 2020, so they never meet the
+  // dates the isolation sweep writes (2031); the rotation stays a draft and the default is the seeded branch's own.
+  const rotationPattern = await ownerPrisma.rotationPattern.create({
+    data: { tenantId: tenant.id, name: `Rotation ${tag}`, anchorDate: new Date("2020-01-06T00:00:00.000Z"), status: "draft", createdBy: "test" },
+  });
+  const rotationPatternStep = await ownerPrisma.rotationPatternStep.create({
+    data: { tenantId: tenant.id, patternId: rotationPattern.id, position: 1, shiftId: shift.id, days: 5 },
+  });
+  const shiftAssignment = await ownerPrisma.shiftAssignment.create({
+    data: {
+      tenantId: tenant.id, employeeId: employee.id, shiftId: shift.id,
+      effectiveFrom: new Date("2020-01-01T00:00:00.000Z"), effectiveTo: new Date("2020-12-31T00:00:00.000Z"), createdBy: "test",
+    },
+  });
+  const shiftDefault = await ownerPrisma.shiftDefault.create({
+    data: { tenantId: tenant.id, branchId: branch.id, shiftId: shift.id, effectiveFrom: new Date("2020-01-01T00:00:00.000Z"), createdBy: "test" },
+  });
+  const rosterOverride = await ownerPrisma.rosterOverride.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, date: new Date("2020-06-01T00:00:00.000Z"), isOff: true, reason: `Seeded ${tag}`, createdBy: "test" },
+  });
   const { user } = await createUser(tenant, Role.Employee, { employee });
   const userRole = await ownerPrisma.userRole.findFirstOrThrow({ where: { userId: user.id } });
   const role = await ownerPrisma.roleDefinition.findUniqueOrThrow({ where: { id: userRole.roleId } });
   const roleGrant = await ownerPrisma.roleGrant.findFirstOrThrow({ where: { roleId: role.id } });
   const fieldGrant = await ownerPrisma.fieldGrant.create({
     data: { tenantId: tenant.id, userId: user.id, group: "salary", reason: `Seed marker ${tag}`, grantedBy: "system" },
+  });
+  const userPermissionOverride = await ownerPrisma.userPermissionOverride.create({
+    data: { tenantId: tenant.id, userId: user.id, permission: "report:export", effect: "deny", reason: `Seed marker ${tag}`, createdBy: "system" },
   });
   const notification = await ownerPrisma.notification.create({
     data: {
@@ -631,12 +673,19 @@ export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => 
     branch,
     costCentre,
     shift,
+    shiftVersion,
+    rotationPattern,
+    rotationPatternStep,
+    shiftAssignment,
+    shiftDefault,
+    rosterOverride,
     employee,
     user,
     role,
     roleGrant,
     userRole,
     fieldGrant,
+    userPermissionOverride,
     notification,
     notificationPreference,
     notificationDelivery,
@@ -855,6 +904,40 @@ const tryDeleteLedgerRows: typeof deleteLedgerRows = async (table, remove) => {
   }
 };
 
+/**
+ * Spec 49: shift versions, started assignments, defaults and published rotations are never deleted (database triggers).
+ * The cleanup lifts those triggers for its own transaction only, as `deleteLedgerRows` does for the ledgers, and removes
+ * the tenants' roster rows in foreign-key order. Best effort: the global teardown's TRUNCATE removes whatever is left.
+ */
+const ROSTER_GUARDS = [
+  ["ShiftAssignment", "ShiftAssignment_guard"],
+  ["ShiftDefault", "ShiftDefault_guard"],
+  ["RotationPatternStep", "RotationPatternStep_guard"],
+  ["RotationPattern", "RotationPattern_guard"],
+  ["ShiftVersion", "ShiftVersion_guard"],
+] as const;
+const tryDeleteRosterRows = async (where: { tenantId: { in: string[] } }): Promise<void> => {
+  try {
+    await ownerPrisma.$transaction(
+      async (tx) => {
+        await tx.$executeRawUnsafe("SET LOCAL lock_timeout = '5s'");
+        for (const [table, trigger] of ROSTER_GUARDS) await tx.$executeRawUnsafe(`ALTER TABLE "${table}" DISABLE TRIGGER "${trigger}"`);
+        await tx.rosterOverride.deleteMany({ where });
+        await tx.shiftAssignment.deleteMany({ where });
+        await tx.shiftDefault.deleteMany({ where });
+        await tx.rotationPatternStep.deleteMany({ where });
+        await tx.rotationPattern.deleteMany({ where });
+        await tx.shiftVersion.deleteMany({ where });
+        await tx.shift.deleteMany({ where });
+        for (const [table, trigger] of ROSTER_GUARDS) await tx.$executeRawUnsafe(`ALTER TABLE "${table}" ENABLE TRIGGER "${trigger}"`);
+      },
+      { timeout: 30_000, maxWait: 30_000 },
+    );
+  } catch (err) {
+    console.warn(`[integration] could not clear roster rows (left for the teardown truncate): ${String((err as Error).message).slice(0, 200)}`);
+  }
+};
+
 /** Best-effort removal in foreign-key order. The global teardown truncate is the backstop. */
 export const deleteTenants = async (tenantIds: readonly string[]): Promise<void> => {
   if (tenantIds.length === 0) return;
@@ -870,7 +953,7 @@ export const deleteTenants = async (tenantIds: readonly string[]): Promise<void>
   await ownerPrisma.attendanceDay.deleteMany({ where });
   await ownerPrisma.leaveRequest.deleteMany({ where });
   await ownerPrisma.leaveBalance.deleteMany({ where });
-  await ownerPrisma.shift.deleteMany({ where });
+  await tryDeleteRosterRows(where);
   await ownerPrisma.refreshToken.deleteMany({ where: { userId: { in: userIds } } });
   await ownerPrisma.passwordResetToken.deleteMany({ where: { userId: { in: userIds } } });
   await ownerPrisma.mfaChallenge.deleteMany({ where: { userId: { in: userIds } } });
@@ -888,10 +971,15 @@ export const deleteTenants = async (tenantIds: readonly string[]): Promise<void>
   await ownerPrisma.policyVersion.deleteMany({ where });
   await ownerPrisma.periodLock.deleteMany({ where });
   await ownerPrisma.fieldGrant.deleteMany({ where });
+  // Spec 78: append-only like the ledgers; before users (same-tenant foreign key).
+  await tryDeleteLedgerRows("UserPermissionOverride", (tx) => tx.userPermissionOverride.deleteMany({ where }));
   await ownerPrisma.userRole.deleteMany({ where });
   await ownerPrisma.roleGrant.deleteMany({ where });
   await ownerPrisma.roleDefinition.deleteMany({ where });
   await ownerPrisma.delegation.deleteMany({ where });
+  // Decision OWN-1: the tenant points at its owner's login (and an older tenant at its legacy owner record) with restrict
+  // foreign keys; the schema owner may clear them (the trigger refuses only the runtime tenant role).
+  await ownerPrisma.tenant.updateMany({ where: { id: { in: [...tenantIds] } }, data: { ownerUserId: null, legacyOwnerEmployeeId: null } });
   await ownerPrisma.user.deleteMany({ where });
   await ownerPrisma.employeeEducation.deleteMany({ where });
   await ownerPrisma.bankAccount.deleteMany({ where });

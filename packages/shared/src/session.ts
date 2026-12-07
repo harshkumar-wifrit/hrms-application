@@ -20,6 +20,12 @@ export type SessionUser = {
   role: Role;
   status: UserStatus;
   tenantId: string | null;
+  /**
+   * The organization owner — the company's initial Super Admin (decision OWN-1). Not an employee: `employeeId`,
+   * `employeeName` and `employeeCode` are always null for the owner, so no self-service screen is offered. Display only;
+   * the API decides everything from the database.
+   */
+  owner: boolean;
   employeeId: string | null;
   employeeName: string | null;
   employeeCode: string | null;

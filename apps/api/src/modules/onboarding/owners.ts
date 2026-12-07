@@ -10,7 +10,7 @@
 // operationally joined (a pre-joiner or unconfirmed joiner, `notYetJoined`) owns a task: they can open only their own
 // joining form, so the task would sit unseen.
 import type { OnboardingOwner } from "@hrms/shared";
-import { loadAccess } from "../../lib/access/access.js";
+import { allowHolderIds, loadAccess } from "../../lib/access/access.js";
 import { canReachEmployee } from "../../lib/access/scope.js";
 import { dateOfIso } from "../../lib/dates.js";
 import { notYetJoined } from "../../lib/onboarding/joining-access.js";
@@ -82,7 +82,9 @@ export const onboardingManagerUserIds = async (tx: Tx, tenantId: string, joinerI
     orderBy: [{ grantedAt: "asc" }, { id: "asc" }],
     select: { userId: true },
   });
-  const candidates = await activeUserIds(tx, tenantId, [...new Set(holders.map((row) => row.userId))], joinerId);
+  // Spec 78 §11: individual Allow holders are candidates too; everyone is then judged on effective access below (a Deny excludes).
+  const allowIds = await allowHolderIds(tx, "onboarding:manage");
+  const candidates = await activeUserIds(tx, tenantId, [...new Set([...holders.map((row) => row.userId), ...allowIds])], joinerId);
   const users = await tx.user.findMany({ where: { id: { in: candidates } }, select: { id: true, employeeId: true } });
   const reaching: string[] = [];
   for (const id of candidates) {

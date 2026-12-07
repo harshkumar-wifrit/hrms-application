@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  administratorRefusal,
   assertGrantsConflictFree,
   assertMayAdministerRole,
   assertMayDisableHolder,
@@ -12,6 +13,8 @@ import {
 
 const makeTx = () => ({
   userRole: { findMany: vi.fn(), count: vi.fn() },
+  // Spec 78 §12: active individual Allows count towards a conflict; none unless a test says so.
+  userPermissionOverride: { findMany: vi.fn(async (): Promise<{ userId: string; permission: string; scope: string | null }[]> => []) },
   user: { findUnique: vi.fn() },
   $executeRaw: vi.fn(),
 });
@@ -49,6 +52,18 @@ describe("assertUsersConflictFree", () => {
     await expect(assertUsersConflictFree(tx as never, ["u1"])).rejects.toMatchObject({
       status: 409,
       message: "This would let one person both prepare and approve payroll (payroll:prepare + payroll:approve)",
+    });
+  });
+
+  it("spec 78 §12: an active individual Allow completes a pair, and only active Allows are read (a Deny never cures one)", async () => {
+    const tx = makeTx();
+    tx.userRole.findMany.mockResolvedValue([held("u1", ["payroll:prepare"])]);
+    tx.userPermissionOverride.findMany.mockResolvedValue([{ userId: "u1", permission: "payroll:approve", scope: "all" }]);
+
+    await expect(assertUsersConflictFree(tx as never, ["u1"])).rejects.toMatchObject({ status: 409 });
+    expect(tx.userPermissionOverride.findMany).toHaveBeenCalledWith({
+      where: { userId: { in: ["u1"] }, revokedAt: null, effect: "allow" },
+      select: { userId: true, permission: true, scope: true },
     });
   });
 
@@ -167,5 +182,40 @@ describe("fix 09: who may administer which role", () => {
     expect(() => assertMayDisableHolder(ORG_ADMIN, assigns)).not.toThrow();
     expect(() => assertMayDisableHolder(ORG_ADMIN, [...plain, ...manages])).toThrowError(expect.objectContaining({ status: 403 }));
     expect(() => assertMayDisableHolder(SUPER_ADMIN, manages)).not.toThrow();
+  });
+});
+
+// PLT-004: one rule for every protected administrator (records, rosters, roles, overrides): `administratorRefusal`.
+describe("administratorRefusal — who may act on a protected administrator", () => {
+  const NONE = { canAssignRoles: false, canManageRoles: false };
+  const ASSIGN = { canAssignRoles: true, canManageRoles: false };
+  const FULL = { canAssignRoles: true, canManageRoles: true };
+  const ordinary = [{ permission: "employee:write", scope: "all" }, { permission: "roster:assign", scope: "all" }];
+  const orgAdminGrants = [{ permission: "role:assign", scope: "all" }, { permission: "employee:write", scope: "all" }];
+  const superAdminGrants = [{ permission: "role:manage", scope: "all" }, { permission: "role:assign", scope: "all" }];
+  const settingsOnly = [{ permission: "settings:manage", scope: "all" }];
+
+  it("an ordinary employee is never protected, whatever the actor holds", () => {
+    expect(administratorRefusal(NONE, ordinary, "change the record of")).toBeNull();
+    expect(administratorRefusal(NONE, [], "change the record of")).toBeNull();
+  });
+
+  it("an HR-style actor (company-wide employee and roster write, no role administration) is refused on a protected administrator", () => {
+    expect(administratorRefusal(NONE, orgAdminGrants, "change the record of")).toMatch(/give and take away roles to change the record of someone who administers roles/);
+  });
+
+  it("role:assign may act on an Organization Admin, but not on a Super Admin (needs role:manage)", () => {
+    expect(administratorRefusal(ASSIGN, orgAdminGrants, "change the record of")).toBeNull();
+    expect(administratorRefusal(ASSIGN, superAdminGrants, "change the record of")).toMatch(/Only a Super Admin can change the record of someone who manages roles/);
+    expect(administratorRefusal(FULL, superAdminGrants, "change the record of")).toBeNull();
+  });
+
+  it("a settings:manage holder is protected like a role manager: only role:manage may act on them", () => {
+    expect(administratorRefusal(ASSIGN, settingsOnly, "change the roster of")).toMatch(/Only a Super Admin/);
+    expect(administratorRefusal(FULL, settingsOnly, "change the roster of")).toBeNull();
+  });
+
+  it("the action reads into the message", () => {
+    expect(administratorRefusal(NONE, orgAdminGrants, "assign shifts to")).toMatch(/to assign shifts to someone/);
   });
 });

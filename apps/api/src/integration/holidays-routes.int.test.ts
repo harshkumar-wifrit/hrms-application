@@ -282,7 +282,7 @@ describe("Spec 48 routes: CSV import", { timeout: 300_000 }, () => {
       [9, d("12-25"), "optional", "Pick one"],
     ]);
     const byRow = Object.fromEntries(body.issues.map((i) => [i.rowNumber, `${i.column}: ${i.message}`]));
-    expect(byRow[3]).toMatch(/^date: .*not a real date/);
+    expect(byRow[3]).toMatch(/^date: "[^"]+" is not a valid date\. Use YYYY-MM-DD .* or DD-MM-YYYY/);
     expect(byRow[4]).toMatch(/^date: Duplicate: row 2/);
     expect(byRow[5]).toMatch(new RegExp(`^date: The date must be in ${Y}`));
     expect(byRow[6]).toMatch(/^name: Name the holiday/);

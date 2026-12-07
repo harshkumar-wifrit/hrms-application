@@ -72,6 +72,10 @@ export const PRD_PHASE1_PINNED: Partial<Record<Permission, ExpectedScopes>> = {
   "onboarding:manage": { organization_admin: "all", hr_admin: "all", hr_executive: "department" },
   // Spec 48 / PRD §7 "G (HR policies)": holiday calendars for Super Admin and HR Admin only.
   "holiday:manage": { super_admin: "all", hr_admin: "all" },
+  // Spec 49 §20 (not a PRD §7 cell): shift master for Super Admin and HR Admin; roster assignment for HR Admin and
+  // Organization Admin (all) and HR Executive (department). Managers read the roster through `attendance:read`.
+  "shift:manage": { super_admin: "all", hr_admin: "all" },
+  "roster:assign": { organization_admin: "all", hr_admin: "all", hr_executive: "department" },
   "field:salary:write": { payroll_admin: "all" },
   "field:bank:write": { payroll_admin: "all" },
   "field:statutory_id:write": { hr_admin: "all" },

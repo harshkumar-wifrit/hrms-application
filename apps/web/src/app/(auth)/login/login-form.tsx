@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useTransition, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { CircleAlert } from "lucide-react";
 import { loginSchema, mfaVerifySchema, type Session } from "@hrms/shared";
 import Link from "next/link";
@@ -9,24 +8,19 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "cn";
 import { Input } from "@/components/ui/input";
 import { apiClient, ApiError } from "@/lib/api-client";
-import { defaultLanding } from "@/lib/landing";
+import { landingAfterSignIn } from "@/lib/landing";
 
-function isSafeNextPath(path: string): boolean {
-  return /^\/(?!\/)/.test(path);
-}
-
-// A page the person was sent here from wins; otherwise the platform console, the staff dashboard or ESS (spec 26a).
-function landingFor(session: Session): string {
-  const params = new URLSearchParams(window.location.search);
-  const next = params.get("next");
-  if (next && isSafeNextPath(next)) return next;
-  return defaultLanding(session);
+// The page the person was sent here from, if the account that just signed in may open it; otherwise its own landing
+// page (spec 26a). A full page load, not router.push: nothing the client router kept from another account in this
+// browser is reused, and replace() drops the sign-in page (and its `next`) from history.
+function goToLanding(session: Session) {
+  const next = new URLSearchParams(window.location.search).get("next");
+  window.location.replace(landingAfterSignIn(session, next));
 }
 
 type FieldErrors = { email?: string; password?: string };
 
 export function LoginForm() {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -66,7 +60,7 @@ export function LoginForm() {
           return;
         }
         const session = await apiClient<Session>("/api/auth/me");
-        router.push(landingFor(session));
+        goToLanding(session);
       } catch (error) {
         setFormError(
           error instanceof ApiError ? error.message : "Something went wrong. Try again."
@@ -98,7 +92,7 @@ export function LoginForm() {
       try {
         await apiClient("/api/auth/mfa/verify", { method: "POST", body: parsed.data, skipAuthRetry: true });
         const session = await apiClient<Session>("/api/auth/me");
-        router.push(landingFor(session));
+        goToLanding(session);
       } catch (error) {
         // 401: a wrong code says so; a spent, expired or voided challenge (five wrong codes, five minutes) starts over.
         if (error instanceof ApiError && error.status === 401 && error.message !== "That code is not correct") {

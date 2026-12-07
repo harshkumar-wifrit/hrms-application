@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
-import { MFA_SETUP_PATH, type MfaRecoveryCodesResponse, type MfaStatus } from "@hrms/shared";
+import { MFA_SETUP_PATH, type MfaRecoveryCodesResponse, type MfaSetupResponse, type MfaStatus } from "@hrms/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,7 +21,8 @@ export function MfaCard() {
   const [status, setStatus] = useState<MfaStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [settingUp, setSettingUp] = useState(false);
-  const [dialog, setDialog] = useState<"disable" | "regenerate" | null>(null);
+  const [dialog, setDialog] = useState<"disable" | "regenerate" | "replace" | null>(null);
+  const [replacement, setReplacement] = useState<MfaSetupResponse | null>(null);
   const [newCodes, setNewCodes] = useState<string[] | null>(null);
 
   const load = useCallback(() => {
@@ -72,7 +73,17 @@ export function MfaCard() {
           />
         )}
 
-        {status?.enrolled && (
+        {status?.enrolled && replacement && (
+          <MfaSetupFlow
+            replacement={replacement}
+            onComplete={() => {
+              setReplacement(null);
+              load();
+            }}
+          />
+        )}
+
+        {status?.enrolled && !replacement && (
           <div className="space-y-3">
             <p className="flex items-center gap-2 text-sm">
               <ShieldCheck className="size-4 text-success" aria-hidden="true" />
@@ -86,9 +97,14 @@ export function MfaCard() {
               <Button variant="outline" onClick={() => setDialog("regenerate")}>
                 Replace recovery codes
               </Button>
-              <Button variant="outline" onClick={() => setDialog("disable")}>
-                Turn off
+              <Button variant="outline" onClick={() => setDialog("replace")}>
+                Replace authenticator
               </Button>
+              {status.canTurnOff && (
+                <Button variant="outline" onClick={() => setDialog("disable")}>
+                  Turn off
+                </Button>
+              )}
             </div>
           </div>
         )}
@@ -112,6 +128,19 @@ export function MfaCard() {
             // A required role is held to set-up again; a hard navigation lets the server say so.
             if (status?.required) window.location.assign(MFA_SETUP_PATH);
             else load();
+          }}
+        />
+      )}
+      {dialog === "replace" && (
+        <MfaProofDialog<MfaSetupResponse>
+          title="Replace your authenticator?"
+          description="For a new or lost phone. Your current app keeps working until the new one is confirmed. Enter your password and a code (or a recovery code) to start."
+          endpoint="/api/auth/mfa/setup"
+          submitLabel="Continue"
+          onClose={() => setDialog(null)}
+          onDone={(result) => {
+            setDialog(null);
+            setReplacement(result);
           }}
         />
       )}

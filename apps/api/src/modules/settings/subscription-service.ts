@@ -1,5 +1,6 @@
 import { ModuleCode, type SubscriptionModule, type SubscriptionResponse } from "@hrms/shared";
 import { tenantPrisma } from "../../lib/tenant-scope.js";
+import { workforceWhere } from "../../lib/access/ownership.js";
 import { toModuleDetail } from "../tenants/service.js";
 
 const MODULE_ORDER: ModuleCode[] = [ModuleCode.CoreHr, ModuleCode.Attendance, ModuleCode.Ess, ModuleCode.Reports];
@@ -14,7 +15,8 @@ const MODULE_ORDER: ModuleCode[] = [ModuleCode.CoreHr, ModuleCode.Attendance, Mo
 export const getSubscription = async (tenantId: string): Promise<SubscriptionResponse> => {
   const [rows, employees, activeUsers] = await Promise.all([
     tenantPrisma.tenantModule.findMany({ where: { tenantId }, include: { module: true } }),
-    tenantPrisma.employee.count({ where: { status: "active" } }),
+    // Decision OWN-1: the owner's legacy employee record (older tenants) takes no seat.
+    tenantPrisma.employee.count({ where: { ...(await workforceWhere(tenantPrisma)), status: "active" } }),
     tenantPrisma.user.count({ where: { status: "active" } }),
   ]);
 

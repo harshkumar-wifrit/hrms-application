@@ -8,6 +8,27 @@ export const optionalText = (max: number, tooLong: string) =>
     .nullish()
     .transform((value) => (value ? value : null));
 
+/**
+ * A mobile number as typed, Indian or international: an optional leading `+`, then digits with spaces, hyphens or
+ * brackets between them, 7 to 15 digits (E.164 allows 15). Kept as the string the user typed, trimmed. Blank is no number.
+ */
+const MOBILE_PATTERN = /^\+?[\d\s()-]+$/;
+export const MOBILE_ERROR = "Enter a valid mobile number, such as +91 98450 12345";
+export const isMobileOrBlank = (value: string | null): boolean => {
+  if (value === null) return true;
+  const digits = value.replace(/\D/g, "").length;
+  return MOBILE_PATTERN.test(value) && digits >= 7 && digits <= 15;
+};
+
+/** An optional mobile number (blank or missing is no number). */
+export const optionalPhone = z
+  .string()
+  .trim()
+  .max(30, "Phone must be 30 characters or fewer")
+  .nullish()
+  .transform((value) => (value ? value : null))
+  .refine(isMobileOrBlank, MOBILE_ERROR);
+
 export const optionalId = z
   .string()
   .trim()
