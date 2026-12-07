@@ -49,6 +49,14 @@ const envObject = z.object({
   // When the service cannot be reached: `open` accepts the password and logs a warning (the default — a third-party
   // outage must not stop people setting a password); `closed` refuses it with "try again later".
   PASSWORD_BREACH_CHECK_FAILURE: z.enum(["open", "closed"]).default("open"),
+  // TEMPORARY, local development and tests only: `true` accepts any new password of 4+ characters (no length-12 rule,
+  // no name/common/breached checks — see `PasswordPolicyMode` in @hrms/shared). Hashing, sign-in, lockout and MFA are
+  // unchanged, and existing passwords are not touched. Refused when NODE_ENV=production or when either database URL
+  // is not on this machine, so a staging or production deployment cannot turn it on by mistake.
+  AUTH_RELAXED_PASSWORD_POLICY: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
   // Multi-factor authentication (spec 32, PLT-002). The `mfa_challenge` cookie is signed with its own secret, so a leaked
   // access-token secret cannot forge one. Required in production; elsewhere it is derived from JWT_ACCESS_SECRET.
   MFA_CHALLENGE_SECRET: z.string().min(32).optional(),
@@ -80,8 +88,36 @@ const envObject = z.object({
   VIRUS_SCANNER: z.enum(["noop", "eicar"]).default("eicar"),
 });
 
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+/** True only for a database URL whose host is this machine. Anything unparseable counts as not local. */
+export const isLocalDatabaseUrl = (url: string): boolean => {
+  try {
+    return LOCAL_HOSTS.has(new URL(url).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+};
+
 export const envSchema = envObject
   .superRefine((value, ctx) => {
+    if (value.AUTH_RELAXED_PASSWORD_POLICY && value.NODE_ENV === "production") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["AUTH_RELAXED_PASSWORD_POLICY"],
+        message: "AUTH_RELAXED_PASSWORD_POLICY=true is not allowed when NODE_ENV=production: it is for local development only. Remove it.",
+      });
+    } else if (
+      value.AUTH_RELAXED_PASSWORD_POLICY &&
+      !(isLocalDatabaseUrl(value.DATABASE_URL) && isLocalDatabaseUrl(value.DATABASE_URL_PLATFORM))
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["AUTH_RELAXED_PASSWORD_POLICY"],
+        message:
+          "AUTH_RELAXED_PASSWORD_POLICY=true needs a database on this machine (localhost / 127.0.0.1): it is refused against a hosted database such as staging. Remove it.",
+      });
+    }
     const provider = value.EMAIL_PROVIDER ?? (value.NODE_ENV === "production" ? "smtp" : "log");
     if (provider === "smtp" && !value.SMTP_URL) {
       ctx.addIssue({

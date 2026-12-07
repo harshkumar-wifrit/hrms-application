@@ -6,6 +6,10 @@ import { env } from "./lib/env.js";
 
 const app = createApp();
 
+if (env.AUTH_RELAXED_PASSWORD_POLICY) {
+  console.warn("[auth] AUTH_RELAXED_PASSWORD_POLICY=true — new passwords need only 4 characters. Local development only.");
+}
+
 const startupRole: Role = Role.PlatformAdmin;
 
 app.listen(env.API_PORT, () => {

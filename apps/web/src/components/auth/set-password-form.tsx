@@ -3,10 +3,11 @@
 import { useState, useTransition, type FormEvent } from "react";
 import Link from "next/link";
 import { CircleAlert, CircleCheck } from "lucide-react";
-import { newPasswordSchema } from "@hrms/shared";
+import { newPasswordSchemaFor } from "@hrms/shared";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { apiClient, ApiError } from "@/lib/api-client";
+import { passwordPolicyMode } from "@/lib/password-policy";
 import { cn } from "cn";
 import { PasswordRequirements } from "./password-requirements";
 
@@ -41,7 +42,7 @@ export function SetPasswordForm({
     setFormError(null);
     if (!token) return;
 
-    const parsed = newPasswordSchema.safeParse(password);
+    const parsed = newPasswordSchemaFor(passwordPolicyMode).safeParse(password);
     if (!parsed.success) {
       setErrors({ password: parsed.error.issues[0]?.message });
       return;

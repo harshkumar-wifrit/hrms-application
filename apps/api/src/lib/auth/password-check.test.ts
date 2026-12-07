@@ -105,3 +105,38 @@ describe("PLT-002 assertPasswordAllowed", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 });
+
+describe("relaxed development password policy (AUTH_RELAXED_PASSWORD_POLICY)", () => {
+  const context = { email: "test@acme.in", name: "Test User" };
+
+  it("is strict by default (the flag is off unless set)", async () => {
+    const { passwordPolicyMode } = await import("./password-check.js");
+    expect(passwordPolicyMode).toBe("strict");
+    await expect(assertPasswordAllowed("test", context, "password", { checker: never })).rejects.toMatchObject({ field: "password" });
+  });
+
+  it("accepts a four-character password with no composition, name, common or breach checks", async () => {
+    for (const password of ["test", "1234", "aaaa", "abcd"]) {
+      await expect(assertPasswordAllowed(password, context, "password", { checker: always, mode: "relaxed" })).resolves.toBeUndefined();
+    }
+  });
+
+  it("still refuses fewer than four characters, and more than 72 bytes", async () => {
+    for (const password of ["", "a", "ab", "abc"]) {
+      await expect(assertPasswordAllowed(password, context, "password", { checker: never, mode: "relaxed" })).rejects.toMatchObject({
+        status: 400,
+        message: "Use at least 4 characters",
+        field: "password",
+      });
+    }
+    await expect(assertPasswordAllowed("a".repeat(73), context, "password", { checker: never, mode: "relaxed" })).rejects.toBeTruthy();
+  });
+
+  it("keeps every strict rule in strict mode", async () => {
+    await expect(assertPasswordAllowed("abcdefghijk", context, "password", { checker: never, mode: "strict" })).rejects.toMatchObject({
+      message: "Use at least 12 characters",
+    });
+    await expect(assertPasswordAllowed("a1b2c3d4e5f6", context, "password", { checker: always, mode: "strict" })).rejects.toBeTruthy();
+    await expect(assertPasswordAllowed("a1b2c3d4e5f6", context, "password", { checker: never, mode: "strict" })).resolves.toBeUndefined();
+  });
+});

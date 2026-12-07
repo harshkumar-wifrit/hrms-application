@@ -6,6 +6,12 @@ const worktreeRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const dependencyRoot = resolve(worktreeRoot, "../..");
 
 const nextConfig: NextConfig = {
+  // The relaxed development password policy (see apps/web/src/lib/password-policy.ts). Inlined into the client bundle;
+  // only `next dev` (NODE_ENV=development) can turn it on, so a production build always ships the strict policy.
+  env: {
+    AUTH_RELAXED_PASSWORD_POLICY:
+      process.env.NODE_ENV === "development" && process.env.AUTH_RELAXED_PASSWORD_POLICY === "true" ? "true" : "false",
+  },
   // Local verification builds set NEXT_DIST_DIR so they never overwrite the .next of a running server.
   distDir: process.env.NEXT_DIST_DIR ?? ".next",
   transpilePackages: ["@hrms/shared"],

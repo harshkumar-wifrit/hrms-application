@@ -5,9 +5,26 @@
 // whether the password has appeared in a known breach. The breach check sits behind `BreachedPasswordChecker` so the
 // network is one small class, a fake in tests, and a one-line switch (`PASSWORD_BREACH_CHECK=off`).
 import { createHash } from "node:crypto";
-import { BREACHED_PASSWORD_MESSAGE, newPasswordSchema, passwordPolicyIssue, type PasswordContext } from "@hrms/shared";
+import {
+  BREACHED_PASSWORD_MESSAGE,
+  newPasswordSchemaFor,
+  passwordPolicyIssue,
+  passwordRequestSchemas,
+  type PasswordContext,
+  type PasswordPolicyMode,
+} from "@hrms/shared";
 import { env } from "../env.js";
 import { AppError } from "../errors.js";
+
+/**
+ * The policy this process enforces for a NEW password. `relaxed` only with AUTH_RELAXED_PASSWORD_POLICY=true, which the
+ * env schema already refuses in production and against a non-local database; the NODE_ENV test here is a second lock.
+ */
+export const passwordPolicyMode: PasswordPolicyMode =
+  env.AUTH_RELAXED_PASSWORD_POLICY && env.NODE_ENV !== "production" ? "relaxed" : "strict";
+
+/** The reset / accept-invite / change-password bodies for that policy — what the auth routes parse with. */
+export const passwordRequests = passwordRequestSchemas(passwordPolicyMode);
 
 export interface BreachedPasswordChecker {
   /** True if the password is known to be breached. Throws if the answer cannot be had. */
@@ -76,10 +93,14 @@ export const assertPasswordAllowed = async (
   password: string,
   context: PasswordContext,
   field = "password",
-  options: { checker?: BreachedPasswordChecker; warn?: Warn; onUnavailable?: "open" | "closed" } = {},
+  options: { checker?: BreachedPasswordChecker; warn?: Warn; onUnavailable?: "open" | "closed"; mode?: PasswordPolicyMode } = {},
 ): Promise<void> => {
-  const length = newPasswordSchema.safeParse(password);
+  const mode = options.mode ?? passwordPolicyMode;
+  const length = newPasswordSchemaFor(mode).safeParse(password);
   if (!length.success) throw validation(length.error.issues[0]?.message ?? "Choose a stronger password", field);
+  // Relaxed (local development only): length is the whole rule. Nearly every short password is in a breach list,
+  // so the breach check would make the mode useless; the name/common checks go with it.
+  if (mode === "relaxed") return;
 
   const issue = passwordPolicyIssue(password, context);
   if (issue) throw validation(issue, field);

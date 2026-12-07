@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { newPasswordSchema, passwordPolicyIssue, PASSWORD_MAX_BYTES, PASSWORD_MIN_LENGTH } from "@hrms/shared";
+import {
+  changePasswordSchema,
+  newPasswordSchema,
+  newPasswordSchemaFor,
+  passwordMinLength,
+  passwordPolicyIssue,
+  passwordRequestSchemas,
+  PASSWORD_MAX_BYTES,
+  PASSWORD_MIN_LENGTH,
+  RELAXED_PASSWORD_MIN_LENGTH,
+  resetPasswordSchema,
+} from "@hrms/shared";
 
 // PLT-002: the strong-password policy. One set of rules in @hrms/shared, used by the form and the server.
 describe("PLT-002 password length", () => {
@@ -54,5 +65,33 @@ describe("PLT-002 password policy against the person and the obvious", () => {
 
   it("does not need a context", () => {
     expect(passwordPolicyIssue("a perfectly unremarkable sentence")).toBeNull();
+  });
+});
+
+describe("password policy modes (relaxed = local development only)", () => {
+  it("strict is the production policy and the default request schemas", () => {
+    expect(passwordMinLength("strict")).toBe(PASSWORD_MIN_LENGTH);
+    expect(newPasswordSchemaFor("strict")).toBe(newPasswordSchema);
+    expect(resetPasswordSchema.safeParse({ token: "t".repeat(64), password: "test" }).success).toBe(false);
+    expect(changePasswordSchema.safeParse({ currentPassword: "x", newPassword: "test" }).success).toBe(false);
+  });
+
+  it("relaxed needs 4 characters and nothing else, up to the same 72 bytes", () => {
+    const schema = newPasswordSchemaFor("relaxed");
+    expect(passwordMinLength("relaxed")).toBe(RELAXED_PASSWORD_MIN_LENGTH);
+    expect(RELAXED_PASSWORD_MIN_LENGTH).toBe(4);
+    expect(schema.safeParse("abc").success).toBe(false);
+    expect(schema.safeParse("test").success).toBe(true);
+    expect(schema.safeParse("a".repeat(PASSWORD_MAX_BYTES + 1)).success).toBe(false);
+  });
+
+  it("relaxed request bodies accept a four-character password and still need the token and current password", () => {
+    const relaxed = passwordRequestSchemas("relaxed");
+    expect(relaxed.resetPassword.safeParse({ token: "t".repeat(64), password: "test" }).success).toBe(true);
+    expect(relaxed.acceptInvite.safeParse({ token: "t".repeat(64), password: "test" }).success).toBe(true);
+    expect(relaxed.acceptInvite.safeParse({ token: "bad", password: "test" }).success).toBe(false);
+    expect(relaxed.changePassword.safeParse({ currentPassword: "old!", newPassword: "test" }).success).toBe(true);
+    expect(relaxed.changePassword.safeParse({ currentPassword: "", newPassword: "test" }).success).toBe(false);
+    expect(relaxed.changePassword.safeParse({ currentPassword: "old!", newPassword: "abc" }).success).toBe(false);
   });
 });

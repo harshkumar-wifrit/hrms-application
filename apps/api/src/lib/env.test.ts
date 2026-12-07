@@ -139,3 +139,38 @@ describe("document storage (spec 36)", () => {
     expect(custom.success && custom.data.API_PUBLIC_URL).toBe("https://api.example.com");
   });
 });
+
+describe("AUTH_RELAXED_PASSWORD_POLICY (local development only)", () => {
+  it("defaults to false everywhere", () => {
+    for (const NODE_ENV of ["development", "test", "production"] as const) {
+      const result = envSchema.safeParse({ ...base, NODE_ENV });
+      expect(result.success && result.data.AUTH_RELAXED_PASSWORD_POLICY).toBe(false);
+    }
+  });
+
+  it.each(["development", "test"] as const)("can be turned on in %s against a local database", (NODE_ENV) => {
+    const result = envSchema.safeParse({ ...base, NODE_ENV, AUTH_RELAXED_PASSWORD_POLICY: "true" });
+    expect(result.success && result.data.AUTH_RELAXED_PASSWORD_POLICY).toBe(true);
+  });
+
+  it("is refused in production (staging runs as production too), even with a local database", () => {
+    const result = envSchema.safeParse({ ...base, NODE_ENV: "production", AUTH_RELAXED_PASSWORD_POLICY: "true" });
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.issues.map((issue) => issue.path)).toContainEqual(["AUTH_RELAXED_PASSWORD_POLICY"]);
+  });
+
+  it.each([
+    ["DATABASE_URL", "postgresql://app:x@ep-cool-name-123.ap-southeast-1.aws.neon.tech/hrms?sslmode=require"],
+    ["DATABASE_URL_PLATFORM", "postgresql://platform:x@staging-db.internal:5432/hrms"],
+    ["DATABASE_URL", "not a url"],
+  ])("is refused in development when %s is not on this machine (%s)", (key, url) => {
+    const result = envSchema.safeParse({ ...base, NODE_ENV: "development", AUTH_RELAXED_PASSWORD_POLICY: "true", [key]: url });
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.issues[0]?.path).toEqual(["AUTH_RELAXED_PASSWORD_POLICY"]);
+  });
+
+  it("accepts only true or false", () => {
+    expect(envSchema.safeParse({ ...base, AUTH_RELAXED_PASSWORD_POLICY: "yes" }).success).toBe(false);
+    expect(envSchema.safeParse({ ...base, AUTH_RELAXED_PASSWORD_POLICY: "1" }).success).toBe(false);
+  });
+});
