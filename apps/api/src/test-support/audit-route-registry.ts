@@ -35,6 +35,14 @@ const ONBOARDING_RESCHEDULE = "onboarding-reschedule.int.test.ts";
 const SHIFT_ROSTER = "shift-roster.int.test.ts";
 
 export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
+  "POST /api/attendance/punches": exempt("The append-only punch is the immutable attendance event; a separate audit row is unnecessary.", "Spec 51; PRD ATT-001"),
+  // ── Attendance policy groups (spec 50) ──
+  "POST /api/settings/employee-groups": audited("employee-groups/service", "employee_group.created", "EmployeeGroup", "employee-groups.int.test.ts"),
+  "PATCH /api/settings/employee-groups/:id": audited("employee-groups/service", "employee_group.updated", "EmployeeGroup", "employee-groups.int.test.ts"),
+  "POST /api/settings/employee-groups/:id/deactivate": audited("employee-groups/service", "employee_group.deactivated", "EmployeeGroup", "employee-groups.int.test.ts"),
+  "POST /api/settings/employee-groups/:id/reactivate": audited("employee-groups/service", "employee_group.reactivated", "EmployeeGroup", "employee-groups.int.test.ts"),
+  "POST /api/settings/employee-groups/:id/members": audited("employee-groups/service", "employee_group.members_assigned|employee_group.members_transferred", "EmployeeGroup", "employee-groups.int.test.ts"),
+  "POST /api/settings/employee-groups/:id/members/:membershipId/end": audited("employee-groups/service", "employee_group.member_removed", "EmployeeGroupMembership", "employee-groups.int.test.ts"),
   "POST /api/resignations/mine": audited("resignations/service", "resignation.submit", "Resignation", "resignation.int.test.ts"),
   "POST /api/resignations/mine/:id/withdraw": audited("resignations/service", "resignation.withdrawn", "Resignation", "resignation.int.test.ts"),
   "POST /api/resignations/mine/:id/resubmit": audited("resignations/service", "resignation.resubmit", "Resignation", "resignation.int.test.ts"),
@@ -179,6 +187,9 @@ export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
   "PATCH /api/settings/policies/versions/:id": audited("settings/policy-service", "policy.draft_update", "PolicyVersion", "policy.int.test.ts"),
   "DELETE /api/settings/policies/versions/:id": audited("settings/policy-service", "policy.discard", "PolicyVersion", "policy.int.test.ts"),
   "POST /api/settings/policies/versions/:id/publish": audited("settings/policy-service", "policy.publish", "PolicyVersion", "policy.int.test.ts"),
+  "POST /api/settings/policies/versions/:id/deactivate": audited("settings/policy-service", "policy.deactivate", "PolicyVersion", "attendance-policy.int.test.ts"),
+  "POST /api/settings/policies/versions/:id/cancel": audited("settings/policy-service", "policy.cancel", "PolicyVersion", "attendance-policy.int.test.ts"),
+  "POST /api/settings/policies/versions/:id/replace": audited("settings/policy-service", "policy.publish", "PolicyVersion", "attendance-policy.int.test.ts"),
   "POST /api/settings/policies/:type/preview": exempt("Calculates a preview of a draft without persisting anything.", "PRD §8 policy versioning; spec 33"),
   // ── Notifications (spec 30) ──
   "POST /api/settings/notification-deliveries/:id/retry": audited("notifications/delivery-service", "notification_delivery.retry", "NotificationDelivery", "notifications.int.test.ts"),
@@ -268,6 +279,7 @@ export const AUDIT_SERVICE_FILES: Record<string, string> = {
   "settings/access-review-service": "modules/settings/access-review-service.ts",
   "settings/user-permission-service": "modules/settings/user-permission-service.ts",
   "settings/policy-service": "modules/settings/policy-service.ts",
+  "employee-groups/service": "modules/employee-groups/service.ts",
   "notifications/delivery-service": "modules/notifications/delivery-service.ts",
   "notifications/template-service": "modules/notifications/template-service.ts",
   "notifications/preference-service": "modules/notifications/preference-service.ts",

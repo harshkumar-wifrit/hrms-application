@@ -31,6 +31,8 @@ import { approvalSlaSchedule, delegationEndSchedule } from "../approvals/approva
 import { importStagingPurgeSchedule } from "../core-hr/import-retention-defaults.js";
 import { documentExpirySchedule, seedDocumentTypes } from "../documents/document-type-defaults.js";
 import { digestSchedule } from "../notifications/digest-schedule.js";
+import { dateOfIso, todayInTimeZone } from "../../lib/dates.js";
+import { ATTENDANCE_PERIOD, ATTENDANCE_PERIOD_DEFAULTS, ATTENDANCE_RULES, ATTENDANCE_RULES_DEFAULTS } from "../../lib/policy/types/attendance-rules.js";
 import type { ListTenantsQuery } from "./schema.js";
 
 const PASSWORD_SALT_ROUNDS = 12;
@@ -183,6 +185,43 @@ export const createTenant = async (input: CreateTenantInput, actorUserId: string
 
       // New tenants start with the mandatory manager → HR resignation chain. Existing tenants are
       // handled by the additive migration only when they have no resignation chain of their own.
+      // Spec 50: starter policies are drafts. A company administrator must review and publish them.
+      const starterPolicyDrafts = [
+        { policyType: ATTENDANCE_RULES, config: ATTENDANCE_RULES_DEFAULTS },
+        { policyType: ATTENDANCE_PERIOD, config: ATTENDANCE_PERIOD_DEFAULTS },
+      ] as const;
+      const starterEffectiveFrom = todayInTimeZone(tenant.timezone);
+      for (const starter of starterPolicyDrafts) {
+        const policy = await tx.policyVersion.create({
+          data: {
+            tenantId: tenant.id,
+            policyType: starter.policyType,
+            scopeType: "none",
+            scopeId: "",
+            version: 1,
+            effectiveFrom: dateOfIso(starterEffectiveFrom),
+            config: starter.config as Prisma.InputJsonValue,
+            status: "draft",
+            changeReason: "Editable starter draft for review; not active until published.",
+            createdBy: admin.id,
+          },
+        });
+        await writeAudit(tx, {
+          tenantId: tenant.id,
+          actorUserId: admin.id,
+          action: "policy.draft_create",
+          recordType: "PolicyVersion",
+          recordId: policy.id,
+          diff: {
+            version: { from: null, to: policy.version },
+            scope: { from: null, to: "none:" },
+            effectiveFrom: { from: null, to: starterEffectiveFrom },
+            config: { from: null, to: starter.config },
+          },
+          reason: "Editable starter draft for review; not active until published.",
+        });
+      }
+
       await tx.approvalChain.create({ data: {
         tenantId: tenant.id, requestType: "resignation", version: 1, status: "active",
         effectiveFrom: new Date("2000-01-01T00:00:00.000Z"),

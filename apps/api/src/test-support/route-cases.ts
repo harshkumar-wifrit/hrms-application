@@ -41,6 +41,7 @@ export type IsolationContext = {
     legalEntity: () => Promise<Prisma.LegalEntityModel>;
     branch: () => Promise<Prisma.BranchModel>;
     costCentre: () => Promise<Prisma.CostCentreModel>;
+    employeeGroup: (status?: "active" | "inactive") => Promise<Prisma.EmployeeGroupModel>;
     employee: () => Promise<Prisma.EmployeeModel>;
     user: (role: "hr" | "manager" | "employee") => Promise<Prisma.UserModel>;
     /** A login of tenant A that was invited and has not chosen a password yet, so its invite can be resent. */
@@ -213,6 +214,8 @@ export type TenantRouteCase = {
   permission: Permission | Permission[];
   /** Absent for routes that belong to no module (Settings). */
   module?: ModuleCode;
+  /** Strict input schemas reject a smuggled tenantId on these channels with a validation response. */
+  smuggledInputStatus?: { query?: number; body?: number };
   /** Uses tenant B's id in the path. Expect 404 — never 403, never B's data. */
   foreign?: (ctx: IsolationContext) => Maybe<Probe>;
   /** Carries B's ids in the body (managerId, departmentId, …). Expect a 4xx and no change to B. */
@@ -563,6 +566,10 @@ const importBatchPath = async (ctx: IsolationContext, suffix = ""): Promise<stri
 };
 
 export const ROUTE_CASES: Record<string, RouteCase> = {
+  // The sweep tenant has no published attendance rules; authorized access reaches that configuration gate.
+  "GET /api/attendance/me": { kind: "tenant", module: "attendance", permission: "attendance:check-in", own: () => ({ path: "/api/attendance/me", status: 409 }) },
+  "GET /api/attendance/me/eligibility": { kind: "tenant", module: "attendance", permission: "attendance:check-in", own: () => ({ path: "/api/attendance/me/eligibility", status: 200 }) },
+  "POST /api/attendance/punches": { kind: "tenant", module: "attendance", permission: "attendance:check-in", own: () => ({ path: "/api/attendance/punches", body: { kind: "in", idempotencyKey: randomUUID() }, status: 409 }) },
   "GET /api/resignations/mine": { kind: "tenant-session", own: () => ({ path: "/api/resignations/mine", status: 200 }) },
   "GET /api/resignations/preview": { kind: "tenant-session", own: () => ({ path: "/api/resignations/preview", status: 409 }) },
   "GET /api/resignations/mine/notice-term": { kind: "tenant-session", own: () => ({ path: "/api/resignations/mine/notice-term", status: 200 }) },
@@ -1494,6 +1501,68 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
     permission: "settings:manage",
     own: () => ({ path: `${SETTINGS}/subscription`, status: 200 }),
   },
+  // Spec 50: policy groups are tenant-owned and their membership history is retained.
+  [`GET ${SETTINGS}/employee-groups`]: {
+    kind: "tenant", permission: "policy:configure",
+    own: () => ({ path: `${SETTINGS}/employee-groups`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/employee-groups/employee-options`]: {
+    kind: "tenant", permission: "policy:configure",
+    smuggledInputStatus: { query: 400 },
+    own: () => ({ path: `${SETTINGS}/employee-groups/employee-options`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/employee-groups`]: {
+    kind: "tenant", permission: "policy:configure",
+    smuggledInputStatus: { body: 400 },
+    own: (ctx) => ({ path: `${SETTINGS}/employee-groups`, body: { code: ctx.unique("grp"), name: ctx.unique("Policy group") }, status: 201 }),
+  },
+  [`PATCH ${SETTINGS}/employee-groups/:id`]: {
+    kind: "tenant", permission: "policy:configure",
+    smuggledInputStatus: { body: 400 },
+    foreign: (ctx) => ({ path: `${SETTINGS}/employee-groups/${ctx.b.rows.employeeGroup.id}`, body: { name: "Changed group" } }),
+    own: async (ctx) => ({ path: `${SETTINGS}/employee-groups/${(await ctx.fresh.employeeGroup()).id}`, body: { name: ctx.unique("Updated group") }, status: 200 }),
+  },
+  [`POST ${SETTINGS}/employee-groups/:id/deactivate`]: {
+    kind: "tenant", permission: "policy:configure",
+    smuggledInputStatus: { body: 400 },
+    foreign: (ctx) => ({ path: `${SETTINGS}/employee-groups/${ctx.b.rows.employeeGroup.id}/deactivate`, body: { changeReason: "Isolation sweep deactivation" } }),
+    own: async (ctx) => ({ path: `${SETTINGS}/employee-groups/${(await ctx.fresh.employeeGroup()).id}/deactivate`, body: { changeReason: "Isolation sweep deactivation" }, status: 200 }),
+  },
+  [`POST ${SETTINGS}/employee-groups/:id/reactivate`]: {
+    kind: "tenant", permission: "policy:configure",
+    smuggledInputStatus: { body: 400 },
+    foreign: (ctx) => ({ path: `${SETTINGS}/employee-groups/${ctx.b.rows.employeeGroup.id}/reactivate`, body: { changeReason: "Isolation sweep reactivation" } }),
+    own: async (ctx) => ({ path: `${SETTINGS}/employee-groups/${(await ctx.fresh.employeeGroup("inactive")).id}/reactivate`, body: { changeReason: "Isolation sweep reactivation" }, status: 200 }),
+  },
+  [`GET ${SETTINGS}/employee-groups/:id/members`]: {
+    kind: "tenant", permission: "policy:configure",
+    foreign: (ctx) => ({ path: `${SETTINGS}/employee-groups/${ctx.b.rows.employeeGroup.id}/members` }),
+    own: async (ctx) => ({ path: `${SETTINGS}/employee-groups/${(await ctx.fresh.employeeGroup()).id}/members`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/employee-groups/:id/history`]: {
+    kind: "tenant", permission: "policy:configure",
+    foreign: (ctx) => ({ path: `${SETTINGS}/employee-groups/${ctx.b.rows.employeeGroup.id}/history` }),
+    own: async (ctx) => ({ path: `${SETTINGS}/employee-groups/${(await ctx.fresh.employeeGroup()).id}/history`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/employee-groups/:id/members`]: {
+    kind: "tenant", permission: "policy:configure",
+    smuggledInputStatus: { body: 400 },
+    foreign: (ctx) => ({ path: `${SETTINGS}/employee-groups/${ctx.b.rows.employeeGroup.id}/members`, body: { employeeIds: [ctx.b.rows.employee.id], effectiveFrom: "2031-01-08", changeReason: "Isolation sweep assignment" } }),
+    own: async (ctx) => {
+      const [group, employee] = await Promise.all([ctx.fresh.employeeGroup(), ctx.fresh.employee()]);
+      return { path: `${SETTINGS}/employee-groups/${group.id}/members`, body: { employeeIds: [employee.id], effectiveFrom: "2031-01-08", changeReason: "Isolation sweep assignment" }, status: 201 };
+    },
+  },
+  [`POST ${SETTINGS}/employee-groups/:id/members/:membershipId/end`]: {
+    kind: "tenant", permission: "policy:configure",
+    smuggledInputStatus: { body: 400 },
+    foreign: (ctx) => ({ path: `${SETTINGS}/employee-groups/${ctx.b.rows.employeeGroup.id}/members/${ctx.b.rows.employeeGroup.id}/end`, body: { effectiveFrom: "2031-01-08", changeReason: "Isolation sweep membership end" } }),
+    own: async (ctx) => {
+      const [group, employee] = await Promise.all([ctx.fresh.employeeGroup(), ctx.fresh.employee()]);
+      const membership = await ownerPrisma.employeeGroupMembership.create({ data: { tenantId: ctx.a.tenant.id, groupId: group.id, employeeId: employee.id, effectiveFrom: utcDay("2031-01-01"), assignedBy: ctx.a.admin.id } });
+      return { path: `${SETTINGS}/employee-groups/${group.id}/members/${membership.id}/end`, body: { effectiveFrom: "2031-01-08", changeReason: "Isolation sweep membership end" }, status: 200 };
+    },
+  },
   [`GET ${SETTINGS}/policies`]: {
     kind: "tenant",
     permission: "policy:configure",
@@ -1503,6 +1572,23 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
     kind: "tenant",
     permission: "policy:configure",
     own: () => ({ path: `${SETTINGS}/policies/employee_id_format`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/policies/versions/:id/end-impact`]: {
+    kind: "tenant",
+    permission: "policy:configure",
+    smuggledInputStatus: { query: 400 },
+    foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}/end-impact?effectiveFrom=2031-01-01` }),
+    own: async (ctx) => {
+      const branch = await ctx.fresh.branch();
+      const version = await ownerPrisma.policyVersion.create({
+        data: {
+          tenantId: ctx.a.tenant.id, policyType: "employee_id_format", scopeType: "branch", scopeId: branch.id, version: 1,
+          effectiveFrom: utcDay("2030-01-01"), config: { schemaVersion: 1, prefix: "ISO", separator: "-", padLength: 4, startAt: 1 },
+          status: "active", changeReason: "Isolation sweep end-impact", createdBy: ctx.a.admin.id,
+        },
+      });
+      return { path: `${SETTINGS}/policies/versions/${version.id}/end-impact?effectiveFrom=2031-01-01`, status: 409 };
+    },
   },
   [`POST ${SETTINGS}/policies/:type/preview`]: {
     kind: "tenant",
@@ -1547,6 +1633,61 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
     permission: "policy:configure",
     foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}/publish` }),
     own: async (ctx) => ({ path: `${SETTINGS}/policies/versions/${(await ctx.fresh.policyDraft()).id}/publish`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/policies/versions/:id/deactivate`]: {
+    kind: "tenant",
+    permission: "policy:configure",
+    smuggledInputStatus: { body: 400 },
+    foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}/deactivate`, body: { effectiveFrom: "2031-01-01", changeReason: "Isolation sweep deactivation" } }),
+    own: async (ctx) => {
+      const branch = await ctx.fresh.branch();
+      const version = await ownerPrisma.policyVersion.create({
+        data: {
+          tenantId: ctx.a.tenant.id, policyType: "employee_id_format", scopeType: "branch", scopeId: branch.id, version: 1,
+          effectiveFrom: utcDay("2030-01-01"), config: { schemaVersion: 1, prefix: "ISO", separator: "-", padLength: 4, startAt: 1 },
+          status: "active", changeReason: "Isolation sweep published version", createdBy: ctx.a.admin.id, approvedBy: ctx.a.admin.id,
+        },
+      });
+      return { path: `${SETTINGS}/policies/versions/${version.id}/deactivate`, body: { effectiveFrom: "2031-01-01", changeReason: "Isolation sweep deactivation" }, status: 200 };
+    },
+  },
+  [`POST ${SETTINGS}/policies/versions/:id/cancel`]: {
+    kind: "tenant",
+    permission: "policy:configure",
+    smuggledInputStatus: { body: 400 },
+    foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}/cancel`, body: { changeReason: "Isolation sweep cancellation" } }),
+    own: async (ctx) => {
+      const branch = await ctx.fresh.branch();
+      const version = await ownerPrisma.policyVersion.create({
+        data: {
+          tenantId: ctx.a.tenant.id, policyType: "employee_id_format", scopeType: "branch", scopeId: branch.id, version: 1,
+          effectiveFrom: utcDay("2030-01-01"), config: { schemaVersion: 1, prefix: "ISO", separator: "-", padLength: 4, startAt: 1 },
+          status: "active", changeReason: "Isolation sweep scheduled version", createdBy: ctx.a.admin.id, approvedBy: ctx.a.admin.id,
+        },
+      });
+      return { path: `${SETTINGS}/policies/versions/${version.id}/cancel`, body: { changeReason: "Isolation sweep cancellation" }, status: 200 };
+    },
+  },
+  [`POST ${SETTINGS}/policies/versions/:id/replace`]: {
+    kind: "tenant",
+    permission: "policy:configure",
+    smuggledInputStatus: { body: 400 },
+    foreign: (ctx) => ({
+      path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}/replace`,
+      body: { effectiveFrom: "2031-01-01", config: { schemaVersion: 1, prefix: "ISO", separator: "-", padLength: 4, startAt: 1 }, changeReason: "Isolation sweep replacement" },
+    }),
+    own: async (ctx) => {
+      const branch = await ctx.fresh.branch();
+      const version = await ownerPrisma.policyVersion.create({
+        data: {
+          tenantId: ctx.a.tenant.id, policyType: "employee_id_format", scopeType: "branch", scopeId: branch.id, version: 1,
+          effectiveFrom: utcDay("2030-01-01"), config: { schemaVersion: 1, prefix: "ISO", separator: "-", padLength: 4, startAt: 1 },
+          status: "active", changeReason: "Isolation sweep scheduled version", createdBy: ctx.a.admin.id, approvedBy: ctx.a.admin.id,
+        },
+      });
+      const body = { effectiveFrom: "2031-01-01", config: { schemaVersion: 1, prefix: "ISO", separator: "-", padLength: 4, startAt: 1 }, changeReason: "Isolation sweep replacement" };
+      return { path: `${SETTINGS}/policies/versions/${version.id}/replace`, body, status: 200 };
+    },
   },
   [`GET ${SETTINGS}/audit/options`]: {
     kind: "tenant",

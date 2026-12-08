@@ -143,6 +143,8 @@ describe("tenantScopeMiddleware", () => {
       [
         "User",
         "Employee",
+        "EmployeeGroup",
+        "EmployeeGroupMembership",
         "Department",
         "Designation",
         "LegalEntity",

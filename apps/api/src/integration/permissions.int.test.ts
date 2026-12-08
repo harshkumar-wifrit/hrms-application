@@ -175,8 +175,9 @@ describe("PLT-004 permission matrix, generated from rbac.ts", () => {
       const settingsRoutes = tenantRoutes.filter(({ route }) => route.path.startsWith("/api/settings"));
       expect(settingsRoutes.length).toBeGreaterThan(0);
 
-      // HR Admin configures policies (`policy:configure`, spec 33); the rest of Settings is Super Admin's.
-      const hrMayReach = (path: string): boolean => path.startsWith("/api/settings/policies");
+      // HR Admin configures policies and their employee groups (`policy:configure`, specs 33 and 50);
+      // the rest of Settings is Super Admin's.
+      const hrMayReach = (path: string): boolean => path.startsWith("/api/settings/policies") || path.startsWith("/api/settings/employee-groups");
 
       await Promise.all(
         settingsRoutes.flatMap(({ route }) =>

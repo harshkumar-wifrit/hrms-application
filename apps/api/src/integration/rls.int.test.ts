@@ -49,7 +49,7 @@ const TENANT_TABLES = [
   "FieldGrant", "DeviceUserMap", "PunchLog", "AttendanceDay", "Shift", "LeaveRequest", "LeaveBalance", "AuditLog", "TenantModule", "Device", "Invoice",
   "Job", "JobSchedule", "Notification", "NotificationPreference", "NotificationDelivery", "NotificationTemplateOverride",
   "NotificationUserSetting", "NotificationDigest",
-  "PolicyVersion", "PeriodLock",
+  "PolicyVersion", "PeriodLock", "EmployeeGroup", "EmployeeGroupMembership",
   "EmployeeEducation", "BankAccount", "StatutoryIdentifier", "DependentContact", "EmployeeCodeCounter",
   "EmploymentEvent", "ReportingLine",
   "DocumentType", "Document", "DocumentReminder",
