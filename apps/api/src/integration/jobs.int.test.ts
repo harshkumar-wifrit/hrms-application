@@ -160,6 +160,16 @@ afterAll(async () => {
 const newJob = (overrides: Partial<Prisma.JobUncheckedCreateInput> = {}) =>
   ownerPrisma.job.create({ data: { tenantId: a.id, type: "itest.noop", payload: {}, ...overrides } });
 
+// The integration suite runs two files at once against one database and no worker drains the queue meanwhile, so jobs
+// other files enqueue (notification emails, approval scans…) wait on the same queue, often due earlier than this file's.
+// An unfiltered runner here would claim those first — leaving this test's job queued — and run another file's work.
+// Every runner and claim in this file is therefore limited to the file's own job types.
+const ITEST_TYPES = [
+  "itest.count", "itest.noop", "itest.boom", "itest.once-boom", "itest.slow", "itest.hang-once", "itest.tenant-read",
+  "itest.platform-reads-tenant-data", "itest.from-a-newer-version", "itest.scheduled",
+] as const;
+const testRunner = (options: Parameters<typeof createJobRunner>[0]): JobRunner => createJobRunner({ types: ITEST_TYPES, ...options });
+
 const jobsOfType = (type: string) => ownerPrisma.job.findMany({ where: { type }, orderBy: { createdAt: "asc" } });
 
 // ── 1 & 2: transactional enqueue and idempotency keys ──────────────────────────────────────────
@@ -259,7 +269,7 @@ describe("AU-14 payloads are validated on the way in and again on the way out", 
 
   it("an unknown type already on the queue dies with a readable error and is never retried", async () => {
     const job = await newJob({ type: "itest.from-a-newer-version" });
-    await createJobRunner({ workerId: "w-unknown" }).runOnce();
+    await testRunner({ workerId: "w-unknown" }).runOnce();
     const after = await ownerPrisma.job.findUniqueOrThrow({ where: { id: job.id } });
     expect(after).toMatchObject({ status: "dead", attempts: 1, lockedBy: null });
     expect(after.lastError).toBe("No handler is registered for job type 'itest.from-a-newer-version'");
@@ -268,7 +278,7 @@ describe("AU-14 payloads are validated on the way in and again on the way out", 
 
   it("a stored payload that no longer fits the schema dies with a readable error", async () => {
     const job = await newJob({ type: "itest.count", payload: { i: "stale shape" } });
-    await createJobRunner({ workerId: "w-invalid" }).runOnce();
+    await testRunner({ workerId: "w-invalid" }).runOnce();
     const after = await ownerPrisma.job.findUniqueOrThrow({ where: { id: job.id } });
     expect(after.status).toBe("dead");
     expect(after.lastError).toMatch(/^Invalid payload for job type 'itest.count': i: /);
@@ -292,8 +302,8 @@ describe("AU-14 workers never double-run a job", () => {
       }
     };
     const [first, second] = await Promise.all([
-      drain(createJobRunner({ workerId: "w-1", concurrency: 5 })),
-      drain(createJobRunner({ workerId: "w-2", concurrency: 5 })),
+      drain(testRunner({ workerId: "w-1", concurrency: 5 })),
+      drain(testRunner({ workerId: "w-2", concurrency: 5 })),
     ]);
 
     expect(first + second).toBe(200);
@@ -316,7 +326,7 @@ describe("AU-14 workers never double-run a job", () => {
 
   it("claiming is exclusive even for the same instant: 50 simultaneous claims of 10 jobs hand out each once", async () => {
     await ownerPrisma.job.createMany({ data: Array.from({ length: 10 }, (_unused, i) => ({ tenantId: a.id, type: "itest.noop", payload: { i } })) });
-    const claims = await Promise.all(Array.from({ length: 50 }, (_unused, i) => claimJobs(`w-${i}`, 3, 60_000)));
+    const claims = await Promise.all(Array.from({ length: 50 }, (_unused, i) => claimJobs(`w-${i}`, 3, 60_000, ITEST_TYPES)));
     const ids = claims.flat().map((job) => job.id);
     expect(ids).toHaveLength(10);
     expect(new Set(ids).size).toBe(10);
@@ -327,7 +337,7 @@ describe("AU-14 workers never double-run a job", () => {
 describe("AU-14 a failing job is retried with growing delay, then dies", () => {
   it("waits longer after each failure and is dead after maxAttempts, keeping the last error", async () => {
     const job = await newJob({ type: "itest.boom", maxAttempts: 3 });
-    const runner = createJobRunner({ workerId: "w-retry" });
+    const runner = testRunner({ workerId: "w-retry" });
     const delays: number[] = [];
 
     for (const expectedAttempt of [1, 2]) {
@@ -361,7 +371,7 @@ describe("AU-14 a failing job is retried with growing delay, then dies", () => {
 
   it("a job that fails once and then succeeds ends succeeded, with its error cleared", async () => {
     const job = await newJob({ type: "itest.once-boom" });
-    const runner = createJobRunner({ workerId: "w-recover" });
+    const runner = testRunner({ workerId: "w-recover" });
     await runner.runOnce();
     expect((await ownerPrisma.job.findUniqueOrThrow({ where: { id: job.id } })).status).toBe("failed");
 
@@ -372,7 +382,7 @@ describe("AU-14 a failing job is retried with growing delay, then dies", () => {
 
   it("a handler that outlives its timeout fails the attempt, and its signal is aborted", async () => {
     const job = await newJob({ type: "itest.slow", maxAttempts: 2 });
-    await createJobRunner({ workerId: "w-slow" }).runOnce();
+    await testRunner({ workerId: "w-slow" }).runOnce();
     expect(await ownerPrisma.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: "failed", lastError: "Timed out after 50 ms" });
   });
 });
@@ -381,7 +391,7 @@ describe("AU-14 a failing job is retried with growing delay, then dies", () => {
 describe("AU-14 a job whose worker died is taken over after the lock timeout", () => {
   it("a lock that is still fresh is respected; a stale one is reclaimed and the handler runs again", async () => {
     const job = await newJob({ type: "itest.count", payload: { i: 1 }, status: "running", attempts: 1, lockedAt: new Date(), lockedBy: "crashed-worker" });
-    const runner = createJobRunner({ workerId: "w-takeover", lockTimeoutMs: 60_000 });
+    const runner = testRunner({ workerId: "w-takeover", lockTimeoutMs: 60_000 });
     expect(await runner.runOnce()).toBe(0);
 
     await ownerPrisma.job.update({ where: { id: job.id }, data: { lockedAt: new Date(Date.now() - 120_000) } });
@@ -391,13 +401,13 @@ describe("AU-14 a job whose worker died is taken over after the lock timeout", (
 
   it("a worker that wakes up after being replaced cannot overwrite the new attempt's result", async () => {
     const job = await newJob({ type: "itest.hang-once" });
-    const original = createJobRunner({ workerId: "w-original" });
+    const original = testRunner({ workerId: "w-original" });
     const originalRun = original.runOnce(); // hangs inside the handler
     await waitFor(() => runs.get(job.id) === 1);
 
     // Time passes: the original worker's lock is now stale, and a second worker takes the job over.
     await ownerPrisma.job.update({ where: { id: job.id }, data: { lockedAt: new Date(Date.now() - 120_000) } });
-    await createJobRunner({ workerId: "w-replacement", lockTimeoutMs: 60_000 }).runOnce();
+    await testRunner({ workerId: "w-replacement", lockTimeoutMs: 60_000 }).runOnce();
     expect(await ownerPrisma.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: "succeeded", attempts: 2 });
 
     // The original finally finishes. Its late success is dropped; the handler ran twice and, being idempotent, left one effect.
@@ -411,7 +421,7 @@ describe("AU-14 a job whose worker died is taken over after the lock timeout", (
 
   it("a job that has used its last attempt and lost its worker dies instead of looping for ever", async () => {
     const job = await newJob({ type: "itest.noop", status: "running", attempts: 5, maxAttempts: 5, lockedAt: new Date(Date.now() - 120_000), lockedBy: "crashed-worker" });
-    await createJobRunner({ workerId: "w-poison", lockTimeoutMs: 60_000 }).runOnce();
+    await testRunner({ workerId: "w-poison", lockTimeoutMs: 60_000 }).runOnce();
     const after = await ownerPrisma.job.findUniqueOrThrow({ where: { id: job.id } });
     expect(after.status).toBe("dead");
     expect(after.lastError).toMatch(/Gave up after 5 attempts/);
@@ -426,7 +436,7 @@ describe("AU-14 / AC-01 a tenant job's handler runs inside that tenant", () => {
     const jobA = await newJob({ type: "itest.tenant-read", payload: { foreignEmployeeId: employeeB.id } });
     const jobB = await newJob({ tenantId: b.id, type: "itest.tenant-read", payload: { foreignEmployeeId: employeeA.id } });
 
-    await createJobRunner({ workerId: "w-tenant", concurrency: 5 }).runOnce();
+    await testRunner({ workerId: "w-tenant", concurrency: 5 }).runOnce();
 
     const seenByA = seen.get(jobA.id)!;
     expect(seenByA.employeeIds).toContain(employeeA.id);
@@ -449,7 +459,7 @@ describe("AU-14 / AC-01 a tenant job's handler runs inside that tenant", () => {
 
   it("a platform job has no tenant context, so a handler that reaches for tenant data fails", async () => {
     const job = await newJob({ tenantId: null, type: "itest.platform-reads-tenant-data", maxAttempts: 1 });
-    await createJobRunner({ workerId: "w-platform" }).runOnce();
+    await testRunner({ workerId: "w-platform" }).runOnce();
     const after = await ownerPrisma.job.findUniqueOrThrow({ where: { id: job.id } });
     expect(after.status).toBe("dead");
     expect(after.lastError).toMatch(/without tenant context/);
@@ -662,7 +672,7 @@ describe("AU-14 dead-letter list, replay and discard (platform console)", () => 
     expect(JSON.stringify(audit.diff)).not.toContain("PAYLOAD-SECRET-VALUE");
 
     // It really runs again.
-    await createJobRunner({ workerId: "w-replay" }).runOnce();
+    await testRunner({ workerId: "w-replay" }).runOnce();
     expect((await ownerPrisma.job.findUniqueOrThrow({ where: { id: dead.id } })).status).toBe("succeeded");
   });
 
@@ -716,7 +726,7 @@ describe("AU-14 dead-letter list, replay and discard (platform console)", () => 
 describe("AU-14 the worker loop and /health/worker", () => {
   it("a started runner picks up work on its own and stops cleanly", async () => {
     const job = await newJob({ type: "itest.count", payload: { i: 1 } });
-    const runner = createJobRunner({ workerId: "w-loop", pollIntervalMs: 20, tickIntervalMs: 60_000 });
+    const runner = testRunner({ workerId: "w-loop", pollIntervalMs: 20, tickIntervalMs: 60_000 });
     runner.start();
     try {
       await waitFor(async () => (await ownerPrisma.job.findUniqueOrThrow({ where: { id: job.id } })).status === "succeeded");
@@ -743,7 +753,7 @@ describe("AU-14 the worker loop and /health/worker", () => {
     expect(down.status).toBe(503);
     expect(down.body).toMatchObject({ status: "down", lastTickAt: null, workers: 0 });
 
-    await createJobRunner({ workerId: "w-health" }).tick();
+    await testRunner({ workerId: "w-health" }).tick();
     const up = await anonymous.get<{ status: string; lastTickAt: string; workers: number; queue: { waiting: number; running: number; dead: number } }>("/health/worker");
     expect(up.status).toBe(200);
     expect(up.body.status).toBe("ok");

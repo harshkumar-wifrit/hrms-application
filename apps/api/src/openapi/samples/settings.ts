@@ -138,6 +138,7 @@ const COMPANY_V2_DRAFT = policyVersion({
   config: { ...EMPLOYEE_ID_FORMAT_DEFAULTS, allowManualCodes: true }, status: "draft", inForce: false, changeReason: "Allow typed codes for rehires who keep their old code", approvedBy: null, createdAt: "2026-11-28T10:15:00.000Z",
 });
 const COMPANY_V2_PUBLISHED = { ...COMPANY_V2_DRAFT, status: "active", inForce: false, approvedBy: "Priya Mehta" };
+const COMPANY_V1_DEACTIVATED = { ...COMPANY_V1, effectiveTo: "2026-12-31", status: "superseded", inForce: false };
 
 const POLICY_SUMMARY = {
   type: POLICY_TYPE,
@@ -148,6 +149,14 @@ const POLICY_SUMMARY = {
   upcoming: null,
   versionCount: 2,
   hasDraft: true,
+};
+
+const GROUP_ID = cuid("employee-group:field-team");
+const FIELD_TEAM_GROUP = { id: GROUP_ID, code: "FIELD_TEAM", name: "Field Team", status: "active", memberCount: 8, createdAt: "2026-12-08T08:00:00.000Z" };
+const FIELD_TEAM_MEMBER = {
+  membershipId: cuid("employee-group-membership:aarav"), employeeId: PEOPLE.aarav.employeeId, employeeCode: PEOPLE.aarav.code, employeeName: PEOPLE.aarav.name,
+  departmentName: DEPARTMENTS.engineering.name, branchName: BRANCHES.bengaluru.name, designationName: "Field Engineer",
+  effectiveFrom: "2026-12-01", effectiveTo: null, state: "current",
 };
 
 // ─── Audit ────────────────────────────────────────────────────────────────────────────────────────
@@ -271,6 +280,20 @@ const OPEN_APPROVALS = apiError(
 );
 
 export const SETTINGS_SAMPLES: Record<string, Record<string, ResponseSample>> = {
+  "employeeGroups.list": { 200: { example: { items: [FIELD_TEAM_GROUP] } } },
+  "employeeGroups.create": { 201: { example: { item: { ...FIELD_TEAM_GROUP, memberCount: 0 } } } },
+  "employeeGroups.update": { 200: { example: { item: { ...FIELD_TEAM_GROUP, name: "Field Operations" } } } },
+  "employeeGroups.deactivate": { 200: { example: { item: { ...FIELD_TEAM_GROUP, status: "inactive" } } } },
+  "employeeGroups.reactivate": { 200: { example: { item: FIELD_TEAM_GROUP } } },
+  "employeeGroups.employeeOptions": {
+    200: { example: { items: [{ id: PEOPLE.aarav.employeeId, code: PEOPLE.aarav.code, name: PEOPLE.aarav.name, departmentId: DEPARTMENTS.engineering.id, departmentName: DEPARTMENTS.engineering.name, branchId: BRANCHES.bengaluru.id, branchName: BRANCHES.bengaluru.name, designationId: cuid("designation:field-engineer"), designationName: "Field Engineer", groupId: null, groupName: null }] } },
+  },
+  "employeeGroups.members": { 200: { example: { items: [FIELD_TEAM_MEMBER] } } },
+  "employeeGroups.history": {
+    200: { example: { memberships: [FIELD_TEAM_MEMBER], audit: [{ id: cuid("audit:field-team"), action: "employee_group.members_assigned", actor: PEOPLE.priya.name, reason: "Team policy assignment", createdAt: "2026-12-08T08:00:00.000Z" }] } },
+  },
+  "employeeGroups.assign": { 201: { example: { assigned: 1, transferred: 1 } } },
+  "employeeGroups.endMembership": { 200: { example: { ok: true } } },
   "userPermissions.get": { 200: { example: aaravView(AARAV_OVERRIDES) } },
   "userPermissions.save": {
     200: { example: { ...aaravView(AARAV_OVERRIDES), notified: true } },
@@ -571,6 +594,7 @@ export const SETTINGS_SAMPLES: Record<string, Record<string, ResponseSample>> = 
         scopeOptions: {
           entities: [LEGAL_ENTITIES.india, LEGAL_ENTITIES.singapore].map(({ id, name }) => ({ id, name })),
           branches: [BRANCHES.bengaluru, BRANCHES.pune, BRANCHES.singapore].map(({ id, name, legalEntity }) => ({ id, name, legalEntityId: legalEntity.id })),
+          groups: [],
         },
         today: TODAY,
       },
@@ -591,6 +615,7 @@ export const SETTINGS_SAMPLES: Record<string, Record<string, ResponseSample>> = 
             retroactiveDays: 0,
             issues: [],
             canPublish: true,
+            attendancePeriod: null,
           },
         },
         lockedPeriod: {
@@ -607,8 +632,25 @@ export const SETTINGS_SAMPLES: Record<string, Record<string, ResponseSample>> = 
               "The payroll period 1 Nov 2026 to 30 Nov 2026 is closed. A policy change cannot take effect on or before 30 Nov 2026; choose a later date or reopen the period first.",
             ],
             canPublish: false,
+            attendancePeriod: null,
           },
         },
+      },
+    },
+  },
+  "policies.endImpact": {
+    200: {
+      example: {
+        endsOn: "2026-12-31",
+        scopeLabel: "Company-wide",
+        affectedEmployees: 12,
+        webAttendanceEmployees: 4,
+        uncoveredFrom: "2027-01-01",
+        uncoveredTo: null,
+        warnings: [
+          "About 12 employees may have no attendance policy from 1 January 2027. They will see \"Attendance is not configured yet. Please contact HR.\" (estimate based on current assignments)",
+        ],
+        issues: [],
       },
     },
   },
@@ -622,5 +664,14 @@ export const SETTINGS_SAMPLES: Record<string, Record<string, ResponseSample>> = 
   },
   "policies.publish": {
     200: { example: { item: COMPANY_V2_PUBLISHED } },
+  },
+  "policies.deactivate": {
+    200: { example: { item: COMPANY_V1_DEACTIVATED } },
+  },
+  "policies.cancelVersion": {
+    200: { example: { item: { ...COMPANY_V2_PUBLISHED, status: "cancelled", inForce: false, effectiveTo: null, approvedBy: null } } },
+  },
+  "policies.replaceVersion": {
+    200: { example: { item: { ...COMPANY_V2_PUBLISHED, effectiveFrom: "2027-02-01", changeReason: "Start the new ID format a month later, after payroll cut-over" } } },
   },
 };

@@ -32,12 +32,15 @@ export type NavIconName =
 export type NavItemDef = {
   id: string;
   label: string;
-  href: string;
+  /** Absent for a collapsible parent (`children`), which opens nothing itself. */
+  href?: string;
   icon: NavIconName;
   visibleWhen: (session: Session) => boolean;
   module?: ModuleCodeType;
   /** Screens not in Increment 1 (or not built yet) render disabled with a "Coming soon" tooltip instead of linking out. */
   built: boolean;
+  /** Links under a collapsible parent. A parent with no visible child is dropped. */
+  children?: NavItemDef[];
 };
 
 export type NavGroupDef = {
@@ -47,7 +50,7 @@ export type NavGroupDef = {
 };
 
 /** What's left once `visibleNavGroups` has resolved `visibleWhen` — serializable, safe to pass to a Client Component. */
-export type NavItem = Omit<NavItemDef, "visibleWhen">;
+export type NavItem = Omit<NavItemDef, "visibleWhen" | "children"> & { children?: NavItem[] };
 
 export type NavGroup = {
   label: string;
@@ -140,6 +143,7 @@ export const TENANT_NAV: NavGroupDef[] = [
     label: "Attendance & Leave",
     module: ModuleCode.Attendance,
     items: [
+      { id: "my-attendance", label: "My Attendance", href: "/attendance/my", icon: "clock", visibleWhen: (s) => !s.user.owner && !!s.user.employeeId && hasPermission(s, "attendance:check-in"), built: true },
       {
         id: "attendance",
         label: "Attendance",
@@ -159,14 +163,20 @@ export const TENANT_NAV: NavGroupDef[] = [
         // No /attendance pages exist yet (specs 16–20 paused, PRD-1): a live link here was a 404, and prefetched on every page.
         built: false,
       },
-      // Spec 49: Shifts & policies holds the Shifts tab (`shift:manage`) and the Roster (anyone who reads others' attendance, or assigns shifts).
+      // Spec 49/50: Shifts & Policies is a collapsible group. Its links follow each screen's own permission.
       {
         id: "policies",
-        label: "Shifts & policies",
-        href: "/attendance/policies",
+        label: "Shifts & Policies",
         icon: "clock",
-        visibleWhen: (s) => hasPermission(s, "shift:manage") || reachesOthers(s, "attendance:read") || hasPermission(s, "roster:assign"),
+        visibleWhen: () => true,
         built: true,
+        children: [
+          { id: "shift-master", label: "Shift Master", href: "/attendance/policies?tab=shifts", icon: "clock", visibleWhen: (s) => hasPermission(s, "shift:manage"), built: true },
+          { id: "roster", label: "Roster", href: "/attendance/policies?tab=roster", icon: "clock", visibleWhen: (s) => reachesOthers(s, "attendance:read"), built: true },
+          { id: "attendance-rules", label: "Attendance Rules", href: "/attendance/policies/rules", icon: "clock", visibleWhen: (s) => hasPermission(s, "policy:configure"), built: true },
+          { id: "attendance-period", label: "Attendance Period", href: "/attendance/policies/period", icon: "clock", visibleWhen: (s) => hasPermission(s, "policy:configure"), built: true },
+          { id: "employee-groups", label: "Employee Groups", href: "/attendance/policies/employee-groups", icon: "clock", visibleWhen: (s) => hasPermission(s, "policy:configure"), built: true },
+        ],
       },
       // Spec 48: holiday calendars per location (`holiday:manage`). Shifts moved to Shifts & policies (spec 49).
       {
@@ -254,14 +264,31 @@ const PRE_JOINING_NAV = new Set(["joining", "notifications"]);
  */
 export function visibleNavGroups(groups: NavGroupDef[], session: Session): NavGroup[] {
   const enabledModules = session.enabledModules;
+  const isVisible = (item: NavItemDef): boolean => item.visibleWhen(session) && (!item.module || enabledModules.includes(item.module));
+  const toNavItem = (item: NavItemDef): NavItem => {
+    const { id, label, href, icon, module, built, children } = item;
+    const visibleChildren = children?.filter(isVisible).map(toNavItem);
+    return { id, label, href, icon, module, built, ...(visibleChildren ? { children: visibleChildren } : {}) };
+  };
   return groups
     .filter((group) => !group.module || enabledModules.includes(group.module))
     .map((group) => ({
       ...group,
       items: group.items
-        .filter((item) => item.visibleWhen(session) && (!item.module || enabledModules.includes(item.module)))
+        .filter(isVisible)
         .filter((item) => !isPreJoining(session) || PRE_JOINING_NAV.has(item.id))
-        .map(({ id, label, href, icon, module, built }): NavItem => ({ id, label, href, icon, module, built })),
+        .map(toNavItem)
+        .filter((item) => !item.children || item.children.length > 0),
     }))
+    .filter((group) => group.items.length > 0);
+}
+
+/**
+ * Drops one top-level item after the session-only decision, for a check only the API can make (spec 51: web attendance
+ * depends on the attendance policy). A group left with no item is dropped too, so no heading is shown over nothing.
+ */
+export function withoutNavItem(groups: NavGroup[], id: string): NavGroup[] {
+  return groups
+    .map((group) => ({ ...group, items: group.items.filter((item) => item.id !== id) }))
     .filter((group) => group.items.length > 0);
 }

@@ -94,6 +94,7 @@ describe("AC-01 cross-tenant isolation sweep", () => {
         branch: () =>
           ownerPrisma.branch.create({ data: { tenantId: a.id, legalEntityId: a.legalEntityId, name: unique("fresh-branch") } }),
         costCentre: () => ownerPrisma.costCentre.create({ data: { tenantId: a.id, code: unique("fresh-cc"), name: "Fresh" } }),
+        employeeGroup: (status = "active") => ownerPrisma.employeeGroup.create({ data: { tenantId: a.id, code: unique("fresh-group"), name: unique("Fresh group"), status, createdBy: admin.id } }),
         employee: () => createEmployee(a),
         user: async (role) => (await createUser(a, role)).user,
         invitedUser: async () => (await createUser(a, "employee", { status: "invited" })).user,
@@ -175,7 +176,9 @@ describe("AC-01 cross-tenant isolation sweep", () => {
             SMUGGLE_VARIANTS.map(async (variant) => {
               const probe = await tenantCase.own(ctx);
               const response = await run(probe, variant, route.method);
-              expect(response.status, `${variant.label}: ${response.text}`).toBe(probe.status);
+              const channel = variant.label === "tenantId in the query" ? "query" : variant.label === "tenantId in the body" ? "body" : undefined;
+              const expectedStatus = channel ? tenantCase.smuggledInputStatus?.[channel] ?? probe.status : probe.status;
+              expect(response.status, `${variant.label}: ${response.text}`).toBe(expectedStatus);
               expectNoLeak(response.text, variant.label);
             }),
           );
@@ -191,7 +194,9 @@ describe("AC-01 cross-tenant isolation sweep", () => {
             await Promise.all(
               SMUGGLE_VARIANTS.map(async (variant) => {
                 const response = await run(await foreign(ctx), variant, route.method);
-                expect(response.status, `${variant.label}: ${response.text}`).toBe(404);
+                const channel = variant.label === "tenantId in the query" ? "query" : variant.label === "tenantId in the body" ? "body" : undefined;
+                const expectedStatus = channel ? tenantCase.smuggledInputStatus?.[channel] ?? 404 : 404;
+                expect(response.status, `${variant.label}: ${response.text}`).toBe(expectedStatus);
                 expectNoLeak(response.text, variant.label);
               }),
             );

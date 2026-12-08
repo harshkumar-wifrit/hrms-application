@@ -45,6 +45,8 @@ export const FALLBACK_CATEGORY_ID = "general";
 /** Shown on a policy card that has no version in force and no upcoming one, where the defaults do not make it usable. */
 export const NOT_CONFIGURED_HINTS: Record<string, string> = {
   notice_period: "Publish a notice-period policy to enable resignation submissions.",
+  attendance_rules: "Publish a reviewed attendance rules policy before evaluating attendance days.",
+  attendance_period: "Publish an attendance period policy before calculating period boundaries.",
 };
 
 /** Request types the Approval chains cards name (the engine's internal identifiers; labels live in approvals/chain-format.ts). */
@@ -52,15 +54,18 @@ export const APPROVAL_CARD_REQUEST_TYPES = POLICY_CATEGORIES.flatMap((category) 
   category.cards.flatMap((card) => (card.kind === "approval-chain" ? [card.requestType] : [])),
 );
 
+/** Attendance policies (spec 50) live under Attendance & Leave → Shifts & Policies in the sidebar, not on this page. */
+export const MOVED_TO_SIDEBAR_POLICY_TYPES: readonly string[] = ["attendance_rules", "attendance_period"];
+
 /**
  * Lays the policy types the server returned, plus the fixed cards, into their categories. A category with no cards is
- * dropped; a type no category names goes to the fallback category; a named policy card whose type the server did not
- * return is dropped (it has nothing to show).
+ * dropped; a type no category names goes to the fallback category (except the types that moved to the sidebar); a named
+ * policy card whose type the server did not return is dropped (it has nothing to show).
  */
 export function layoutPolicyCategories(policyTypes: readonly string[]): Array<{ category: PolicyCategoryConfig; cards: PolicyCardConfig[] }> {
   const available = new Set(policyTypes);
   const listed = new Set(POLICY_CATEGORIES.flatMap((category) => category.cards.flatMap((card) => (card.kind === "policy" ? [card.type] : []))));
-  const unlisted = policyTypes.filter((type) => !listed.has(type));
+  const unlisted = policyTypes.filter((type) => !listed.has(type) && !MOVED_TO_SIDEBAR_POLICY_TYPES.includes(type));
 
   return POLICY_CATEGORIES.map((category) => {
     const cards = category.cards.filter((card) => card.kind !== "policy" || available.has(card.type));

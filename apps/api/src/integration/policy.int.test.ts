@@ -129,7 +129,7 @@ describe("PLT-007 / HRO-002 / AC-03 policy configuration", () => {
       expect(summary.versionCount).toBe(2);
     });
 
-    it("refuses a new version that does not start after the latest one", async () => {
+    it("refuses a same-day version, and inserts an earlier one before the latest without a gap or overlap", async () => {
       const s = await scenario();
       await publishVersion(s.admin, draftBody("2026-11-01", "ONE"));
       const late = await createDraft(s.admin, draftBody("2026-11-01", "TWO"));
@@ -144,7 +144,18 @@ describe("PLT-007 / HRO-002 / AC-03 policy configuration", () => {
         changeReason: "Backdated",
       });
       expect(earlier.status).toBe(200);
-      expect((await publish(s.admin, late.id)).status).toBe(409);
+      // Spec 50 timeline: an earlier-dated version is inserted in front of the existing one (PLT-007 insertion rule).
+      const inserted = await publish(s.admin, late.id);
+      expect(inserted.status, inserted.text).toBe(200);
+      const versions = await ownerPrisma.policyVersion.findMany({
+        where: { tenantId: s.tenant.id, policyType: TYPE, scopeType: "none" },
+        orderBy: { effectiveFrom: "asc" },
+        select: { effectiveFrom: true, effectiveTo: true, status: true },
+      });
+      expect(versions.map((v) => [v.effectiveFrom.toISOString().slice(0, 10), v.effectiveTo?.toISOString().slice(0, 10) ?? null, v.status])).toEqual([
+        ["2026-10-01", "2026-10-31", "superseded"],
+        ["2026-11-01", null, "active"],
+      ]);
     });
   });
 
@@ -685,13 +696,17 @@ describe("PLT-007 / HRO-002 / AC-03 policy configuration", () => {
       expect(preview.body.scopeLabel).toBe(`Legal entity · ${s.tenant.name}`);
     });
 
-    it("says when a version would not start after the latest one", async () => {
+    it("says when a version would start on the day the latest one already takes effect, and allows an earlier insertion", async () => {
       const s = await scenario();
       await publishVersion(s.admin, draftBody("2026-11-01", "ONE"));
-      const preview = await s.admin.post<PolicyPreviewResponse>(`${POLICIES}/${TYPE}/preview`, { scopeType: "none", effectiveFrom: "2026-10-01", config: format("TWO") });
-      expect(preview.status).toBe(200);
-      expect(preview.body.canPublish).toBe(false);
-      expect(preview.body.issues[0]).toMatch(/Version 1 already takes effect on 1 Nov 2026/);
+      const sameDay = await s.admin.post<PolicyPreviewResponse>(`${POLICIES}/${TYPE}/preview`, { scopeType: "none", effectiveFrom: "2026-11-01", config: format("TWO") });
+      expect(sameDay.status).toBe(200);
+      expect(sameDay.body.canPublish).toBe(false);
+      expect(sameDay.body.issues[0]).toMatch(/Version 1 already takes effect on 1 Nov 2026/);
+
+      const earlier = await s.admin.post<PolicyPreviewResponse>(`${POLICIES}/${TYPE}/preview`, { scopeType: "none", effectiveFrom: "2026-10-01", config: format("TWO") });
+      expect(earlier.status).toBe(200);
+      expect(earlier.body.canPublish).toBe(true);
     });
 
     it("lists every version on the type's detail, newest first, with who made it and why", async () => {

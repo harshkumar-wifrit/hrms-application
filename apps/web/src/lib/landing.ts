@@ -43,14 +43,18 @@ export function landingAfterSignIn(session: Session, next: string | null): strin
   if (session.user.role === Role.PlatformAdmin) return isUnder(path, PLATFORM_CONSOLE) ? target : fallback;
   if (isUnder(path, PLATFORM_CONSOLE)) return fallback;
 
+  // Menu links, including those under a collapsible parent (spec 50). A `?tab=` link is compared by its path alone.
+  const pathOf = (href: string | undefined): string | undefined => href?.split("?")[0];
+  const linksOf = <T extends { href?: string; children?: T[] }>(items: T[]): T[] => items.flatMap((item) => [item, ...linksOf(item.children ?? [])]);
+
   // The most specific menu entry for this page (`/settings/notifications` before `/settings`), if it has one.
-  const hrefs = TENANT_NAV.flatMap((group) => group.items.map((item) => item.href)).filter((href) => isUnder(path, href));
+  const hrefs = linksOf(TENANT_NAV.flatMap((group) => group.items)).map((item) => pathOf(item.href)).filter((href): href is string => !!href && isUnder(path, href));
   const longest = hrefs.reduce<string | null>((best, href) => (best === null || href.length > best.length ? href : best), null);
 
   // A page with no menu entry (a record's detail page) is left to its own guard, except for a joiner not yet admitted,
   // who may reach only what their menu shows.
   if (longest === null) return isPreJoining(session) ? fallback : target;
 
-  const visible = visibleNavGroups(TENANT_NAV, session).some((group) => group.items.some((item) => item.href === longest));
+  const visible = visibleNavGroups(TENANT_NAV, session).some((group) => linksOf(group.items).some((item) => pathOf(item.href) === longest));
   return visible ? target : fallback;
 }

@@ -63,7 +63,16 @@ enum AttendanceStatus {
 enum PunchDirection {
   in
   out
+  break_start
+  break_end
   unknown
+}
+
+enum PunchSource {
+  web
+  mobile
+  device
+  import
 }
 
 enum LeaveStatus {
@@ -193,6 +202,8 @@ enum PolicyVersionStatus {
   draft
   active
   superseded
+  /// Withdrawn before it took effect. Kept for history; it occupies no dates and never applies.
+  cancelled
 }
 
 enum PeriodLockKind {
@@ -275,6 +286,8 @@ model Tenant {
   tasks                         Task[]
   users                         User[]
   employees                     Employee[]
+  employeeGroups                EmployeeGroup[]
+  employeeGroupMemberships      EmployeeGroupMembership[]
   importBatches                 ImportBatch[]
   importRows                    ImportRow[]
   departments                   Department[]
@@ -722,6 +735,7 @@ model Employee {
 
   user              User?
   attendanceDays    AttendanceDay[]
+  punches           PunchLog[]
   deviceMaps        DeviceUserMap[]
   leaveRequests     LeaveRequest[]
   leaveBalances     LeaveBalance[]
@@ -741,6 +755,7 @@ model Employee {
   resignations      Resignation[]
   headOfDepartments Department[]          @relation("DepartmentHead")
   optionalHolidays  EmployeeOptionalHoliday[]
+  groupMemberships  EmployeeGroupMembership[]
   shiftAssignments  ShiftAssignment[]
   rosterOverrides   RosterOverride[]
   /// Set only on a pre-OWN-1 owner record (Tenant.legacyOwnerEmployeeId).
@@ -1153,16 +1168,26 @@ model DeviceUserMap {
 model PunchLog {
   id           String         @id @default(cuid())
   tenantId     String
-  deviceId     String
-  device       Device         @relation(fields: [deviceId], references: [id])
-  deviceUserId String
+  source       PunchSource    @default(device)
+  employeeId   String?
+  employee     Employee?      @relation(fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  deviceId     String?
+  device       Device?        @relation(fields: [deviceId], references: [id], onDelete: Restrict, map: "PunchLog_deviceId_fkey")
+  deviceUserId String?
   punchedAt    DateTime // stored UTC
+  capturedAt   DateTime?
+  idempotencyKey String?
+  reviewFlags  String[]       @default([])
+  clientMeta   Json?
+  replayResponse Json?
   direction    PunchDirection @default(unknown)
   rawPayload   Json?
   receivedAt   DateTime       @default(now())
 
   @@index([tenantId, deviceUserId, punchedAt])
   @@index([tenantId, punchedAt])
+  @@index([tenantId, employeeId, punchedAt])
+  @@unique([tenantId, idempotencyKey])
 }
 
 /// The FINAL record. Corrections land here — never on PunchLog.
@@ -1831,6 +1856,46 @@ model EmployeeOptionalHoliday {
   @@index([tenantId, holidayId, status])
 }
 
+/// A tenant-managed policy group, independent of role, designation and department membership.
+model EmployeeGroup {
+  id          String        @id @default(cuid())
+  tenantId    String
+  tenant      Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  code        String
+  name        String
+  status      OrgUnitStatus @default(active)
+  createdBy   String
+  updatedBy   String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  memberships EmployeeGroupMembership[]
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, name])
+}
+
+/// Effective-dated group membership. Historical rows remain; a transfer ends the old range and starts a new one.
+model EmployeeGroupMembership {
+  id            String        @id @default(cuid())
+  tenantId      String
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  employeeId    String
+  employee      Employee      @relation(fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict, map: "EmployeeGroupMembership_tenant_employee_fkey")
+  groupId       String
+  group         EmployeeGroup @relation(fields: [tenantId, groupId], references: [tenantId, id], onDelete: Restrict, map: "EmployeeGroupMembership_tenant_group_fkey")
+  effectiveFrom DateTime      @db.Date
+  effectiveTo   DateTime?     @db.Date
+  assignedBy    String
+  cancelledAt   DateTime?
+  cancelledBy   String?
+  createdAt     DateTime      @default(now())
+
+  @@unique([tenantId, id])
+  @@index([tenantId, employeeId, effectiveFrom])
+  @@index([tenantId, groupId, effectiveFrom])
+}
+
 // ─────────── POLICY CONFIGURATION (spec 33) ───────────
 
 /// One version of one policy type's configuration (PLT-007). Published versions are never edited: changing a policy
@@ -2343,4 +2408,5 @@ model Task {
   @@index([tenantId, status, dueDate])
   @@index([tenantId, subjectEmployeeId])
   @@index([bundleId])
+  @@index([ownerUserIds(ops: ArrayOps)], type: Gin, map: "Task_ownerUserIds_idx")
 }

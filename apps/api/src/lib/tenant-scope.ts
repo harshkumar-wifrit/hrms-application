@@ -9,6 +9,8 @@ import { appPrisma } from "./prisma.js";
 export const TENANT_SCOPED_MODELS = new Set([
   "User",
   "Employee",
+  "EmployeeGroup",
+  "EmployeeGroupMembership",
   "Department",
   "Designation",
   "LegalEntity",

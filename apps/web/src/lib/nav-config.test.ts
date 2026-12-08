@@ -3,7 +3,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { ModuleCode, Role, UserStatus, type PermissionKey, type PermissionScope, type Session } from "@hrms/shared";
-import { PLATFORM_NAV, TENANT_NAV, visibleNavGroups } from "./nav-config";
+import { PLATFORM_NAV, TENANT_NAV, visibleNavGroups, withoutNavItem, type NavGroup } from "./nav-config";
 
 function sessionWith(permissions: Partial<Record<PermissionKey, PermissionScope>>, overrides: Partial<Session["user"]> = {}): Session {
   return {
@@ -47,18 +47,45 @@ describe("visibleNavGroups — gated on permissions, not the primary role (spec 
     expect(itemIds(sessionWith({ "employee:read": "self", "attendance:read": "all" }))).not.toContain("attendance-settings");
   });
 
-  it("spec 49: shift:manage no longer opens Attendance settings; Shifts & policies opens for shift:manage, or for those who read others' attendance or assign shifts", () => {
+  it("spec 49: shift:manage no longer opens Attendance settings; Shifts & Policies opens for shift:manage, or for those who read others' attendance", () => {
     expect(itemIds(sessionWith({ "shift:manage": "all" }))).not.toContain("attendance-settings");
     expect(itemIds(sessionWith({ "shift:manage": "all" }))).toContain("policies");
     expect(itemIds(sessionWith({ "attendance:read": "team" }))).toContain("policies");
-    expect(itemIds(sessionWith({ "roster:assign": "department" }))).toContain("policies");
     expect(itemIds(sessionWith({ "attendance:read": "self" }))).not.toContain("policies");
   });
 
-  it("spec 49: the Roster has no sidebar item of its own any more — it lives under Shifts & policies", () => {
+  it("spec 49/50: the Roster has no top-level item; it is a child under Shifts & Policies that needs attendance:read beyond self", () => {
     expect(itemIds(sessionWith({ "attendance:read": "team", "roster:assign": "all", "shift:manage": "all" }))).not.toContain("roster");
     const nav = TENANT_NAV.flatMap((group) => group.items);
-    expect(nav.find((item) => item.id === "policies")).toMatchObject({ label: "Shifts & policies", href: "/attendance/policies", built: true });
+    expect(nav.find((item) => item.id === "policies")).toMatchObject({ label: "Shifts & Policies", built: true });
+    expect(nav.find((item) => item.id === "policies")?.href).toBeUndefined();
+    const roster = (session: Session) => visibleNavGroups(TENANT_NAV, session).flatMap((g) => g.items).find((item) => item.id === "policies")?.children?.find((c) => c.id === "roster");
+    expect(roster(sessionWith({ "attendance:read": "team" }))).toMatchObject({ label: "Roster", href: "/attendance/policies?tab=roster" });
+    expect(roster(sessionWith({ "roster:assign": "all" }))).toBeUndefined();
+    // The contract: reading the roster needs attendance:read, so assign alone opens neither the group nor the Roster (role or individual grant alike).
+    expect(itemIds(sessionWith({ "roster:assign": "all" }))).not.toContain("policies");
+  });
+
+  it("spec 50: Shifts & Policies lists its five children only where each screen's permission allows", () => {
+    const childIds = (session: Session) =>
+      visibleNavGroups(TENANT_NAV, session).flatMap((g) => g.items).find((item) => item.id === "policies")?.children?.map((c) => c.id) ?? [];
+    expect(childIds(sessionWith({ "shift:manage": "all", "policy:configure": "all", "attendance:read": "all" }))).toEqual([
+      "shift-master", "roster", "attendance-rules", "attendance-period", "employee-groups",
+    ]);
+    expect(childIds(sessionWith({ "policy:configure": "all" }))).toEqual(["attendance-rules", "attendance-period", "employee-groups"]);
+    expect(childIds(sessionWith({ "attendance:read": "team" }))).toEqual(["roster"]);
+    expect(itemIds(sessionWith({ "attendance:read": "self" }))).not.toContain("policies");
+  });
+
+  it("spec 50: the attendance policy pages sit under Shifts & Policies, not under Settings", () => {
+    const children = TENANT_NAV.flatMap((group) => group.items).find((item) => item.id === "policies")?.children ?? [];
+    expect(children.map((child) => child.href)).toEqual([
+      "/attendance/policies?tab=shifts",
+      "/attendance/policies?tab=roster",
+      "/attendance/policies/rules",
+      "/attendance/policies/period",
+      "/attendance/policies/employee-groups",
+    ]);
   });
 
   it("an Auditor (label employee): employee:read at all reaches the directory and the dashboard", () => {
@@ -185,7 +212,9 @@ describe("nav items marked built have a page", () => {
   };
   walk(appDir);
 
-  it.each([...TENANT_NAV, ...PLATFORM_NAV].flatMap((group) => group.items).filter((item) => item.built).map((item) => [item.id, item.href]))(
+  // A collapsible parent has no href of its own; its children are the links and are checked here.
+  const linkDefs = [...TENANT_NAV, ...PLATFORM_NAV].flatMap((group) => group.items).flatMap((item) => [item, ...(item.children ?? [])]);
+  it.each(linkDefs.flatMap((item) => (item.built && item.href ? [[item.id, item.href] as const] : [])))(
     "%s → %s",
     (_id, href) => {
       expect(routes).toContain(href.split("?")[0]);
@@ -211,5 +240,20 @@ describe("organization owner (decision OWN-1)", () => {
   it("an HR Admin who is an employee keeps their personal employee screens", () => {
     const ids = itemIds(sessionWith({ "employee:read": "all", "employee:write": "all", "roster:assign": "all" }, { role: Role.Hr }));
     for (const id of ["my-leave", "my-roster", "resignation"]) expect(ids).toContain(id);
+  });
+});
+
+describe("withoutNavItem (spec 51: My Attendance hidden when the policy turns web punch off)", () => {
+  const groups: NavGroup[] = [
+    { label: "Overview", items: [{ id: "dashboard", label: "Dashboard", href: "/employee", icon: "layout-dashboard" as const, built: true }] },
+    { label: "Attendance & Leave", items: [{ id: "my-attendance", label: "My Attendance", href: "/attendance/my", icon: "clock" as const, built: true }] },
+  ];
+  it("removes the item and a group it leaves empty, so no heading is shown over nothing", () => {
+    expect(withoutNavItem(groups, "my-attendance").map((group) => group.label)).toEqual(["Overview"]);
+  });
+  it("keeps a group that still has other items, and leaves the input untouched", () => {
+    const withHolidays: NavGroup[] = [groups[0]!, { ...groups[1]!, items: [...groups[1]!.items, { id: "holidays", label: "Holidays", href: "/holidays", icon: "clock" as const, built: true }] }];
+    expect(withoutNavItem(withHolidays, "my-attendance")[1]!.items.map((item) => item.id)).toEqual(["holidays"]);
+    expect(withHolidays[1]!.items).toHaveLength(2);
   });
 });

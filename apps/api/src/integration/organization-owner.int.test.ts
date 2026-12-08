@@ -130,6 +130,19 @@ describe("OWN-1 organization owner", () => {
       expect(await ownerPrisma.documentType.count({ where: { tenantId } })).toBeGreaterThan(0);
       expect(await ownerPrisma.jobSchedule.count({ where: { tenantId } })).toBeGreaterThan(0);
       expect(await ownerPrisma.approvalChain.count({ where: { tenantId, requestType: "resignation" } })).toBe(1);
+      const attendanceDrafts = await ownerPrisma.policyVersion.findMany({
+        where: { tenantId, policyType: { in: ["attendance_rules", "attendance_period"] } },
+        orderBy: { policyType: "asc" },
+      });
+      expect(attendanceDrafts.map((draft) => [draft.policyType, draft.status, draft.scopeType])).toEqual([
+        ["attendance_period", "draft", "none"],
+        ["attendance_rules", "draft", "none"],
+      ]);
+      expect(attendanceDrafts.map((draft) => (draft.config as { policyName: string }).policyName)).toEqual([
+        "Monthly Attendance Cycle",
+        "Standard Attendance Policy",
+      ]);
+      expect(await ownerPrisma.auditLog.count({ where: { tenantId, action: "policy.draft_create", recordType: "PolicyVersion" } })).toBe(2);
       const audit = await ownerPrisma.auditLog.findFirstOrThrow({ where: { action: "tenant.create", recordId: tenantId } });
       expect(audit.diff).toMatchObject({ ownerUserId: { from: null, to: login.id } });
       // The invitation went out (the invite link row exists for the owner).

@@ -59,7 +59,9 @@ export const createTenant = async (
     include: { legalEntities: { select: { id: true } } },
   });
   created.tenantIds.add(tenant.id);
-  const roleIds = Object.fromEntries(await seedRoleTemplates(ownerPrisma, tenant.id)) as Record<RoleTemplateCode, string>;
+  // In one transaction, as tenant creation does (`modules/tenants/service.ts`): a concurrent statement that reads every
+  // tenant's roles — another file replaying a migration's grant back-fill — must never see a role without its grants.
+  const roleIds = Object.fromEntries(await ownerPrisma.$transaction((tx) => seedRoleTemplates(tx, tenant.id))) as Record<RoleTemplateCode, string>;
   // As a real tenant starts (spec 36): the default document types.
   await seedDocumentTypes(ownerPrisma, tenant.id);
   return { id: tenant.id, name: tenant.name, slug, marker, legalEntityId: tenant.legalEntities[0]!.id, roleIds };
@@ -232,6 +234,8 @@ export type SeededRows = {
   shiftAssignment: Prisma.ShiftAssignmentModel;
   shiftDefault: Prisma.ShiftDefaultModel;
   rosterOverride: Prisma.RosterOverrideModel;
+  employeeGroup: Prisma.EmployeeGroupModel;
+  employeeGroupMembership: Prisma.EmployeeGroupMembershipModel;
   employee: Prisma.EmployeeModel;
   user: Prisma.UserModel;
   role: Prisma.RoleDefinitionModel;
@@ -323,6 +327,13 @@ export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => 
     designationId: designation.id,
     branchId: branch.id,
     costCentreId: costCentre.id,
+  });
+  // Spec 50: one cross-tenant-detectable policy group for isolation probes; no group is mandatory for normal tenants.
+  const employeeGroup = await ownerPrisma.employeeGroup.create({
+    data: { tenantId: tenant.id, code: "SEED-GROUP", name: `Policy group ${tag}`, createdBy: "test" },
+  });
+  const employeeGroupMembership = await ownerPrisma.employeeGroupMembership.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, groupId: employeeGroup.id, effectiveFrom: new Date("2020-01-01T00:00:00.000Z"), assignedBy: "test" },
   });
   // Spec 49: one row of each roster table. The assignment and the one-day change are in 2020, so they never meet the
   // dates the isolation sweep writes (2031); the rotation stays a draft and the default is the seeded branch's own.
@@ -679,6 +690,8 @@ export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => 
     shiftAssignment,
     shiftDefault,
     rosterOverride,
+    employeeGroup,
+    employeeGroupMembership,
     employee,
     user,
     role,
@@ -777,6 +790,8 @@ export const snapshotTenant = async (tenantId: string): Promise<string> => {
     notificationUserSettings,
     notificationDigests,
     policyVersions,
+    employeeGroups,
+    employeeGroupMemberships,
     periodLocks,
     employeeEducation,
     bankAccounts,
@@ -824,6 +839,8 @@ export const snapshotTenant = async (tenantId: string): Promise<string> => {
     ownerPrisma.notificationUserSetting.findMany({ where, orderBy }),
     ownerPrisma.notificationDigest.findMany({ where, orderBy }),
     ownerPrisma.policyVersion.findMany({ where, orderBy }),
+    ownerPrisma.employeeGroup.findMany({ where, orderBy }),
+    ownerPrisma.employeeGroupMembership.findMany({ where, orderBy }),
     ownerPrisma.periodLock.findMany({ where, orderBy }),
     ownerPrisma.employeeEducation.findMany({ where, orderBy }),
     ownerPrisma.bankAccount.findMany({ where, orderBy }),
@@ -873,6 +890,8 @@ export const snapshotTenant = async (tenantId: string): Promise<string> => {
     notificationUserSettings,
     notificationDigests,
     policyVersions,
+    employeeGroups,
+    employeeGroupMemberships,
     periodLocks,
     employeeEducation,
     bankAccounts,
@@ -1008,6 +1027,10 @@ export const deleteTenants = async (tenantIds: readonly string[]): Promise<void>
   await ownerPrisma.profileChange.deleteMany({ where });
   await ownerPrisma.resignation.deleteMany({ where });
   await ownerPrisma.approvalChain.deleteMany({ where });
+  // Spec 50: retain group history during normal app use; integration cleanup removes memberships
+  // first so employee and tenant fixture cleanup still respects the restrictive foreign keys.
+  await ownerPrisma.employeeGroupMembership.deleteMany({ where });
+  await ownerPrisma.employeeGroup.deleteMany({ where });
   await ownerPrisma.department.updateMany({ where, data: { headEmployeeId: null } });
   await ownerPrisma.employee.updateMany({ where, data: { managerId: null } });
   await ownerPrisma.employee.deleteMany({ where });

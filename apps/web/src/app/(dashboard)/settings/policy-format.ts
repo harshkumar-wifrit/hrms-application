@@ -4,7 +4,7 @@ import type { PolicyScopeType, PolicyTypeDetail, PolicyVersionItem } from "@hrms
 // the form is built from the JSON Schema the API generates from the type's Zod schema, so a new type needs no new screen.
 
 type JsonSchemaProperty = {
-  type?: string;
+  type?: string | string[];
   title?: string;
   description?: string;
   enum?: unknown[];
@@ -12,11 +12,13 @@ type JsonSchemaProperty = {
   minimum?: number;
   maximum?: number;
   maxLength?: number;
+  items?: { enum?: unknown[] };
+  anyOf?: JsonSchemaProperty[];
 };
 
 type JsonSchemaObject = { properties?: Record<string, JsonSchemaProperty> };
 
-export type PolicyFieldKind = "text" | "integer" | "number" | "boolean" | "choice";
+export type PolicyFieldKind = "text" | "integer" | "number" | "boolean" | "choice" | "multi-choice";
 
 export type PolicyField = {
   name: string;
@@ -28,17 +30,20 @@ export type PolicyField = {
   min: number | null;
   max: number | null;
   maxLength: number | null;
+  nullable: boolean;
 };
 
 const propertiesOf = (schema: Record<string, unknown>): [string, JsonSchemaProperty][] =>
   Object.entries((schema as JsonSchemaObject).properties ?? {});
 
 const kindOf = (property: JsonSchemaProperty): PolicyFieldKind | null => {
+  if ((property.type === "array" || Array.isArray(property.type) && property.type.includes("array")) && Array.isArray(property.items?.enum)) return "multi-choice";
   if (Array.isArray(property.enum)) return "choice";
-  if (property.type === "string") return "text";
-  if (property.type === "integer") return "integer";
-  if (property.type === "number") return "number";
-  if (property.type === "boolean") return "boolean";
+  const source = property.anyOf?.find((part) => part.type !== "null") ?? property;
+  if (source.type === "string") return "text";
+  if (source.type === "integer") return "integer";
+  if (source.type === "number") return "number";
+  if (source.type === "boolean") return "boolean";
   return null;
 };
 
@@ -50,16 +55,18 @@ export function policyFields(schema: Record<string, unknown>): PolicyField[] {
     if ("const" in property) return [];
     const kind = kindOf(property);
     if (!kind) return [];
+    const constraints = property.anyOf?.find((part) => part.type !== "null") ?? property;
     return [
       {
         name,
         label: property.title ?? humanise(name),
         description: property.description ?? null,
         kind,
-        options: kind === "choice" ? (property.enum ?? []).map(String) : [],
-        min: property.minimum ?? null,
-        max: property.maximum ?? null,
-        maxLength: property.maxLength ?? null,
+        options: kind === "choice" ? (property.enum ?? []).map(String) : kind === "multi-choice" ? (property.items?.enum ?? []).map(String) : [],
+        min: constraints.minimum ?? null,
+        max: constraints.maximum ?? null,
+        maxLength: constraints.maxLength ?? null,
+        nullable: property.anyOf?.some((part) => part.type === "null") ?? false,
       },
     ];
   });
@@ -70,7 +77,7 @@ export function fixedValues(schema: Record<string, unknown>): Record<string, unk
   return Object.fromEntries(propertiesOf(schema).flatMap(([name, property]) => ("const" in property ? [[name, property.const]] : [])));
 }
 
-export type PolicyFormValues = Record<string, string | boolean>;
+export type PolicyFormValues = Record<string, string | boolean | string[]>;
 
 /** A config as the form holds it: text for every input, so a half-typed number is never lost. */
 export function toFormValues(fields: readonly PolicyField[], config: Record<string, unknown>): PolicyFormValues {
@@ -78,6 +85,7 @@ export function toFormValues(fields: readonly PolicyField[], config: Record<stri
     fields.map((field) => {
       const value = config[field.name];
       if (field.kind === "boolean") return [field.name, value === true];
+      if (field.kind === "multi-choice") return [field.name, Array.isArray(value) ? value.map(String) : []];
       return [field.name, value === null || value === undefined ? "" : String(value)];
     }),
   );
@@ -93,10 +101,12 @@ export function buildConfig(schema: Record<string, unknown>, fields: readonly Po
     const value = values[field.name];
     if (field.kind === "boolean") {
       config[field.name] = value === true;
+    } else if (field.kind === "multi-choice") {
+      config[field.name] = Array.isArray(value) ? value : [];
     } else if (field.kind === "integer" || field.kind === "number") {
       const text = String(value ?? "").trim();
       const parsed = Number(text);
-      config[field.name] = text !== "" && Number.isFinite(parsed) ? parsed : text;
+      config[field.name] = text !== "" && Number.isFinite(parsed) ? parsed : field.nullable && text === "" ? null : text;
     } else {
       config[field.name] = String(value ?? "");
     }
@@ -129,6 +139,7 @@ export function scopeChoices(detail: Pick<PolicyTypeDetail, "type" | "scopeOptio
     { value: "none", label: "Whole company" },
     ...(scopes.includes("entity") ? detail.scopeOptions.entities.map((entity) => ({ value: `entity:${entity.id}`, label: `Legal entity · ${entity.name}` })) : []),
     ...(scopes.includes("branch") ? detail.scopeOptions.branches.map((branch) => ({ value: `branch:${branch.id}`, label: `Branch · ${branch.name}` })) : []),
+    ...(scopes.includes("group") ? detail.scopeOptions.groups.map((group) => ({ value: `group:${group.id}`, label: `Employee group · ${group.code} · ${group.name}` })) : []),
   ];
 }
 
@@ -152,6 +163,13 @@ export function formatDay(isoDate: string): string {
   return Number.isNaN(date.getTime()) ? isoDate : dayFormat.format(date);
 }
 
+/** A stored instant (an audit timestamp) shown as day, month, year and time in the organisation's timezone, never the browser's. */
+export function formatDateTimeIn(iso: string, timeZone: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true, timeZone }).format(date);
+}
+
 /** The first day of the month after `isoDate`: where a new version usually starts. */
 export function nextMonthStart(isoDate: string): string {
   const [year, month] = isoDate.split("-").map(Number) as [number, number];
@@ -159,26 +177,39 @@ export function nextMonthStart(isoDate: string): string {
   return next.toISOString().slice(0, 10);
 }
 
-export type VersionState = "draft" | "in-force" | "upcoming" | "ended";
+/**
+ * The lifecycle label of a version, derived from its status and dates (never stored): Draft, Upcoming (published, not started),
+ * Active (in force today), Expired (published, ended), Cancelled (withdrawn before it started).
+ */
+export type VersionState = "draft" | "active" | "upcoming" | "ended" | "cancelled";
 
 export function versionState(version: Pick<PolicyVersionItem, "status" | "inForce" | "effectiveFrom">, today: string): VersionState {
   if (version.status === "draft") return "draft";
-  if (version.inForce) return "in-force";
+  if (version.status === "cancelled") return "cancelled";
+  if (version.inForce) return "active";
   return version.effectiveFrom > today ? "upcoming" : "ended";
 }
 
 export const VERSION_STATE_LABELS: Record<VersionState, string> = {
   draft: "Draft",
-  "in-force": "In force",
+  active: "Active",
   upcoming: "Upcoming",
-  ended: "Ended",
+  ended: "Expired",
+  cancelled: "Cancelled",
 };
 
-/** "1 Nov 2026 onward", "1 Apr – 31 Oct 2026", or "From 1 Nov 2026" for a draft. */
+/** "Ongoing" for an open-ended version; "8 Dec 2026 – 31 Dec 2026" otherwise. A draft shows the day it would start. */
 export function versionRange(version: Pick<PolicyVersionItem, "status" | "effectiveFrom" | "effectiveTo">): string {
   if (version.status === "draft") return `Would start ${formatDay(version.effectiveFrom)}`;
-  if (!version.effectiveTo) return `${formatDay(version.effectiveFrom)} onward`;
+  if (version.status === "cancelled") return `Cancelled, was due ${formatDay(version.effectiveFrom)}`;
+  if (!version.effectiveTo) return `${formatDay(version.effectiveFrom)} – Ongoing`;
   return `${formatDay(version.effectiveFrom)} – ${formatDay(version.effectiveTo)}`;
+}
+
+/** The first and last day of a version, for separate "Effective From" and "Effective To" columns. */
+export function versionDates(version: Pick<PolicyVersionItem, "status" | "effectiveFrom" | "effectiveTo">): { from: string; to: string } {
+  if (version.status === "draft") return { from: formatDay(version.effectiveFrom), to: "—" };
+  return { from: formatDay(version.effectiveFrom), to: version.effectiveTo ? formatDay(version.effectiveTo) : "Ongoing" };
 }
 
 /** A setting's value as a person reads it in a before/after comparison. */

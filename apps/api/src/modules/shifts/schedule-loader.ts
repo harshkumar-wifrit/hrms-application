@@ -9,14 +9,22 @@ import { holidayFor, holidaysBetween, type HolidayAnswer } from "../holidays/ind
 import { parseChanges, projectionAsOf, type Projection, type TimelineEvent } from "../core-hr/employment-timeline.js";
 import { resolveSchedule, type AssignmentRow, type BranchZoneRow, type DefaultRow, type OverrideRow, type PatternRow, type ScheduleContext, type ScheduleResult, type ShiftRow, type VersionRow } from "./schedule-rules.js";
 import { parseZoneHistory } from "./zoned-time.js";
+import { weeklyOffForSchedule } from "../attendance/attendance-policy.js";
 
 export type ScheduleDb = Pick<
   TenantTransactionClient,
-  "tenant" | "employee" | "employmentEvent" | "branch" | "shiftAssignment" | "rotationPattern" | "rosterOverride" | "shiftDefault" | "shift" | "shiftVersion"
+  | "tenant" | "employee" | "employmentEvent" | "branch" | "shiftAssignment" | "rotationPattern" | "rosterOverride" | "shiftDefault" | "shift" | "shiftVersion"
+  | "employeeGroupMembership" | "employeeGroup" | "legalEntity" | "policyVersion"
 >;
 
 /** A schedule answer as other modules receive it: the rules' result plus the holiday that applies (spec 48). */
-export type ScheduleAnswer = ScheduleResult & { holiday: HolidayAnswer | null };
+export type ScheduleAnswer = ScheduleResult & {
+  holiday: HolidayAnswer | null;
+  /** null means the employee has no published attendance rules policy for the attendance date. */
+  isWeeklyOff: boolean | null;
+  weeklyOffSource: "policy" | "roster" | "not_configured";
+  weeklyOffPolicyVersion: number | null;
+};
 
 const iso = (value: Date | null): string | null => (value ? isoDateOf(value) : null);
 
@@ -216,8 +224,17 @@ const addDay = (day: string): string => new Date(Date.parse(`${day}T00:00:00Z`) 
 export const scheduleFor = async (employeeId: string, date: string, db: ScheduleDb = tenantPrisma): Promise<ScheduleAnswer> => {
   const result = (await scheduleForRange([employeeId], date, date, db)).get(employeeId)?.[0];
   if (!result) throw new Error("scheduleFor: no result");
-  const holiday = await holidayFor(employeeId, date, db as unknown as Parameters<typeof holidayFor>[2]);
-  return { ...result, holiday };
+  const [holiday, weeklyOff] = await Promise.all([
+    holidayFor(employeeId, date, db as unknown as Parameters<typeof holidayFor>[2]),
+    weeklyOffForSchedule(employeeId, result, db),
+  ]);
+  return {
+    ...result,
+    holiday,
+    isWeeklyOff: weeklyOff.isWeeklyOff,
+    weeklyOffSource: weeklyOff.source,
+    weeklyOffPolicyVersion: weeklyOff.version,
+  };
 };
 
 /** Holidays for an employee over a range, one answer per date (a fixed number of queries). */

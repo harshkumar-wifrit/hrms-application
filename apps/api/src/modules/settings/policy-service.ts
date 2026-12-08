@@ -1,19 +1,25 @@
 // Policy configuration (spec 33, PLT-007, HRO-002): the Settings → Policies tab's service.
 //
 // A policy type is registered in code (`lib/policy`); what this file manages is its VERSIONS. The rules, in one place:
-//   - a published version is never edited. Changing a policy publishes the next version with a later `effectiveFrom`;
-//     the previous one is closed the day before (`effectiveTo`, `superseded`) in the same transaction as the audit row;
+//   - a published version is never edited. A version's place on the timeline is its dates: publishing a version closes
+//     the one before it the day before it starts, and ends itself the day before the next version starts (if any). So a
+//     current policy can be placed before an already-scheduled one, and a version can be inserted between two;
+//   - a scheduled (not yet started) version can be cancelled, or corrected by a replacement that cancels it and publishes
+//     the new one in the same transaction; a cancelled version keeps its row and never applies;
 //   - a draft is the proposed next version: one per (type, scope), editable, discardable, no authority until published;
-//   - a change cannot take effect inside, or reach back over, a closed period (`PeriodLock`), and cannot start on or
-//     before the day the latest version already started;
+//   - a change cannot take effect inside, or reach back over, a closed period (`PeriodLock`), and cannot start on the
+//     same day as another version of its scope;
 //   - what is in force on a date is read from the dates (`resolvePolicy`) — publishing a future-dated version leaves the
 //     current one in force until then, with no scheduler.
 // The database enforces the two rules that must never break even if this file is wrong: no overlapping published
 // ranges for a scope, and no change to a published row by the application's roles (migration `policy_versions`).
 import {
   POLICY_SCOPE_LABELS,
+  type PolicyCancelInput,
   type PolicyDraftEditInput,
   type PolicyDraftInput,
+  type PolicyReplaceInput,
+  type PolicyDeactivateInput,
   type PolicyListResponse,
   type PolicyPreviewInput,
   type PolicyPreviewResponse,
@@ -36,10 +42,13 @@ import {
   parsePolicyConfig,
   policyJsonSchema,
   type PolicyConfig,
+  type PolicyPublishContext,
   type PolicyReferenceReader,
   type PolicyTypeDefinition,
 } from "../../lib/policy/registry.js";
 import "../../lib/policy/types/index.js";
+import { ATTENDANCE_PERIOD, attendancePeriodSchema } from "../../lib/policy/types/attendance-rules.js";
+import { attendanceCyclePreview } from "./attendance-cycle-preview.js";
 import { runPolicyPublishedHooks } from "../../lib/policy/publish-hooks.js";
 // Registers the holidays module's publish hook for `optional_holiday_eligibility` (spec 48) wherever policies are published.
 import "../holidays/eligibility.js";
@@ -48,7 +57,7 @@ import { displayName } from "./user-service.js";
 
 type PolicyContext = { tenantId: string; actorUserId: string };
 
-type Client = Pick<typeof tenantPrisma, "policyVersion" | "periodLock" | "legalEntity" | "branch" | "tenant" | "user">;
+type Client = Pick<typeof tenantPrisma, "policyVersion" | "periodLock" | "legalEntity" | "branch" | "employeeGroup" | "tenant" | "user">;
 
 type VersionRow = Prisma.PolicyVersionModel;
 
@@ -65,9 +74,13 @@ const isExclusionViolation = (err: unknown): boolean => {
   return cause?.originalCode === "23P01" || /PolicyVersion_no_overlap/.test(err.message);
 };
 
+/** The policy guard trigger refused a change inside a closed period (its message, not every P0001 from that trigger). */
+const isLockedPeriodRefusal = (err: unknown): boolean => err instanceof Error && /would (take effect inside|alter) a locked period/.test(err.message);
+
 const conflict = (message: string, field?: string): AppError => new AppError(409, "CONFLICT", message, field);
 
-const isPublished = (row: Pick<VersionRow, "status">): boolean => row.status !== "draft";
+/** Published and not withdrawn: the versions that occupy dates and can apply. Drafts and cancelled versions never do. */
+const isPublished = (row: Pick<VersionRow, "status">): boolean => row.status === "active" || row.status === "superseded";
 
 const tenantToday = async (db: Client, tenantId: string): Promise<string> => {
   const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { timezone: true } });
@@ -90,25 +103,27 @@ const loadLabels = async (db: Client, rows: readonly VersionRow[]): Promise<Labe
   const userIds = [...new Set(rows.flatMap((row) => [row.createdBy, row.approvedBy]).filter((id): id is string => !!id))];
   const entityIds = [...new Set(rows.filter((row) => row.scopeType === "entity").map((row) => row.scopeId))];
   const branchIds = [...new Set(rows.filter((row) => row.scopeType === "branch").map((row) => row.scopeId))];
+  const groupIds = [...new Set(rows.filter((row) => row.scopeType === "group").map((row) => row.scopeId))];
 
-  const [users, entities, branches] = await Promise.all([
+  const [users, entities, branches, groups] = await Promise.all([
     userIds.length
       ? db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true, email: true, employee: { select: { name: true } } } })
       : [],
     entityIds.length ? db.legalEntity.findMany({ where: { id: { in: entityIds } }, select: { id: true, name: true } }) : [],
     branchIds.length ? db.branch.findMany({ where: { id: { in: branchIds } }, select: { id: true, name: true } }) : [],
+    groupIds.length ? db.employeeGroup.findMany({ where: { id: { in: groupIds } }, select: { id: true, code: true, name: true } }) : [],
   ]);
 
   const scopes = new Map<string, string>();
   for (const entity of entities) scopes.set(scopeKey("entity", entity.id), entity.name);
   for (const branch of branches) scopes.set(scopeKey("branch", branch.id), branch.name);
+  for (const group of groups) scopes.set(scopeKey("group", group.id), `${group.code} · ${group.name}`);
   return { people: new Map(users.map((user) => [user.id, displayName(user)])), scopes };
 };
 
 const scopeLabelOf = (scopeType: PolicyScopeType, scopeId: string, labels: Labels): string => {
   if (scopeType === "none") return POLICY_SCOPE_LABELS.none;
-  // A group has no table, so its id is its name; an entity or branch that cannot be named any more shows its kind.
-  const name = scopeType === "group" ? scopeId : labels.scopes.get(scopeKey(scopeType, scopeId));
+  const name = labels.scopes.get(scopeKey(scopeType, scopeId));
   return `${POLICY_SCOPE_LABELS[scopeType]} · ${name ?? "removed"}`;
 };
 
@@ -184,15 +199,18 @@ export const listPolicies = async (ctx: PolicyContext): Promise<PolicyListRespon
 };
 
 const loadScopeOptions = async (db: Client, definition: PolicyTypeDefinition): Promise<PolicyScopeOptions> => {
-  const [entities, branches] = await Promise.all([
+  const [entities, branches, groups] = await Promise.all([
     definition.scopes.includes("entity")
       ? db.legalEntity.findMany({ where: { status: OrgUnitStatus.Active }, select: { id: true, name: true }, orderBy: { name: "asc" } })
       : [],
     definition.scopes.includes("branch")
       ? db.branch.findMany({ where: { status: OrgUnitStatus.Active }, select: { id: true, name: true, legalEntityId: true }, orderBy: { name: "asc" } })
       : [],
+    definition.scopes.includes("group")
+      ? db.employeeGroup.findMany({ where: { status: OrgUnitStatus.Active }, select: { id: true, code: true, name: true }, orderBy: { name: "asc" } })
+      : [],
   ]);
-  return { entities, branches };
+  return { entities, branches, groups };
 };
 
 export const getPolicy = async (type: string, ctx: PolicyContext): Promise<PolicyTypeDetail> => {
@@ -236,7 +254,7 @@ const labelForScope = async (db: Client, scope: ScopeRef): Promise<string> => {
   return scopeLabelOf(scope.scopeType, scope.scopeId, { people: new Map(), scopes });
 };
 
-/** The type must allow the scope, and an entity or branch target must be one of this tenant's active units. */
+/** The type must allow the scope, and a target must be one of this tenant's active units or policy groups. */
 const validateScope = async (db: Client, definition: PolicyTypeDefinition, scope: ScopeRef): Promise<void> => {
   if (!definition.scopes.includes(scope.scopeType)) {
     throw fieldError("scopeType", `${definition.label} can't be set ${POLICY_SCOPE_LABELS[scope.scopeType].toLowerCase()}-wide`);
@@ -248,6 +266,10 @@ const validateScope = async (db: Client, definition: PolicyTypeDefinition, scope
   if (scope.scopeType === "branch") {
     const branch = await db.branch.findUnique({ where: { id: scope.scopeId }, select: { status: true } });
     if (!branch || branch.status !== OrgUnitStatus.Active) throw fieldError("scopeId", "Choose a branch from your company");
+  }
+  if (scope.scopeType === "group") {
+    const group = await db.employeeGroup.findUnique({ where: { id: scope.scopeId }, select: { status: true } });
+    if (!group || group.status !== OrgUnitStatus.Active) throw fieldError("scopeId", "Choose an active employee group from your company");
   }
 };
 
@@ -263,6 +285,18 @@ const validateReferences = async (db: PolicyReferenceReader, definition: PolicyT
   if (problem) throw fieldError(problem.field, problem.message);
 };
 
+const validateForPublish = async (
+  db: PolicyReferenceReader,
+  definition: PolicyTypeDefinition,
+  config: PolicyConfig,
+  scope: ScopeRef,
+  effectiveFrom: string,
+  context: PolicyPublishContext,
+): Promise<{ field: string; message: string } | null> =>
+  definition.validateBeforePublish
+    ? definition.validateBeforePublish(db, config, scope, effectiveFrom, context)
+    : null;
+
 /** Which legal entity's period locks a change at this scope is subject to; null means every entity's. */
 const lockEntityOf = async (db: Client, scope: ScopeRef): Promise<string | null> => {
   if (scope.scopeType === "entity") return scope.scopeId;
@@ -273,31 +307,51 @@ const lockEntityOf = async (db: Client, scope: ScopeRef): Promise<string | null>
   return null;
 };
 
-/** The scope's latest published version — the open-ended one a new version would close. */
-const latestPublished = (db: Client, definition: PolicyTypeDefinition, scope: ScopeRef): Promise<VersionRow | null> =>
-  db.policyVersion.findFirst({
-    where: { policyType: definition.type, scopeType: scope.scopeType, scopeId: scope.scopeId, status: { not: "draft" } },
-    orderBy: { version: "desc" },
+/** The scope's published versions in date order. A cancelled or draft version is not on the timeline. */
+const liveVersions = (db: Client, definition: PolicyTypeDefinition, scope: ScopeRef, exceptId?: string): Promise<VersionRow[]> =>
+  db.policyVersion.findMany({
+    where: {
+      policyType: definition.type,
+      scopeType: scope.scopeType,
+      scopeId: scope.scopeId,
+      status: { in: ["active", "superseded"] },
+      ...(exceptId ? { id: { not: exceptId } } : {}),
+    },
+    orderBy: [{ effectiveFrom: "asc" }, { version: "asc" }],
   });
 
-type Plan = { latest: VersionRow | null; issues: string[] };
+/**
+ * Where a version starting `effectiveFrom` sits on the scope's timeline: the published version before it (which it ends the day
+ * before it starts) and the one after it (which it ends before). Two versions cannot start on the same day.
+ */
+type Placement = { before: VersionRow | null; after: VersionRow | null; issues: string[] };
 
-/** Everything that would stop `effectiveFrom` from being published for this scope, as sentences a person can act on. */
-const planPublish = async (db: Client, ctx: PolicyContext, definition: PolicyTypeDefinition, scope: ScopeRef, effectiveFrom: string): Promise<Plan> => {
+const placeVersion = async (
+  db: Client,
+  ctx: PolicyContext,
+  definition: PolicyTypeDefinition,
+  scope: ScopeRef,
+  effectiveFrom: string,
+  exceptId?: string,
+): Promise<Placement> => {
   const issues: string[] = [];
-  const latest = await latestPublished(db, definition, scope);
-
-  if (latest && effectiveFrom <= isoDateOf(latest.effectiveFrom)) {
-    issues.push(
-      `Version ${latest.version} already takes effect on ${formatDay(isoDateOf(latest.effectiveFrom))}. A new version has to start after it.`,
-    );
+  const live = await liveVersions(db, definition, scope, exceptId);
+  const sameDay = live.find((row) => isoDateOf(row.effectiveFrom) === effectiveFrom);
+  if (sameDay) {
+    issues.push(`Version ${sameDay.version} already takes effect on ${formatDay(effectiveFrom)}. Choose a different date.`);
   }
+  const before = [...live].reverse().find((row) => isoDateOf(row.effectiveFrom) < effectiveFrom) ?? null;
+  const after = live.find((row) => isoDateOf(row.effectiveFrom) > effectiveFrom) ?? null;
 
   const locked = await findLockBlockingChange(ctx.tenantId, await lockEntityOf(db, scope), effectiveFrom, db);
   if (locked) issues.push(lockedPeriodMessage(locked));
 
-  return { latest, issues };
+  return { before, after, issues };
 };
+
+/** The version before this one is still running on the day this one starts: it has to end the day before. */
+const closesBefore = (before: VersionRow | null, effectiveFrom: string): boolean =>
+  before !== null && (before.effectiveTo === null || isoDateOf(before.effectiveTo) >= effectiveFrom);
 
 // ─── Preview ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -309,29 +363,37 @@ export const previewPolicy = async (type: string, input: PolicyPreviewInput, ctx
   await validateScope(tenantPrisma, definition, scope);
   await validateReferences(tenantPrisma, definition, config);
 
-  const [today, plan] = await Promise.all([
-    tenantToday(tenantPrisma, ctx.tenantId),
-    planPublish(tenantPrisma, ctx, definition, scope, input.effectiveFrom),
+  const exceptId = input.replacingId ?? undefined;
+  const today = await tenantToday(tenantPrisma, ctx.tenantId);
+  const publishContext: PolicyPublishContext = { today, replacingId: exceptId ?? null };
+  const [placement, validation] = await Promise.all([
+    placeVersion(tenantPrisma, ctx, definition, scope, input.effectiveFrom, exceptId),
+    validateForPublish(tenantPrisma, definition, config, scope, input.effectiveFrom, publishContext),
   ]);
-  const basisConfig = plan.latest ? asConfig(plan.latest.config) : definition.defaults;
+  const attendancePeriod = definition.type === ATTENDANCE_PERIOD
+    ? await attendanceCyclePreview(tenantPrisma, attendancePeriodSchema.parse(config), scope, input.effectiveFrom, exceptId ?? null, today)
+    : null;
+  const { before, after } = placement;
+  const basisConfig = before ? asConfig(before.config) : definition.defaults;
   const retroactiveDays = Math.max(0, daysBetweenIso(input.effectiveFrom, today));
+  const closes = closesBefore(before, input.effectiveFrom);
+  const endsOn = after ? addDaysToIso(isoDateOf(after.effectiveFrom), -1) : null;
 
   return {
     scopeLabel: await labelForScope(tenantPrisma, scope),
     effectiveFrom: input.effectiveFrom,
-    basis: plan.latest ? "version" : "defaults",
-    replaces: plan.latest
-      ? {
-          version: plan.latest.version,
-          effectiveFrom: isoDateOf(plan.latest.effectiveFrom),
-          closesOn: addDaysToIso(input.effectiveFrom, -1),
-        }
+    basis: before ? "version" : "defaults",
+    replaces: closes && before
+      ? { version: before.version, effectiveFrom: isoDateOf(before.effectiveFrom), closesOn: addDaysToIso(input.effectiveFrom, -1) }
       : null,
+    followedBy: after ? { version: after.version, effectiveFrom: isoDateOf(after.effectiveFrom) } : null,
+    endsOn,
     changes: diffConfig(basisConfig, config),
     retroactive: retroactiveDays > 0,
     retroactiveDays,
-    issues: plan.issues,
-    canPublish: plan.issues.length === 0,
+    issues: [...(validation ? [validation.message] : []), ...placement.issues],
+    canPublish: placement.issues.length === 0 && validation === null,
+    attendancePeriod,
   };
 };
 
@@ -340,6 +402,61 @@ export const previewPolicy = async (type: string, input: PolicyPreviewInput, ctx
 const itemOf = async (db: Client, row: VersionRow, ctx: PolicyContext): Promise<PolicyVersionItem> =>
   toItem(row, await tenantToday(db, ctx.tenantId), await loadLabels(db, [row]));
 
+/** Inserts a draft for a scope, numbered after every version the scope has ever had, with its `policy.draft_create` audit row. */
+const insertDraft = async (
+  tx: TenantTransactionClient,
+  ctx: PolicyContext,
+  type: string,
+  scope: ScopeRef,
+  effectiveFrom: string,
+  config: PolicyConfig,
+  changeReason: string,
+): Promise<VersionRow> => {
+  const existingDraft = await tx.policyVersion.findFirst({
+    where: { policyType: type, scopeType: scope.scopeType, scopeId: scope.scopeId, status: "draft" },
+    select: { id: true },
+  });
+  if (existingDraft) throw conflict("A draft for this scope is already waiting. Edit or discard it before starting another.");
+
+  // The next number for the scope, counting every version ever made (a discarded draft frees its number).
+  const last = await tx.policyVersion.findFirst({
+    where: { policyType: type, scopeType: scope.scopeType, scopeId: scope.scopeId },
+    orderBy: { version: "desc" },
+    select: { version: true },
+  });
+
+  const created = await tx.policyVersion.create({
+    data: {
+      tenantId: ctx.tenantId,
+      policyType: type,
+      scopeType: scope.scopeType,
+      scopeId: scope.scopeId,
+      version: (last?.version ?? 0) + 1,
+      effectiveFrom: dateOfIso(effectiveFrom),
+      config: config as Prisma.InputJsonValue,
+      status: "draft",
+      changeReason,
+      createdBy: ctx.actorUserId,
+    },
+  });
+
+  await writeAudit(tx, {
+    tenantId: ctx.tenantId,
+    actorUserId: ctx.actorUserId,
+    action: "policy.draft_create",
+    recordType: "PolicyVersion",
+    recordId: created.id,
+    diff: {
+      version: { from: null, to: created.version },
+      scope: { from: null, to: scopeKey(scope.scopeType, scope.scopeId) },
+      effectiveFrom: { from: null, to: effectiveFrom },
+      config: { from: null, to: config },
+    },
+    reason: changeReason,
+  });
+  return created;
+};
+
 export const createDraft = async (type: string, input: PolicyDraftInput, ctx: PolicyContext): Promise<PolicyVersionItem> => {
   const definition = requireType(type);
   const scope = toScopeRef(input);
@@ -347,53 +464,10 @@ export const createDraft = async (type: string, input: PolicyDraftInput, ctx: Po
 
   try {
     return await tenantTransaction(async (tx) => {
-    await validateScope(tx, definition, scope);
-    await validateReferences(tx, definition, config);
-
-    const existingDraft = await tx.policyVersion.findFirst({
-      where: { policyType: type, scopeType: scope.scopeType, scopeId: scope.scopeId, status: "draft" },
-      select: { id: true },
-    });
-    if (existingDraft) throw conflict("A draft for this scope is already waiting. Edit or discard it before starting another.");
-
-    // The next number for the scope, counting every version ever made (a discarded draft frees its number).
-    const last = await tx.policyVersion.findFirst({
-      where: { policyType: type, scopeType: scope.scopeType, scopeId: scope.scopeId },
-      orderBy: { version: "desc" },
-      select: { version: true },
-    });
-
-    const created = await tx.policyVersion.create({
-      data: {
-        tenantId: ctx.tenantId,
-        policyType: type,
-        scopeType: scope.scopeType,
-        scopeId: scope.scopeId,
-        version: (last?.version ?? 0) + 1,
-        effectiveFrom: dateOfIso(input.effectiveFrom),
-        config: config as Prisma.InputJsonValue,
-        status: "draft",
-        changeReason: input.changeReason,
-        createdBy: ctx.actorUserId,
-      },
-    });
-
-    await writeAudit(tx, {
-      tenantId: ctx.tenantId,
-      actorUserId: ctx.actorUserId,
-      action: "policy.draft_create",
-      recordType: "PolicyVersion",
-      recordId: created.id,
-      diff: {
-        version: { from: null, to: created.version },
-        scope: { from: null, to: scopeKey(scope.scopeType, scope.scopeId) },
-        effectiveFrom: { from: null, to: input.effectiveFrom },
-        config: { from: null, to: config },
-      },
-      reason: input.changeReason,
-    });
-
-    return itemOf(tx, created, ctx);
+      await validateScope(tx, definition, scope);
+      await validateReferences(tx, definition, config);
+      const created = await insertDraft(tx, ctx, type, scope, input.effectiveFrom, config, input.changeReason);
+      return itemOf(tx, created, ctx);
     });
   } catch (err) {
     if (isUniqueViolation(err)) throw conflict("A draft for this scope is already waiting. Edit or discard it before starting another.");
@@ -475,79 +549,262 @@ const lockScope = async (tx: Pick<TenantTransactionClient, "$executeRaw">, tenan
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
 };
 
-/**
- * Makes a draft the version in force from its `effectiveFrom`, and closes the scope's previous version the day before.
- * One transaction with the `policy.publish` audit row: if the audit insert fails, nothing is published.
- */
-export const publishDraft = async (id: string, ctx: PolicyContext): Promise<PolicyVersionItem> => {
+/** Ends the open published version at an effective date so less-specific policy may apply afterwards. */
+export const deactivateVersion = async (id: string, input: PolicyDeactivateInput, ctx: PolicyContext): Promise<PolicyVersionItem> => {
   try {
     return await tenantTransaction(async (tx) => {
-        // Find the scope, wait for any publish already under way on it, then read the draft: by then a racing
-        // publish has committed, and this one sees the draft as published and refuses.
-        const peek = await tx.policyVersion.findUnique({ where: { id }, select: { policyType: true, scopeType: true, scopeId: true } });
-        if (!peek) throw notFound();
-        await lockScope(tx, ctx.tenantId, peek.policyType, { scopeType: peek.scopeType, scopeId: peek.scopeId });
+      const peek = await tx.policyVersion.findUnique({ where: { id }, select: { policyType: true, scopeType: true, scopeId: true } });
+      if (!peek) throw notFound();
+      const scope: ScopeRef = { scopeType: peek.scopeType, scopeId: peek.scopeId };
+      await lockScope(tx, ctx.tenantId, peek.policyType, scope);
 
-        const draft = await loadDraft(tx, id);
-        const definition = getPolicyType(draft.policyType);
-        if (!definition) throw conflict("This policy type is no longer defined.");
+      const version = await tx.policyVersion.findUnique({ where: { id } });
+      if (!version) throw notFound();
+      if (version.status !== "active") throw conflict("Only the latest published version can be deactivated.");
+      const startsOn = isoDateOf(version.effectiveFrom);
+      if (input.effectiveFrom <= startsOn) throw fieldError("effectiveFrom", "Choose a date after this version started.");
+      // Ending a policy closes the days from the chosen date on. Days already past are history and are never reopened or closed.
+      const today = await tenantToday(tx, ctx.tenantId);
+      if (input.effectiveFrom <= today) throw fieldError("effectiveFrom", "Choose a date after today. Days that have passed can't be changed by ending a policy.");
 
-        // A draft saved before the type's schema changed must not be published as it is.
-        const config = validateConfig(definition, draft.config);
-        const scope: ScopeRef = { scopeType: draft.scopeType, scopeId: draft.scopeId };
-        const effectiveFrom = isoDateOf(draft.effectiveFrom);
-
-        await validateScope(tx, definition, scope);
-        await validateReferences(tx, definition, config);
-        const plan = await planPublish(tx, ctx, definition, scope, effectiveFrom);
-        if (plan.issues.length > 0) throw conflict(plan.issues[0]!, "effectiveFrom");
-
-        // Close the previous version first: the exclusion constraint checks each statement, and the two ranges must never overlap.
-        const closesOn = addDaysToIso(effectiveFrom, -1);
-        if (plan.latest) {
-          await tx.policyVersion.update({
-            where: { id: plan.latest.id },
-            data: { effectiveTo: dateOfIso(closesOn), status: "superseded" },
-          });
-        }
-
-        const published = await tx.policyVersion.update({ where: { id }, data: { status: "active", approvedBy: ctx.actorUserId } });
-
-        const diff: AuditDiff = {
-          config: { from: plan.latest ? asConfig(plan.latest.config) : definition.defaults, to: config },
-          version: { from: plan.latest?.version ?? null, to: draft.version },
-          effectiveFrom: { from: plan.latest ? isoDateOf(plan.latest.effectiveFrom) : null, to: effectiveFrom },
-          scope: { from: null, to: scopeKey(scope.scopeType, scope.scopeId) },
-        };
-        if (plan.latest) diff.previousEffectiveTo = { from: null, to: closesOn };
-
-        await writeAudit(tx, {
-          tenantId: ctx.tenantId,
-          actorUserId: ctx.actorUserId,
-          action: "policy.publish",
-          recordType: "PolicyVersion",
-          recordId: id,
-          diff,
-          reason: draft.changeReason,
-        });
-
-        // Records that depend on this type are brought in line in the same transaction (e.g. spec 48's optional picks).
-        await runPolicyPublishedHooks(tx, {
-          tenantId: ctx.tenantId,
-          actorUserId: ctx.actorUserId,
-          policyType: draft.policyType,
-          versionId: id,
-          scopeType: scope.scopeType,
-          scopeId: scope.scopeId,
-          effectiveFrom,
-        });
-
-        return itemOf(tx, published, ctx);
+      const locked = await findLockBlockingChange(ctx.tenantId, await lockEntityOf(tx, scope), input.effectiveFrom, tx);
+      if (locked) throw conflict(lockedPeriodMessage(locked), "effectiveFrom");
+      const effectiveTo = addDaysToIso(input.effectiveFrom, -1);
+      const closed = await tx.policyVersion.update({
+        where: { id },
+        data: { status: "superseded", effectiveTo: dateOfIso(effectiveTo) },
+      });
+      await writeAudit(tx, {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.actorUserId,
+        action: "policy.deactivate",
+        recordType: "PolicyVersion",
+        recordId: id,
+        diff: {
+          status: { from: "active", to: "superseded" },
+          effectiveTo: { from: null, to: effectiveTo },
+        },
+        reason: input.changeReason,
+      });
+      return itemOf(tx, closed, ctx);
     });
+  } catch (error) {
+    if (isExclusionViolation(error)) throw conflict("This policy changed at the same time. Reload and try again.");
+    throw error;
+  }
+};
+
+/**
+ * Makes a draft the version in force from its `effectiveFrom`. The version before it is ended the day before (when it is still
+ * running then), and the draft ends the day before the next version, if there is one. All in one transaction with the audit
+ * rows, so a failure leaves the timeline as it was.
+ */
+const publishInTx = async (tx: TenantTransactionClient, ctx: PolicyContext, id: string): Promise<VersionRow> => {
+  // Find the scope, wait for any publish already under way on it, then read the draft: by then a racing
+  // publish has committed, and this one sees the draft as published and refuses.
+  const peek = await tx.policyVersion.findUnique({ where: { id }, select: { policyType: true, scopeType: true, scopeId: true } });
+  if (!peek) throw notFound();
+  const scope: ScopeRef = { scopeType: peek.scopeType, scopeId: peek.scopeId };
+  await lockScope(tx, ctx.tenantId, peek.policyType, scope);
+
+  const draft = await loadDraft(tx, id);
+  const definition = getPolicyType(draft.policyType);
+  if (!definition) throw conflict("This policy type is no longer defined.");
+
+  // A draft saved before the type's schema changed must not be published as it is.
+  const config = validateConfig(definition, draft.config);
+  const effectiveFrom = isoDateOf(draft.effectiveFrom);
+
+  await validateScope(tx, definition, scope);
+  await validateReferences(tx, definition, config);
+  const validation = await validateForPublish(tx, definition, config, scope, effectiveFrom, {
+    today: await tenantToday(tx, ctx.tenantId),
+    replacingId: null,
+  });
+  if (validation) throw fieldError(validation.field, validation.message);
+  const placement = await placeVersion(tx, ctx, definition, scope, effectiveFrom, id);
+  if (placement.issues.length > 0) throw conflict(placement.issues[0]!, "effectiveFrom");
+
+  const { before, after } = placement;
+  const effectiveTo = after ? addDaysToIso(isoDateOf(after.effectiveFrom), -1) : null;
+  const closesOn = addDaysToIso(effectiveFrom, -1);
+
+  // Close the previous version first: the exclusion constraint checks each statement, and the two ranges must never overlap.
+  if (before && closesBefore(before, effectiveFrom)) {
+    await tx.policyVersion.update({
+      where: { id: before.id },
+      data: { effectiveTo: dateOfIso(closesOn), status: "superseded" },
+    });
+  }
+
+  const published = await tx.policyVersion.update({
+    where: { id },
+    data: {
+      status: effectiveTo ? "superseded" : "active",
+      effectiveTo: effectiveTo ? dateOfIso(effectiveTo) : null,
+      approvedBy: ctx.actorUserId,
+    },
+  });
+
+  const diff: AuditDiff = {
+    config: { from: before ? asConfig(before.config) : definition.defaults, to: config },
+    version: { from: before?.version ?? null, to: draft.version },
+    effectiveFrom: { from: before ? isoDateOf(before.effectiveFrom) : null, to: effectiveFrom },
+    scope: { from: null, to: scopeKey(scope.scopeType, scope.scopeId) },
+  };
+  if (before && closesBefore(before, effectiveFrom)) diff.previousEffectiveTo = { from: before.effectiveTo ? isoDateOf(before.effectiveTo) : null, to: closesOn };
+  if (effectiveTo) diff.effectiveTo = { from: null, to: effectiveTo };
+
+  await writeAudit(tx, {
+    tenantId: ctx.tenantId,
+    actorUserId: ctx.actorUserId,
+    action: "policy.publish",
+    recordType: "PolicyVersion",
+    recordId: id,
+    diff,
+    reason: draft.changeReason,
+  });
+
+  // Records that depend on this type are brought in line in the same transaction (e.g. spec 48's optional picks).
+  await runPolicyPublishedHooks(tx, {
+    tenantId: ctx.tenantId,
+    actorUserId: ctx.actorUserId,
+    policyType: draft.policyType,
+    versionId: id,
+    scopeType: scope.scopeType,
+    scopeId: scope.scopeId,
+    effectiveFrom,
+  });
+
+  return published;
+};
+
+export const publishDraft = async (id: string, ctx: PolicyContext): Promise<PolicyVersionItem> => {
+  try {
+    return await tenantTransaction(async (tx) => itemOf(tx, await publishInTx(tx, ctx, id), ctx));
   } catch (err) {
     if (isExclusionViolation(err)) {
       throw conflict("This policy was changed at the same time by someone else. Reload and try again.");
     }
+    // A period locked after the service's own check: the database refuses it (migration policy_lock_entity_scope). A conflict, not a 500.
+    if (isLockedPeriodRefusal(err)) {
+      throw conflict("This policy would take effect inside a closed period. Choose a later date or reopen the period first.", "effectiveFrom");
+    }
     throw err;
+  }
+};
+
+// ─── Cancelling and correcting scheduled versions ────────────────────────────────────────────────
+
+/**
+ * Withdraws a published version that has not started yet. It keeps its row, its number and its audit history and stops occupying
+ * dates. If the version before it ended exactly where it began, that version runs again up to the next version (or open-ended).
+ */
+const cancelInTx = async (tx: TenantTransactionClient, ctx: PolicyContext, row: VersionRow, changeReason: string): Promise<VersionRow> => {
+  const today = await tenantToday(tx, ctx.tenantId);
+  const startsOn = isoDateOf(row.effectiveFrom);
+  if (row.status === "draft" || row.status === "cancelled") throw conflict("Only a published version can be cancelled.");
+  if (startsOn <= today) {
+    throw conflict("This policy has already started, so it can't be cancelled. End it instead, or publish a new version from a later date.", "effectiveFrom");
+  }
+  const scope: ScopeRef = { scopeType: row.scopeType, scopeId: row.scopeId };
+  const locked = await findLockBlockingChange(ctx.tenantId, await lockEntityOf(tx, scope), startsOn, tx);
+  if (locked) throw conflict(lockedPeriodMessage(locked), "effectiveFrom");
+
+  const sameScope: Prisma.PolicyVersionWhereInput = { policyType: row.policyType, scopeType: row.scopeType, scopeId: row.scopeId, status: { in: ["active", "superseded"] } };
+  const before = await tx.policyVersion.findFirst({ where: { ...sameScope, effectiveFrom: { lt: row.effectiveFrom } }, orderBy: { effectiveFrom: "desc" } });
+  const after = await tx.policyVersion.findFirst({ where: { ...sameScope, effectiveFrom: { gt: row.effectiveFrom } }, orderBy: { effectiveFrom: "asc" } });
+
+  const cancelled = await tx.policyVersion.update({ where: { id: row.id }, data: { status: "cancelled", effectiveTo: null } });
+  await writeAudit(tx, {
+    tenantId: ctx.tenantId,
+    actorUserId: ctx.actorUserId,
+    action: "policy.cancel",
+    recordType: "PolicyVersion",
+    recordId: row.id,
+    diff: {
+      status: { from: row.status, to: "cancelled" },
+      version: { from: row.version, to: row.version },
+      effectiveFrom: { from: startsOn, to: startsOn },
+    },
+    reason: changeReason,
+  });
+
+  // The version before this one ran up to its start; it runs again up to the next version (or without end).
+  const endedAtStart = before?.effectiveTo ? isoDateOf(before.effectiveTo) === addDaysToIso(startsOn, -1) : false;
+  if (before && endedAtStart) {
+    const nextEnd = after ? addDaysToIso(isoDateOf(after.effectiveFrom), -1) : null;
+    await tx.policyVersion.update({
+      where: { id: before.id },
+      data: { status: nextEnd ? "superseded" : "active", effectiveTo: nextEnd ? dateOfIso(nextEnd) : null },
+    });
+    await writeAudit(tx, {
+      tenantId: ctx.tenantId,
+      actorUserId: ctx.actorUserId,
+      action: "policy.deactivate",
+      recordType: "PolicyVersion",
+      recordId: before.id,
+      diff: {
+        status: { from: "superseded", to: nextEnd ? "superseded" : "active" },
+        effectiveTo: { from: before.effectiveTo ? isoDateOf(before.effectiveTo) : null, to: nextEnd },
+      },
+      reason: `Version ${row.version} was cancelled`,
+    });
+  }
+  return cancelled;
+};
+
+/** Refuses anything that is not a live (published, not cancelled) version: the operations below act on the timeline only. */
+const loadLiveVersion = async (db: Client, id: string): Promise<VersionRow> => {
+  const row = await db.policyVersion.findUnique({ where: { id } });
+  if (!row) throw notFound();
+  if (row.status !== "active" && row.status !== "superseded") {
+    throw conflict(`Version ${row.version} is ${row.status === "cancelled" ? "cancelled" : "a draft"} and can't be changed this way.`);
+  }
+  return row;
+};
+
+export const cancelVersion = async (id: string, input: PolicyCancelInput, ctx: PolicyContext): Promise<PolicyVersionItem> => {
+  try {
+    return await tenantTransaction(async (tx) => {
+      const peek = await tx.policyVersion.findUnique({ where: { id }, select: { policyType: true, scopeType: true, scopeId: true } });
+      if (!peek) throw notFound();
+      await lockScope(tx, ctx.tenantId, peek.policyType, { scopeType: peek.scopeType, scopeId: peek.scopeId });
+      const row = await loadLiveVersion(tx, id);
+      const cancelled = await cancelInTx(tx, ctx, row, input.changeReason);
+      return itemOf(tx, cancelled, ctx);
+    });
+  } catch (error) {
+    if (isExclusionViolation(error)) throw conflict("This policy changed at the same time. Reload and try again.");
+    throw error;
+  }
+};
+
+/**
+ * Corrects a scheduled version (its settings, its start date or both): cancels it and publishes the replacement in one
+ * transaction. If the replacement is refused, the original stays in force exactly as it was.
+ */
+export const replaceVersion = async (id: string, input: PolicyReplaceInput, ctx: PolicyContext): Promise<PolicyVersionItem> => {
+  try {
+    return await tenantTransaction(async (tx) => {
+      const peek = await tx.policyVersion.findUnique({ where: { id }, select: { policyType: true, scopeType: true, scopeId: true } });
+      if (!peek) throw notFound();
+      const scope: ScopeRef = { scopeType: peek.scopeType, scopeId: peek.scopeId };
+      await lockScope(tx, ctx.tenantId, peek.policyType, scope);
+
+      const original = await loadLiveVersion(tx, id);
+      const definition = requireType(original.policyType);
+      const config = validateConfig(definition, input.config);
+      await validateScope(tx, definition, scope);
+      await validateReferences(tx, definition, config);
+
+      await cancelInTx(tx, ctx, original, input.changeReason);
+      const draft = await insertDraft(tx, ctx, original.policyType, scope, input.effectiveFrom, config, input.changeReason);
+      const published = await publishInTx(tx, ctx, draft.id);
+      return itemOf(tx, published, ctx);
+    });
+  } catch (error) {
+    if (isExclusionViolation(error)) throw conflict("This policy changed at the same time. Reload and try again.");
+    throw error;
   }
 };

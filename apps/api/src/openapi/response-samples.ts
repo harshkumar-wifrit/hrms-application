@@ -14,6 +14,7 @@
 // credential, token, account number or production record.
 import type { NamedExample } from "./registry.js";
 import { APPROVAL_SAMPLES } from "./samples/approvals.js";
+import { ATTENDANCE_SAMPLES } from "./samples/attendance.js";
 import { AUTH_SAMPLES } from "./samples/auth.js";
 import { CORE_HR_SAMPLES } from "./samples/core-hr.js";
 import { DOCUMENT_SAMPLES } from "./samples/documents.js";
@@ -55,4 +56,5 @@ export const RESPONSE_SAMPLES: Readonly<Record<string, Readonly<Record<string, R
   RESIGNATION_SAMPLES,
   HOLIDAY_SAMPLES,
   SHIFT_SAMPLES,
+  ATTENDANCE_SAMPLES,
 );

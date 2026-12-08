@@ -35,10 +35,21 @@ export type PolicyTypeDefinition<TConfig extends PolicyConfig = PolicyConfig> = 
    * the first problem (the field as `config.<path>`), or null.
    */
   checkReferences?: (db: PolicyReferenceReader, config: TConfig) => Promise<{ field: string; message: string } | null>;
+  /** Effective-date checks that can vary with the selected policy scope or scheduled work. */
+  validateBeforePublish?: (
+    db: PolicyReferenceReader,
+    config: TConfig,
+    scope: { scopeType: PolicyScopeType; scopeId: string },
+    effectiveFrom: string,
+    context: PolicyPublishContext,
+  ) => Promise<{ field: string; message: string } | null>;
 };
 
+/** Facts the publish path knows and a type check may need: today in the tenant's time zone, and a version being replaced. */
+export type PolicyPublishContext = { today: string; replacingId: string | null };
+
 /** What `checkReferences` may read: the tenant-scoped client or a transaction of it. */
-export type PolicyReferenceReader = Pick<TenantTransactionClient, "department" | "designation" | "branch" | "legalEntity">;
+export type PolicyReferenceReader = Pick<TenantTransactionClient, "department" | "designation" | "branch" | "legalEntity" | "employeeGroup" | "shiftVersion" | "policyVersion">;
 
 const TYPE_NAME = /^[a-z][a-z0-9_]*$/;
 

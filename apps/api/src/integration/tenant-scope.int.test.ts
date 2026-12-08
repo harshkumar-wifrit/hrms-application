@@ -82,6 +82,8 @@ describe("AC-01 scoped client", () => {
   const readers: Record<string, (id: string) => Promise<{ id: string }[]>> = {
     User: () => tenantPrisma.user.findMany(),
     Employee: () => tenantPrisma.employee.findMany(),
+    EmployeeGroup: () => tenantPrisma.employeeGroup.findMany(),
+    EmployeeGroupMembership: () => tenantPrisma.employeeGroupMembership.findMany(),
     Department: () => tenantPrisma.department.findMany(),
     Designation: () => tenantPrisma.designation.findMany(),
     LegalEntity: () => tenantPrisma.legalEntity.findMany(),
@@ -148,6 +150,8 @@ describe("AC-01 scoped client", () => {
   const rowKeyFor: Record<string, keyof SeededRows> = {
     User: "user",
     Employee: "employee",
+    EmployeeGroup: "employeeGroup",
+    EmployeeGroupMembership: "employeeGroupMembership",
     Department: "department",
     Designation: "designation",
     LegalEntity: "legalEntity",
