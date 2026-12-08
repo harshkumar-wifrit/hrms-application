@@ -11,7 +11,11 @@ import {
   PERMISSION_CATEGORIES,
   policyDraftEditSchema,
   policyDraftSchema,
+  policyCancelSchema,
+  policyReplaceSchema,
+  policyDeactivateSchema,
   policyPreviewSchema,
+  policyEndImpactQuerySchema,
   resetUserPermissionsSchema,
   revokeRoleSchema,
   saveUserPermissionsSchema,
@@ -21,6 +25,13 @@ import {
   settingsAuditQuerySchema,
   updateCompanySchema,
   updateRoleGrantsSchema,
+  employeeGroupAssignmentSchema,
+  employeeGroupCreateSchema,
+  employeeGroupEmployeeQuerySchema,
+  employeeGroupMemberEndSchema,
+  employeeGroupStatusSchema,
+  employeeGroupUpdateSchema,
+  POLICY_VERSION_STATUSES,
 } from "@hrms/shared";
 import type { RouteGuard } from "../../lib/route-guard.js";
 import { EMPLOYEE_ID_FORMAT_DEFAULTS } from "../../lib/policy/types/employee-id-format.js";
@@ -775,6 +786,62 @@ describeRoute({
   responses: { 200: { description: "Revoked.", schema: z.object({ revoked: z.number().int() }) } },
 });
 
+// ─── Employee groups (spec 50) ──────────────────────────────────────────────────────────────────
+const groupGuard: RouteGuard = { kind: "tenant", permission: "policy:configure" };
+const employeeGroupItem = row({
+  id: z.string(), code: z.string(), name: z.string(), status: z.enum(["active", "inactive"]), memberCount: z.number().int(), createdAt: isoTimestamp,
+});
+const employeeGroupMember = row({
+  membershipId: z.string(), employeeId: z.string(), employeeCode: z.string(), employeeName: z.string(),
+  departmentName: z.string().nullable(), branchName: z.string().nullable(), designationName: z.string().nullable(),
+  effectiveFrom: z.string(), effectiveTo: z.string().nullable(), state: z.enum(["current", "future", "ended", "cancelled"]),
+});
+const employeeGroupEmployeeOption = row({
+  id: z.string(), code: z.string(), name: z.string(), departmentId: z.string().nullable(), departmentName: z.string().nullable(),
+  branchId: z.string().nullable(), branchName: z.string().nullable(), designationId: z.string().nullable(), designationName: z.string().nullable(),
+  groupId: z.string().nullable(), groupName: z.string().nullable(),
+});
+
+describeRoute({ method: "get", path: "/api/settings/employee-groups", operationId: "employeeGroups.list", summary: "List employee policy groups", tag: "policies", guard: groupGuard,
+  responses: { 200: { description: "Groups with current member counts.", schema: z.object({ items: z.array(employeeGroupItem) }) } },
+});
+describeRoute({ method: "post", path: "/api/settings/employee-groups", operationId: "employeeGroups.create", summary: "Create an employee policy group", tag: "policies", guard: groupGuard,
+  request: { body: employeeGroupCreateSchema, fieldExamples: { code: "FIELD_TEAM", name: "Field Team" } },
+  responses: { 201: { description: "Created.", schema: itemOf(employeeGroupItem) } }, errors: [409],
+});
+describeRoute({ method: "patch", path: "/api/settings/employee-groups/:id", operationId: "employeeGroups.update", summary: "Edit an employee policy group", tag: "policies", guard: groupGuard,
+  request: { params: { id: "The employee group id" }, body: employeeGroupUpdateSchema, fieldExamples: { name: "Field Operations" } },
+  responses: { 200: { description: "Saved.", schema: itemOf(employeeGroupItem) } }, errors: [404],
+});
+describeRoute({ method: "post", path: "/api/settings/employee-groups/:id/deactivate", operationId: "employeeGroups.deactivate", summary: "Deactivate an employee policy group", tag: "policies", guard: groupGuard,
+  request: { params: { id: "The employee group id" }, body: employeeGroupStatusSchema, fieldExamples: { changeReason: "The seasonal team has closed" } },
+  responses: { 200: { description: "Deactivated; memberships remain in history.", schema: itemOf(employeeGroupItem) } }, errors: [404],
+});
+describeRoute({ method: "post", path: "/api/settings/employee-groups/:id/reactivate", operationId: "employeeGroups.reactivate", summary: "Reactivate an employee policy group", tag: "policies", guard: groupGuard,
+  request: { params: { id: "The employee group id" }, body: employeeGroupStatusSchema, fieldExamples: { changeReason: "The seasonal team is active again" } },
+  responses: { 200: { description: "Reactivated.", schema: itemOf(employeeGroupItem) } }, errors: [404],
+});
+describeRoute({ method: "get", path: "/api/settings/employee-groups/employee-options", operationId: "employeeGroups.employeeOptions", summary: "Search employees for group assignment", tag: "policies", guard: groupGuard,
+  request: { query: employeeGroupEmployeeQuerySchema },
+  responses: { 200: { description: "Active workforce matches; department, branch and designation filters are supported.", schema: z.object({ items: z.array(employeeGroupEmployeeOption) }) } }, errors: [400],
+});
+describeRoute({ method: "get", path: "/api/settings/employee-groups/:id/members", operationId: "employeeGroups.members", summary: "List current group members", tag: "policies", guard: groupGuard,
+  request: { params: { id: "The employee group id" } },
+  responses: { 200: { description: "Current members and their effective dates.", schema: z.object({ items: z.array(employeeGroupMember) }) } }, errors: [404],
+});
+describeRoute({ method: "get", path: "/api/settings/employee-groups/:id/history", operationId: "employeeGroups.history", summary: "View group membership and audit history", tag: "policies", guard: groupGuard,
+  request: { params: { id: "The employee group id" } },
+  responses: { 200: { description: "Historical membership ranges and recent audit events.", schema: z.object({ memberships: z.array(employeeGroupMember), audit: z.array(row({ id: z.string(), action: z.string(), actor: z.string(), reason: z.string().nullable(), createdAt: isoTimestamp })) }) } }, errors: [404],
+});
+describeRoute({ method: "post", path: "/api/settings/employee-groups/:id/members", operationId: "employeeGroups.assign", summary: "Assign or transfer employees to a group", tag: "policies", guard: groupGuard,
+  request: { params: { id: "The employee group id" }, body: employeeGroupAssignmentSchema, fieldExamples: { employeeIds: ["clx8employee001"], effectiveFrom: "2026-12-08", effectiveTo: null, changeReason: "Team policy assignment" } },
+  responses: { 201: { description: "Memberships created; existing memberships end on the previous day when transferred.", schema: z.object({ assigned: z.number().int(), transferred: z.number().int() }) } }, errors: [400, 404, 409],
+});
+describeRoute({ method: "post", path: "/api/settings/employee-groups/:id/members/:membershipId/end", operationId: "employeeGroups.endMembership", summary: "End an employee's group membership", tag: "policies", guard: groupGuard,
+  request: { params: { id: "The group id", membershipId: "The membership row id" }, body: employeeGroupMemberEndSchema, fieldExamples: { effectiveFrom: "2026-12-31", changeReason: "Employee moved to another policy group" } },
+  responses: { 200: { description: "Membership ended; its history row remains.", schema: okBody } }, errors: [400, 404, 409],
+});
+
 // ─── Policies (spec 33) ──────────────────────────────────────────────────────────────────────────
 
 const policyGuard: RouteGuard = { kind: "tenant", permission: "policy:configure" };
@@ -792,7 +859,7 @@ const policyVersionItem = row({
   effectiveTo: z.string().nullable().describe("Null while the version is open-ended (the latest one)."),
   config: z.record(z.string(), z.unknown()),
   summary: z.string().describe("The type's one-line description of this config."),
-  status: z.enum(["draft", "active", "superseded"]),
+  status: z.enum(POLICY_VERSION_STATUSES),
   inForce: z.boolean().describe("Published, and its range contains today in the tenant's time zone."),
   changeReason: z.string(),
   createdBy: z.string(),
@@ -843,6 +910,7 @@ describeRoute({
         scopeOptions: z.object({
           entities: z.array(z.object({ id: z.string(), name: z.string() })),
           branches: z.array(z.object({ id: z.string(), name: z.string(), legalEntityId: z.string() })),
+          groups: z.array(z.object({ id: z.string(), code: z.string(), name: z.string() })),
         }),
         today: z.string(),
       }),
@@ -874,9 +942,50 @@ describeRoute({
         retroactiveDays: z.number().int(),
         issues: z.array(z.string()),
         canPublish: z.boolean(),
+        attendancePeriod: z
+          .object({
+            currentCycleStartDay: z.number().int(),
+            newCycleStartDay: z.number().int(),
+            changesCycle: z.boolean(),
+            transition: z.object({ start: z.string(), end: z.string() }).nullable(),
+            nextPeriod: z.object({ start: z.string(), end: z.string() }).nullable(),
+            plannedLockDate: z.string().nullable(),
+            nextEligibleDate: z.string().nullable(),
+          })
+          .nullable(),
       }),
     },
   },
+});
+
+describeRoute({
+  method: "get",
+  path: "/api/settings/policies/versions/:id/end-impact",
+  operationId: "policies.endImpact",
+  summary: "Preview what ending an attendance policy version would leave uncovered",
+  description:
+    "Read-only. For the latest published version of an attendance type, and a stop date (the first day it no longer applies). " +
+    "Counts employees from current assignments (an estimate, labelled as such); attendance periods report uncovered days without counting people. " +
+    "A date that can't be used comes back in `issues`, not as an error.",
+  tag: "policies",
+  guard: policyGuard,
+  request: { params: { id: "The version's id" }, query: policyEndImpactQuerySchema },
+  responses: {
+    200: {
+      description: "The impact.",
+      schema: z.object({
+        endsOn: z.string(),
+        scopeLabel: z.string(),
+        affectedEmployees: z.number().int().nullable(),
+        webAttendanceEmployees: z.number().int().nullable(),
+        uncoveredFrom: z.string().nullable(),
+        uncoveredTo: z.string().nullable(),
+        warnings: z.array(z.string()),
+        issues: z.array(z.string()),
+      }),
+    },
+  },
+  errors: [404, 409],
 });
 
 describeRoute({
@@ -934,4 +1043,48 @@ describeRoute({
   request: { params: { id: "The draft's id" } },
   responses: { 200: { description: "Published.", schema: itemOf(policyVersionItem) } },
   errors: [409],
+});
+
+describeRoute({
+  method: "post",
+  path: "/api/settings/policies/versions/:id/cancel",
+  operationId: "policies.cancelVersion",
+  summary: "Cancel a scheduled policy version",
+  description:
+    "Withdraws a published version that has not started yet (its start date is after today in the tenant's time zone). The row, its number and its history are kept; " +
+    "it stops occupying dates. If the version before it ended the day this one began, that version runs again until the next version (or without end). " +
+    "A closed attendance or payroll period is refused (409). Audited as `policy.cancel` with the reason.",
+  tag: "policies",
+  guard: policyGuard,
+  request: { params: { id: "The scheduled version's id" }, body: policyCancelSchema },
+  responses: { 200: { description: "Cancelled.", schema: itemOf(policyVersionItem) } },
+  errors: [400, 404, 409],
+});
+
+describeRoute({
+  method: "post",
+  path: "/api/settings/policies/versions/:id/replace",
+  operationId: "policies.replaceVersion",
+  summary: "Correct a scheduled policy version",
+  description:
+    "Cancels a scheduled (not yet started) version and publishes its replacement with the new settings and start date, in one transaction. " +
+    "If the replacement is refused, nothing changes and the original stays in force. Audited as the cancellation plus a `policy.publish` row.",
+  tag: "policies",
+  guard: policyGuard,
+  request: { params: { id: "The scheduled version's id" }, body: policyReplaceSchema, fieldExamples: policyConfigExample },
+  responses: { 200: { description: "Replaced.", schema: itemOf(policyVersionItem) } },
+  errors: [400, 404, 409],
+});
+
+describeRoute({
+  method: "post",
+  path: "/api/settings/policies/versions/:id/deactivate",
+  operationId: "policies.deactivate",
+  summary: "End the latest published policy version",
+  description: "Closes the latest published version the day before this effective date. On the chosen date, the next less-specific policy may apply; if none applies, attendance evaluation reports that no policy is configured. The change and its reason are audited.",
+  tag: "policies",
+  guard: policyGuard,
+  request: { params: { id: "The latest published version's id" }, body: policyDeactivateSchema },
+  responses: { 200: { description: "Deactivated.", schema: itemOf(policyVersionItem) } },
+  errors: [400, 404, 409],
 });
