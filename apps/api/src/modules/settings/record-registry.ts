@@ -49,6 +49,21 @@ registerRecordType({
 });
 
 registerRecordType({
+  type: "EmployeeGroup",
+  label: "Employee group",
+  names: lookup((ids) => tenantPrisma.employeeGroup.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, code: true } }), (row) => [row.id, `${row.name} (${row.code})`]),
+});
+
+registerRecordType({
+  type: "EmployeeGroupMembership",
+  label: "Employee group membership",
+  names: lookup(
+    (ids) => tenantPrisma.employeeGroupMembership.findMany({ where: { id: { in: ids } }, select: { id: true, employee: { select: { name: true, code: true } }, group: { select: { name: true, code: true } }, effectiveFrom: true } }),
+    (row) => [row.id, `${row.employee.name} (${row.employee.code}) · ${row.group.name} (${row.group.code}) from ${row.effectiveFrom.toISOString().slice(0, 10)}`],
+  ),
+});
+
+registerRecordType({
   type: "ImportBatch",
   label: "Import batch",
   names: async (ids) => new Map(ids.map((id) => [id, `Import ${id}`])),

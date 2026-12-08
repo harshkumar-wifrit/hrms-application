@@ -3,3 +3,4 @@ import "./employee-id-format.js";
 import "./probation-period.js";
 import "./notice-period.js";
 import "./optional-holiday-eligibility.js";
+import "./attendance-rules.js";

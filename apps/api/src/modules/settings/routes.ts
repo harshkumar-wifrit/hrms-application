@@ -9,9 +9,13 @@ import {
   inviteUserSchema,
   mfaResetSchema,
   overrideReviewSchema,
+  policyCancelSchema,
   policyDraftEditSchema,
   policyDraftSchema,
+  policyDeactivateSchema,
+  policyEndImpactQuerySchema,
   policyPreviewSchema,
+  policyReplaceSchema,
   resetUserPermissionsSchema,
   revokeRoleSchema,
   saveUserPermissionsSchema,
@@ -21,6 +25,12 @@ import {
   settingsAuditQuerySchema,
   updateCompanySchema,
   updateRoleGrantsSchema,
+  employeeGroupAssignmentSchema,
+  employeeGroupCreateSchema,
+  employeeGroupEmployeeQuerySchema,
+  employeeGroupMemberEndSchema,
+  employeeGroupStatusSchema,
+  employeeGroupUpdateSchema,
   type AccessReviewResponse,
   type RolesMatrixResponse,
 } from "@hrms/shared";
@@ -33,6 +43,8 @@ import * as companyService from "./company-service.js";
 import * as mfaAdminService from "./mfa-admin-service.js";
 import type { RevalidationReport } from "./override-revalidation.js";
 import * as policyService from "./policy-service.js";
+import { policyEndImpact } from "./end-impact.js";
+import * as employeeGroupService from "../employee-groups/service.js";
 import * as roleService from "./role-service.js";
 import * as securityService from "./security-service.js";
 import * as subscriptionService from "./subscription-service.js";
@@ -47,6 +59,7 @@ export const settingsRouter = Router();
 const guard = (handler: RequestHandler): RequestHandler => withTenant(handler, { permission: "settings:manage" });
 
 const context = (req: Request) => ({ tenantId: req.tenant!.tenantId, actorUserId: req.tenant!.userId });
+const employeeGroupGuard = (handler: RequestHandler): RequestHandler => withTenant(handler, { permission: "policy:configure" });
 
 const parseBody = <T>(schema: ZodType<T>, body: unknown): T => {
   const parsed = schema.safeParse(body);
@@ -341,6 +354,50 @@ settingsRouter.post(
 
 const policyGuard = (handler: RequestHandler): RequestHandler => withTenant(handler, { permission: "policy:configure" });
 
+// Employee groups (spec 50) -------------------------------------------------------------------
+settingsRouter.get("/employee-groups", employeeGroupGuard(async (req, res) => {
+  res.status(200).json({ items: await employeeGroupService.listGroups(context(req)) });
+}));
+
+settingsRouter.get("/employee-groups/employee-options", employeeGroupGuard(async (req, res) => {
+  res.status(200).json({ items: await employeeGroupService.searchEmployees(context(req), parseBody(employeeGroupEmployeeQuerySchema, req.query)) });
+}));
+
+settingsRouter.post("/employee-groups", employeeGroupGuard(async (req, res) => {
+  res.status(201).json({ item: await employeeGroupService.createGroup(context(req), parseBody(employeeGroupCreateSchema, req.body)) });
+}));
+
+settingsRouter.patch("/employee-groups/:id", employeeGroupGuard(async (req, res) => {
+  res.status(200).json({ item: await employeeGroupService.updateGroup(context(req), String(req.params.id), parseBody(employeeGroupUpdateSchema, req.body)) });
+}));
+
+settingsRouter.post("/employee-groups/:id/deactivate", employeeGroupGuard(async (req, res) => {
+  const input = parseBody(employeeGroupStatusSchema, req.body);
+  res.status(200).json({ item: await employeeGroupService.setGroupStatus(context(req), String(req.params.id), "inactive", input.changeReason) });
+}));
+
+settingsRouter.post("/employee-groups/:id/reactivate", employeeGroupGuard(async (req, res) => {
+  const input = parseBody(employeeGroupStatusSchema, req.body);
+  res.status(200).json({ item: await employeeGroupService.setGroupStatus(context(req), String(req.params.id), "active", input.changeReason) });
+}));
+
+settingsRouter.get("/employee-groups/:id/members", employeeGroupGuard(async (req, res) => {
+  res.status(200).json({ items: await employeeGroupService.listGroupMembers(context(req), String(req.params.id)) });
+}));
+
+settingsRouter.get("/employee-groups/:id/history", employeeGroupGuard(async (req, res) => {
+  res.status(200).json(await employeeGroupService.groupHistory(context(req), String(req.params.id)));
+}));
+
+settingsRouter.post("/employee-groups/:id/members", employeeGroupGuard(async (req, res) => {
+  res.status(201).json(await employeeGroupService.assignEmployees(context(req), String(req.params.id), parseBody(employeeGroupAssignmentSchema, req.body)));
+}));
+
+settingsRouter.post("/employee-groups/:id/members/:membershipId/end", employeeGroupGuard(async (req, res) => {
+  await employeeGroupService.endMembership(context(req), String(req.params.id), String(req.params.membershipId), parseBody(employeeGroupMemberEndSchema, req.body));
+  res.status(200).json({ ok: true });
+}));
+
 settingsRouter.get(
   "/policies",
   policyGuard(async (req, res) => {
@@ -369,6 +426,39 @@ settingsRouter.post(
   "/policies/versions/:id/publish",
   policyGuard(async (req, res) => {
     const item = await policyService.publishDraft(String(req.params.id), context(req));
+    res.status(200).json({ item });
+  }),
+);
+
+settingsRouter.post(
+  "/policies/versions/:id/deactivate",
+  policyGuard(async (req, res) => {
+    const item = await policyService.deactivateVersion(String(req.params.id), parseBody(policyDeactivateSchema, req.body), context(req));
+    res.status(200).json({ item });
+  }),
+);
+
+// Read-only: what ending this version would leave uncovered. Writes nothing; the deactivate route re-checks the date.
+settingsRouter.get(
+  "/policies/versions/:id/end-impact",
+  policyGuard(async (req, res) => {
+    const query = parseBody(policyEndImpactQuerySchema, req.query);
+    res.status(200).json(await policyEndImpact(String(req.params.id), query.effectiveFrom));
+  }),
+);
+
+settingsRouter.post(
+  "/policies/versions/:id/cancel",
+  policyGuard(async (req, res) => {
+    const item = await policyService.cancelVersion(String(req.params.id), parseBody(policyCancelSchema, req.body), context(req));
+    res.status(200).json({ item });
+  }),
+);
+
+settingsRouter.post(
+  "/policies/versions/:id/replace",
+  policyGuard(async (req, res) => {
+    const item = await policyService.replaceVersion(String(req.params.id), parseBody(policyReplaceSchema, req.body), context(req));
     res.status(200).json({ item });
   }),
 );
