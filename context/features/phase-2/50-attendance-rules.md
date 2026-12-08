@@ -49,3 +49,26 @@
 7. The evaluator module imports neither Prisma nor a clock (unit check)
 8. Non-`policy:configure` user → 403 on groups; another tenant's group id → 404
 9. `npm run test`, `test:integration`, `lint`, `build` pass
+
+## Local implementation and acceptance status (2026-12-08)
+
+**Local implementation: complete and verified. Formal acceptance: pending.** The implementation uses `EmployeeGroupMembership` as the schema/model name and preserves the existing versioned policy and shift/roster systems.
+
+| Area | Local result |
+|---|---|
+| Employee groups | Create, rename, deactivate/reactivate, individual and filtered bulk assignment, transfer, end membership, current roster, historical membership and audit history. A GiST exclusion constraint prevents overlapping group memberships for an employee. Management routes require `policy:configure`. |
+| Attendance policies | Registered `attendance_rules` and `attendance_period` with the existing Spec 33 policy engine, effective dates, scope precedence, validation, previews, audit history, end-version action and copy-as-new-version rollback workflow. Missing required attendance rules raise `POLICY_NOT_CONFIGURED`; published versions are not edited in place. |
+| Periods and defaults | Period boundaries/lock dates preview from the configured cycle. New tenants receive two editable drafts; existing tenant policies are not overwritten and no starter draft is auto-published. |
+| Day evaluator | Pure `evaluateDay` module with fixed expected cases, stable punch dedupe, fixed/tracked breaks, paid/unpaid deductions, rounding, overnight/flexible shifts, leave, correction, holiday/off precedence, fractions, flags and detailed explanations. It imports neither Prisma nor a system clock. |
+| Security and database | Migration `20261210100000_attendance_rules_groups` adds tenant-safe group and membership tables, forced RLS/grants, checks and overlap exclusion. It was applied only to the guarded local `hrms_dev` database after a verified pre-migration backup. Full tenant/RLS and route-isolation tests pass. |
+| Frontend | Settings → Policies includes attendance rules, attendance period, employee groups, version copy/deactivation and “How Attendance Is Calculated”. Group filters use existing search, department, branch and designation data. |
+| Verification | `npm test`: API 1,827 passed; web 262 passed. `npm run test:integration`: 60 files, 2,344 passed, 33 todo, 0 failed. `npm run lint`, `npm run build`, `prisma validate`, and local `prisma migrate status` pass. Details: `context/spec-50-progress.md`. |
+
+### Acceptance still pending
+
+- A domain expert must review the fixed evaluator outcomes, explanation language, decision precedence, fractions and flexible-arrival/grace interaction. The pasted source policy documents remain reference material; the sample configuration is optional and editable.
+- Legal/compliance review of the provisional defaults and weekly-off behavior is pending. This implementation does not certify statutory compliance.
+- Signed-in browser walkthrough of the Settings workflows is pending. The local browser showed the sign-in page; computer-use instructions in this session prohibited automating authentication. See the progress report for exact scope.
+- `Employee` has no employment-type property; management filters use the existing department, branch and designation fields. No employment-type data was invented.
+- Punch entry, nightly processing, regularization/registers, actual attendance locking and payroll integrations remain in their later specifications. Overtime, salary deductions, leave accrual, penalties and the other deferred features above remain out of scope.
+- Owner acceptance, review and any commit/push/merge remain pending.
