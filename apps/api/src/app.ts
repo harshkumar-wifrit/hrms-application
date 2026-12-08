@@ -28,6 +28,7 @@ import { registerResignationSource } from "./modules/resignations/service.js";
 import { essJoiningRouter, onboardingRouter, tasksRouter } from "./modules/onboarding/routes.js";
 import { settingsRouter } from "./modules/settings/routes.js";
 import { tenantsRouter } from "./modules/tenants/routes.js";
+import { attendanceRouter } from "./modules/attendance/routes.js";
 
 // The single list of mounted routers. createApp() iterates it, and the integration suite walks it to
 // generate its route-isolation cases, so a router added here is picked up by both and cannot drift.
@@ -50,6 +51,7 @@ export const API_MOUNTS: ReadonlyArray<readonly [string, Router]> = [
   // Spec 49: the shift master (`shift:manage`) and the roster (`attendance:read` to read, `roster:assign` to change).
   ["/api/shifts", shiftsRouter],
   ["/api/roster", rosterRouter],
+  ["/api/attendance", attendanceRouter],
   // Spec 46: onboarding templates and joinings, module tasks, and the joiner's own joining form.
   ["/api/onboarding", onboardingRouter],
   ["/api/tasks", tasksRouter],
@@ -83,7 +85,7 @@ export const createApp = (): Express => {
       origin: allowedOrigins,
       credentials: true,
       // Browsers hide non-safelisted response headers from scripts unless exposed.
-      exposedHeaders: [CORRELATION_ID_HEADER, "Content-Disposition"],
+      exposedHeaders: [CORRELATION_ID_HEADER, "Content-Disposition", "Server-Timing"],
     }),
   );
   app.use(express.json());

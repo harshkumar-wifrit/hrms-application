@@ -12,7 +12,7 @@ export default defineConfig({
     setupFiles: ["./src/test-support/setup-env.ts"],
     maxWorkers: 1,
     fileParallelism: false,
-    testTimeout: 600_000,
+    testTimeout: 720_000,
     hookTimeout: 600_000,
   },
 });

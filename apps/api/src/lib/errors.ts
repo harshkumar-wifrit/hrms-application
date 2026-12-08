@@ -4,6 +4,7 @@ export type ErrorCode =
   | "FORBIDDEN"
   | "NOT_FOUND"
   | "CONFLICT"
+  | "POLICY_NOT_CONFIGURED"
   | "DUPLICATE_SUSPECTED"
   | "MODULE_LOCKED"
   | "PAYLOAD_TOO_LARGE"

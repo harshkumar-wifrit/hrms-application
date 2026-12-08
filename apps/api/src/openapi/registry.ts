@@ -35,6 +35,7 @@ export const TAGS = {
   holidays: "Holiday calendars per location (spec 48): HR's calendars, holidays, branch and company-default assignments, publishing, copy and CSV import; and the employee's own calendar and optional-holiday picks.",
   shifts: "Shift master (spec 49): shifts and their effective-dated versions, rotation patterns, and the company and branch default shifts.",
   roster: "Roster (spec 49): the weekly and monthly roster, what an employee is scheduled to work on a date, shift assignments, one-day changes and bulk assignment.",
+  attendance: "Employee self-service web attendance punches and provisional status (spec 51).",
   tasks: "Module-generated tasks (TSK-006): the caller's own list, and completing one.",
 } as const;
 
