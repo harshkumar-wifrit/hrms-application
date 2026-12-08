@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowLeft, FileText, Plus } from "lucide-react";
 import { toast } from "sonner";
-import type { PolicyListResponse, PolicyTypeDetail, PolicyTypeSummary, PolicyVersionItem } from "@hrms/shared";
+import type { PolicyEndImpact, PolicyListResponse, PolicyTypeDetail, PolicyTypeSummary, PolicyVersionItem } from "@hrms/shared";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -18,14 +18,19 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { EmptyState, LoadingState } from "@/components/states";
 import { StatusBadge } from "@/components/status-badge";
 import { apiClient, ApiError } from "@/lib/api-client";
 import { FailureView } from "./failure-view";
 import { formatDay, VERSION_STATE_LABELS, versionRange, versionState, type VersionState } from "./policy-format";
 import { requestTypeTitle } from "./approvals/chain-format";
-import { layoutPolicyCategories, NOT_CONFIGURED_HINTS, type PolicyCardConfig } from "./policy-categories";
+import { layoutPolicyCategories, MOVED_TO_SIDEBAR_POLICY_TYPES, NOT_CONFIGURED_HINTS, type PolicyCardConfig } from "./policy-categories";
 import { PolicyVersionSheet } from "./policy-version-sheet";
+import { isAttendancePolicyType } from "./policy-attendance-view";
+import { ReasonField } from "./reason-field";
+import { Field } from "./field";
+import { reasonError } from "./settings-format";
 import { useApiResource } from "./use-api-resource";
 
 type ApprovalChainTypeList = {
@@ -273,13 +278,15 @@ function ExitRulesCard() {
  * Version history is per policy (its Manage view lists every version). This card lists the policies to pick from, so the
  * history is reached without loading every version on the Settings page.
  */
-function PolicyHistoryCard({ items, onOpen }: { items: PolicyTypeSummary[]; onOpen: (type: string) => void }) {
+function PolicyHistoryCard({ items: allItems, onOpen }: { items: PolicyTypeSummary[]; onOpen: (type: string) => void }) {
   const [picking, setPicking] = useState(false);
+  // Attendance policies moved to Attendance & Leave → Shifts & Policies, where their versions are listed.
+  const items = allItems.filter((item) => !MOVED_TO_SIDEBAR_POLICY_TYPES.includes(item.type));
 
   return (
     <>
       <CardFrame
-        title="Policy versions & history"
+        title="History"
         action={
           <Button variant="outline" onClick={() => setPicking(true)} disabled={items.length === 0}>
             View
@@ -323,16 +330,17 @@ function PolicyHistoryCard({ items, onOpen }: { items: PolicyTypeSummary[]; onOp
   );
 }
 
-type SheetState = { kind: "new" } | { kind: "edit"; draft: PolicyVersionItem; reviewFirst: boolean };
+type SheetState = { kind: "new" } | { kind: "edit"; draft: PolicyVersionItem; reviewFirst: boolean } | { kind: "copy"; version: PolicyVersionItem };
 
 // Tones come from the shared status map: a draft is a warning-toned "waiting", in force is success, upcoming is info. An ended
 // version is history, not a problem, so it is a plain outline badge instead.
-const STATE_STATUS: Record<Exclude<VersionState, "ended">, string> = { draft: "invited", "in-force": "active", upcoming: "queued" };
+export const STATE_STATUS: Record<VersionState, string> = { draft: "invited", active: "active", upcoming: "queued", ended: "inactive", cancelled: "suspended" };
 
 function PolicyDetail({ type, onBack }: { type: string; onBack: () => void }) {
   const { data, failure, reload } = useApiResource<PolicyTypeDetail>(`/api/settings/policies/${type}`);
   const [sheet, setSheet] = useState<SheetState | null>(null);
   const [discarding, setDiscarding] = useState<PolicyVersionItem | null>(null);
+  const [deactivating, setDeactivating] = useState<PolicyVersionItem | null>(null);
 
   const back = (
     <Button variant="ghost" size="sm" onClick={onBack} className="-ml-2 w-fit">
@@ -393,6 +401,9 @@ function PolicyDetail({ type, onBack }: { type: string; onBack: () => void }) {
                 onEdit={() => setSheet({ kind: "edit", draft: version, reviewFirst: false })}
                 onPublish={() => setSheet({ kind: "edit", draft: version, reviewFirst: true })}
                 onDiscard={() => setDiscarding(version)}
+                copyLabel={isAttendancePolicyType(data.type.type) ? "Duplicate" : "Use as new version"}
+                onCopy={() => setSheet({ kind: "copy", version })}
+                onDeactivate={() => setDeactivating(version)}
               />
             ))}
           </ul>
@@ -405,9 +416,10 @@ function PolicyDetail({ type, onBack }: { type: string; onBack: () => void }) {
 
       {sheet && (
         <PolicyVersionSheet
-          key={sheet.kind === "edit" ? sheet.draft.id : "new"}
+          key={sheet.kind === "edit" ? sheet.draft.id : sheet.kind === "copy" ? `copy-${sheet.version.id}` : "new"}
           detail={data}
           draft={sheet.kind === "edit" ? sheet.draft : undefined}
+          copyFrom={sheet.kind === "copy" ? sheet.version : undefined}
           reviewFirst={sheet.kind === "edit" && sheet.reviewFirst}
           onClose={() => setSheet(null)}
           onSaved={reload}
@@ -415,6 +427,7 @@ function PolicyDetail({ type, onBack }: { type: string; onBack: () => void }) {
       )}
 
       {discarding && <DiscardDialog version={discarding} onClose={() => setDiscarding(null)} onDone={reload} />}
+      {deactivating && <DeactivateDialog version={deactivating} today={data.today} onClose={() => setDeactivating(null)} onDone={reload} />}
     </div>
   );
 }
@@ -422,15 +435,21 @@ function PolicyDetail({ type, onBack }: { type: string; onBack: () => void }) {
 function VersionRow({
   version,
   today,
+  copyLabel,
   onEdit,
   onPublish,
   onDiscard,
+  onCopy,
+  onDeactivate,
 }: {
   version: PolicyVersionItem;
   today: string;
+  copyLabel: string;
   onEdit: () => void;
   onPublish: () => void;
   onDiscard: () => void;
+  onCopy: () => void;
+  onDeactivate: () => void;
 }) {
   const state = versionState(version, today);
 
@@ -469,12 +488,18 @@ function VersionRow({
           </Button>
         </div>
       )}
+      {version.status !== "draft" && (
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button size="sm" variant="outline" onClick={onCopy}>{copyLabel}</Button>
+          {version.status === "active" && <Button size="sm" variant="outline" onClick={onDeactivate}>End this version</Button>}
+        </div>
+      )}
     </li>
   );
 }
 
 /** Confirm, then discard a draft. A published version has no such button: it is never deleted. */
-function DiscardDialog({ version, onClose, onDone }: { version: PolicyVersionItem; onClose: () => void; onDone: () => void }) {
+export function DiscardDialog({ version, onClose, onDone }: { version: PolicyVersionItem; onClose: () => void; onDone: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -503,20 +528,152 @@ function DiscardDialog({ version, onClose, onDone }: { version: PolicyVersionIte
     <AlertDialog open onOpenChange={(open) => !open && !isSubmitting && onClose()}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Discard this draft?</AlertDialogTitle>
+          <AlertDialogTitle>Delete this draft?</AlertDialogTitle>
           <AlertDialogDescription>
-            Version {version.version} ({version.scopeLabel}) was never published, so nothing in force changes. The draft is removed;
-            the discard is recorded in the audit log.
+            This draft will be permanently removed. It was never published, so nothing in force changes. The deletion is recorded in the audit log.
           </AlertDialogDescription>
         </AlertDialogHeader>
         {error && <p className="text-sm text-destructive">{error}</p>}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={isSubmitting}>Keep draft</AlertDialogCancel>
+          <AlertDialogCancel disabled={isSubmitting}>Cancel</AlertDialogCancel>
           <Button variant="destructive" onClick={handleDiscard} disabled={isSubmitting}>
-            {isSubmitting ? "Discarding…" : "Discard draft"}
+            {isSubmitting ? "Deleting…" : "Delete"}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   );
+}
+
+/** Ends the latest version on a chosen date. Policy resolution then considers any less-specific version. */
+export function DeactivateDialog({
+  version,
+  today,
+  warning,
+  impact: showImpact = false,
+  onClose,
+  onDone,
+}: {
+  version: PolicyVersionItem;
+  today: string;
+  warning?: string;
+  /** Attendance policies: ask the server what ending on the chosen date would leave uncovered. */
+  impact?: boolean;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const earliest = dayAfter(version.effectiveFrom);
+  const date = dayAfter(today > version.effectiveFrom ? today : version.effectiveFrom);
+  const [effectiveFrom, setEffectiveFrom] = useState(date);
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [reasonMessage, setReasonMessage] = useState<string | undefined>();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  // Each result is tagged with the version and date it was computed for, so a result for an earlier date is never shown
+  // and "loading" is derived rather than set synchronously inside the effect.
+  const impactKey = `${version.id}|${effectiveFrom}`;
+  const [impactResult, setImpactResult] = useState<{ key: string; status: "ready" | "failed"; impact?: PolicyEndImpact } | null>(null);
+  const impactForKey = impactResult?.key === impactKey ? impactResult : null;
+  const impactStatus = impactForKey?.status ?? "loading";
+  const impact = impactForKey?.impact;
+
+  // The server computes the impact for the chosen date (read-only); the confirm action re-checks the date on the server too.
+  useEffect(() => {
+    if (!showImpact) return;
+    let cancelled = false;
+    apiClient<PolicyEndImpact>(`/api/settings/policies/versions/${version.id}/end-impact?effectiveFrom=${encodeURIComponent(effectiveFrom)}`)
+      .then((result) => {
+        if (!cancelled) setImpactResult({ key: impactKey, status: "ready", impact: result });
+      })
+      .catch(() => {
+        if (!cancelled) setImpactResult({ key: impactKey, status: "failed" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showImpact, version.id, effectiveFrom, impactKey]);
+  const blockingIssues = impact?.issues ?? [];
+
+  async function handleDeactivate() {
+    const message = reasonError(reason);
+    setReasonMessage(message);
+    if (message || effectiveFrom < earliest || blockingIssues.length > 0) return;
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      await apiClient(`/api/settings/policies/versions/${version.id}/deactivate`, {
+        method: "POST",
+        body: { effectiveFrom, changeReason: reason.trim() },
+      });
+      toast.success(`Version ${version.version} ends ${formatDay(dayBefore(effectiveFrom))}`, { description: "The change and reason were recorded in the audit log." });
+      onDone();
+      onClose();
+    } catch (err) {
+      if (err instanceof ApiError && err.field === "changeReason") setReasonMessage(err.message);
+      else setError(err instanceof ApiError ? err.message : "Something went wrong. Try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  return (
+    <AlertDialog open onOpenChange={(open) => !open && !isSubmitting && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>End version {version.version}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            This version ends the day before the date below. From that date, a less-specific policy can apply. Attendance requires a published policy for every evaluated employee and date.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {warning && (
+          <div role="note" className="rounded-lg border border-warning/40 bg-warning-soft p-3 text-sm">
+            {warning}
+          </div>
+        )}
+        {showImpact && impactStatus === "loading" &&<p role="status" className="text-sm text-muted-foreground">Checking who this affects…</p>}
+        {showImpact && impactStatus === "failed" && (
+          <p role="alert" className="text-sm text-muted-foreground">The impact could not be checked for this date. Try another date or reload.</p>
+        )}
+        {blockingIssues.length > 0 && (
+          <div role="alert" className="space-y-1 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
+            {blockingIssues.map((issue) => (
+              <p key={issue}>{issue}</p>
+            ))}
+          </div>
+        )}
+        {impact && blockingIssues.length === 0 && impact.warnings.length > 0 && (
+          <div role="note" className="space-y-1 rounded-lg border border-warning/40 bg-warning-soft p-3 text-sm">
+            {impact.warnings.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+          </div>
+        )}
+        <div className="space-y-3">
+          <Field id="policy-deactivate-date" label="Effective from" hint="The first date this version no longer applies.">
+            <Input id="policy-deactivate-date" type="date" min={earliest} value={effectiveFrom} onChange={(event) => setEffectiveFrom(event.target.value)} />
+          </Field>
+          <ReasonField id="policy-deactivate-reason" value={reason} onChange={setReason} error={reasonMessage} hint="Required. Recorded in the audit log." />
+        </div>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={isSubmitting}>Keep version</AlertDialogCancel>
+          <Button variant="destructive" onClick={handleDeactivate} disabled={isSubmitting || !effectiveFrom || effectiveFrom < earliest || blockingIssues.length > 0}>
+            {isSubmitting ? "Ending…" : "End version"}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+function dayAfter(isoDate: string): string {
+  const date = new Date(`${isoDate}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+function dayBefore(isoDate: string): string {
+  const date = new Date(`${isoDate}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
 }

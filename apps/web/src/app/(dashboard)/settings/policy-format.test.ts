@@ -127,13 +127,17 @@ describe("scope", () => {
   });
 
   it("offers the company plus only the units the type allows", () => {
-    const options = { entities: [{ id: "e1", name: "Acme" }], branches: [{ id: "b1", name: "Pune", legalEntityId: "e1" }] };
-    const typeOf = (scopes: ("none" | "entity" | "branch")[]) => ({ scopes }) as never;
+    const options = { entities: [{ id: "e1", name: "Acme" }], branches: [{ id: "b1", name: "Pune", legalEntityId: "e1" }], groups: [{ id: "g1", code: "NIGHT", name: "Night Team" }] };
+    const typeOf = (scopes: ("none" | "entity" | "branch" | "group")[]) => ({ scopes }) as never;
     expect(scopeChoices({ type: typeOf(["none"]), scopeOptions: options }).map((choice) => choice.value)).toEqual(["none"]);
     expect(scopeChoices({ type: typeOf(["none", "entity", "branch"]), scopeOptions: options })).toEqual([
       { value: "none", label: "Whole company" },
       { value: "entity:e1", label: "Legal entity · Acme" },
       { value: "branch:b1", label: "Branch · Pune" },
+    ]);
+    expect(scopeChoices({ type: typeOf(["none", "group"]), scopeOptions: options })).toEqual([
+      { value: "none", label: "Whole company" },
+      { value: "group:g1", label: "Employee group · NIGHT · Night Team" },
     ]);
   });
 
@@ -168,13 +172,13 @@ describe("dates and states", () => {
 
   it("names a version's state against today", () => {
     expect(versionState(version({ status: "draft", inForce: false }), "2026-10-27")).toBe("draft");
-    expect(versionState(version({ inForce: true }), "2026-10-27")).toBe("in-force");
+    expect(versionState(version({ inForce: true }), "2026-10-27")).toBe("active");
     expect(versionState(version({ inForce: false, effectiveFrom: "2026-11-01" }), "2026-10-27")).toBe("upcoming");
     expect(versionState(version({ inForce: false, status: "superseded", effectiveFrom: "2026-04-01" }), "2026-10-27")).toBe("ended");
   });
 
   it("writes the range a version covers", () => {
-    expect(versionRange(version({ effectiveFrom: "2026-11-01" }))).toBe("1 Nov 2026 onward");
+    expect(versionRange(version({ effectiveFrom: "2026-11-01" }))).toBe("1 Nov 2026 – Ongoing");
     expect(versionRange(version({ status: "superseded", effectiveFrom: "2026-04-01", effectiveTo: "2026-10-31" }))).toBe("1 Apr 2026 – 31 Oct 2026");
     expect(versionRange(version({ status: "draft", effectiveFrom: "2026-11-01" }))).toBe("Would start 1 Nov 2026");
   });

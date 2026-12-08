@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
@@ -24,8 +24,11 @@ import {
   ShieldCheck,
   ClipboardCheck,
   UserPlus,
+  ChevronDown,
+  ChevronRight,
 } from "lucide-react";
-import type { NavGroup, NavIconName } from "@/lib/nav-config";
+import type { NavGroup, NavIconName, NavItem } from "@/lib/nav-config";
+import { isNavLinkCurrent } from "@/lib/nav-current";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { apiClient } from "@/lib/api-client";
@@ -55,9 +58,61 @@ const ICONS: Record<NavIconName, LucideIcon> = {
   "user-plus": UserPlus,
 };
 
+function NavDisclosure({ item, pathname, query, onNavigate }: { item: NavItem; pathname: string; query: string; onNavigate?: () => void }) {
+  const Icon = ICONS[item.icon];
+  const children = (item.children ?? []).filter((child) => child.built && child.href);
+  const hasCurrent = children.some((child) => isNavLinkCurrent(child.href ?? "", pathname, query));
+  const [open, setOpen] = useState(hasCurrent);
+  const [seenCurrent, setSeenCurrent] = useState(hasCurrent);
+
+  // Arriving on a page that holds a current link expands its group; the user may still collapse it afterwards.
+  if (hasCurrent !== seenCurrent) {
+    setSeenCurrent(hasCurrent);
+    if (hasCurrent) setOpen(true);
+  }
+
+  return (
+    <div className="flex flex-col gap-1">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-sidebar-accent"
+      >
+        <Icon className="size-4" />
+        <span className="flex-1">{item.label}</span>
+        {open ? <ChevronDown className="size-4 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-4 text-muted-foreground" aria-hidden />}
+      </button>
+      {open && (
+        <div className="flex flex-col gap-1 pl-7">
+          {children.map((child) => {
+            const isActive = isNavLinkCurrent(child.href ?? "", pathname, query);
+            return (
+              <Link
+                key={child.id}
+                href={child.href ?? "#"}
+                onClick={onNavigate}
+                aria-current={isActive ? "page" : undefined}
+                className={cn(
+                  "flex items-center rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-sidebar-accent",
+                  isActive && "bg-sidebar-accent font-medium text-sidebar-accent-foreground",
+                )}
+              >
+                {child.label}
+              </Link>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function NavList({ groups, onNavigate }: { groups: NavGroup[]; onNavigate?: () => void }) {
   const pathname = usePathname();
   const [pendingRequests, setPendingRequests] = useState<number | null>(null);
+  // The live query string: a tab switch or a browser back/forward re-renders this list, so the highlight follows the address bar.
+  const query = useSearchParams().toString();
 
   // Only when Requests is in the nav: a pre-joiner (spec 46) has no Requests item, and the API would refuse the call.
   const showsRequests = groups.some((group) => group.items.some((item) => item.id === "requests"));
@@ -79,7 +134,11 @@ export function NavList({ groups, onNavigate }: { groups: NavGroup[]; onNavigate
           {group.items.map((item) => {
             const Icon = ICONS[item.icon];
 
-            if (!item.built) {
+            if (item.children) {
+              return <NavDisclosure key={item.id} item={item} pathname={pathname} query={query} onNavigate={onNavigate} />;
+            }
+
+            if (!item.built || !item.href) {
               return (
                 <Tooltip key={item.id}>
                   <TooltipTrigger

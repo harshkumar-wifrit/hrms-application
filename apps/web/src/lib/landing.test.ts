@@ -82,3 +82,22 @@ describe("landingAfterSignIn — the page after sign-in belongs to the account t
     expect(landingAfterSignIn(platformAdmin, "/admin/../settings")).toBe("/admin/tenants");
   });
 });
+
+describe("landingAfterSignIn — attendance policy pages under Shifts & Policies (spec 50)", () => {
+  const policyEditor = tenantSession({ "policy:configure": "all", "attendance:read": "all" }, { role: Role.Hr });
+  const rosterOnly = tenantSession({ "attendance:read": "team" }, { role: Role.Manager });
+
+  it("keeps the attendance rules, period and groups pages for a holder of policy:configure", () => {
+    expect(landingAfterSignIn(policyEditor, "/attendance/policies/rules")).toBe("/attendance/policies/rules");
+    expect(landingAfterSignIn(policyEditor, "/attendance/policies/period")).toBe("/attendance/policies/period");
+    expect(landingAfterSignIn(policyEditor, "/attendance/policies/employee-groups")).toBe("/attendance/policies/employee-groups");
+  });
+
+  it("refuses those pages to someone whose menu does not show them", () => {
+    expect(landingAfterSignIn(rosterOnly, "/attendance/policies/rules")).not.toBe("/attendance/policies/rules");
+  });
+
+  it("keeps the Shifts & Policies page for someone who may see its roster", () => {
+    expect(landingAfterSignIn(rosterOnly, "/attendance/policies")).toBe("/attendance/policies");
+  });
+});

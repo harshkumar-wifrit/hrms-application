@@ -8,8 +8,8 @@ const keys = (layout: ReturnType<typeof layoutPolicyCategories>) =>
   }));
 
 describe("layoutPolicyCategories", () => {
-  it("groups the three policy types and the fixed cards under their categories, in order", () => {
-    expect(keys(layoutPolicyCategories(["employee_id_format", "notice_period", "probation_period"]))).toEqual([
+  it("groups the policy types and fixed cards under their categories, in order", () => {
+    expect(keys(layoutPolicyCategories(["employee_id_format", "attendance_rules", "attendance_period", "notice_period", "probation_period"]))).toEqual([
       { category: "general", cards: ["employee_id_format"] },
       { category: "employment", cards: ["notice_period", "probation_period"] },
       { category: "approvals", cards: ["approval:profile_change", "approval:resignation"] },
@@ -21,6 +21,13 @@ describe("layoutPolicyCategories", () => {
   it("drops a named policy card when the server did not return that type", () => {
     expect(keys(layoutPolicyCategories(["probation_period"]))).toContainEqual({ category: "employment", cards: ["probation_period"] });
     expect(keys(layoutPolicyCategories([])).map((section) => section.category)).toEqual(["approvals", "resignation", "management"]);
+  });
+
+  it("never lists attendance policies here: they moved to the sidebar", () => {
+    const listed = keys(layoutPolicyCategories(["attendance_rules", "attendance_period"])).flatMap((section) => section.cards);
+    expect(listed).not.toContain("attendance_rules");
+    expect(listed).not.toContain("attendance_period");
+    expect(listed).not.toContain("employee-groups");
   });
 
   it("shows a type it does not name under General policies rather than hiding it", () => {
