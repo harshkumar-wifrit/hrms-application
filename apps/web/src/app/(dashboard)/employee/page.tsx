@@ -4,6 +4,11 @@ import { buttonVariants } from "@/components/ui/button";
 import { EmptyState, ForbiddenState } from "@/components/states";
 import { reachesOthers } from "@/lib/access";
 import { requireAnySession } from "@/lib/require-session";
+import { ModuleCode } from "@hrms/shared";
+import { hasPermission } from "@/lib/access";
+import { MyAttendanceCard } from "@/components/attendance/my-attendance-card";
+import { AttendanceNotConfigured } from "@/components/attendance/attendance-not-configured";
+import { webAttendanceEligibility } from "@/lib/session";
 import { EssRequestsCard } from "../ess/ess-requests-card";
 
 export default async function EmployeePage() {
@@ -16,17 +21,19 @@ export default async function EmployeePage() {
       </div>
     );
   }
+  const attendanceOffered = Boolean(session.tenant && session.user.employeeId && session.enabledModules.includes(ModuleCode.Attendance) && hasPermission(session, "attendance:check-in"));
+  const eligibility = attendanceOffered ? await webAttendanceEligibility() : null;
   return (
     <div className="flex flex-col gap-6">
       <div>
         <h1 className="text-2xl font-semibold">Employee Dashboard</h1>
         <p className="text-sm text-muted-foreground">Welcome to your workspace.</p>
       </div>
-      <EmptyState
-        icon={Clock3}
-        title="Coming Soon"
-        description="Your personalized employee dashboard is on its way. Soon you'll be able to view attendance, leave balances, upcoming holidays, tasks and important updates in one place."
-      />
+      {eligibility?.available && session.tenant && session.user.employeeId
+        ? <MyAttendanceCard compact tenantId={session.tenant.id} employeeId={session.user.employeeId} />
+        : eligibility?.reason === "policy_not_configured"
+          ? <AttendanceNotConfigured />
+          : <EmptyState icon={Clock3} title="Your workspace" description="Your available employee services appear here." />}
       <EssRequestsCard />
       {/* Ordinary employees open their profile from the sidebar ("My Profile"); staff, whose sidebar has no such item, keep this link. */}
       {session.user.employeeId && reachesOthers(session) && (
