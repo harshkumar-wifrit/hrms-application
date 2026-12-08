@@ -10,8 +10,11 @@ import { calendarDate, reasonSchema } from "./common.ts";
 export const POLICY_SCOPE_TYPES = ["none", "entity", "branch", "group"] as const;
 export type PolicyScopeType = (typeof POLICY_SCOPE_TYPES)[number];
 
-/** `draft` has no authority; `active` is published and open-ended; `superseded` is published and closed by a later version. */
-export const POLICY_VERSION_STATUSES = ["draft", "active", "superseded"] as const;
+/**
+ * `draft` has no authority; `active` is published and open-ended; `superseded` is published and closed (by a later version,
+ * or by an end date); `cancelled` was scheduled but withdrawn before it took effect — kept for history, it never applies.
+ */
+export const POLICY_VERSION_STATUSES = ["draft", "active", "superseded", "cancelled"] as const;
 export type PolicyVersionStatus = (typeof POLICY_VERSION_STATUSES)[number];
 
 export const POLICY_SCOPE_LABELS: Record<PolicyScopeType, string> = {
@@ -74,6 +77,7 @@ export type PolicyListResponse = {
 export type PolicyScopeOptions = {
   entities: { id: string; name: string }[];
   branches: { id: string; name: string; legalEntityId: string }[];
+  groups: { id: string; code: string; name: string }[];
 };
 
 export type PolicyTypeDetail = {
@@ -127,9 +131,34 @@ export type PolicyDraftInput = z.infer<typeof policyDraftSchema>;
 export const policyDraftEditSchema = policyVersionBase.pick({ effectiveFrom: true, config: true, changeReason: true });
 export type PolicyDraftEditInput = z.infer<typeof policyDraftEditSchema>;
 
+/** End the latest published version from this day; its lower-scope policy becomes eligible on this date. */
+export const policyDeactivateSchema = z.strictObject({ effectiveFrom: effectiveDate, changeReason: reasonSchema });
+export type PolicyDeactivateInput = z.infer<typeof policyDeactivateSchema>;
+
 /** Everything a preview needs, without the reason (a preview writes nothing, so there is nothing to justify yet). */
-export const policyPreviewSchema = policyVersionBase.omit({ changeReason: true }).superRefine(checkScopeTarget);
+export const policyPreviewSchema = policyVersionBase
+  .omit({ changeReason: true })
+  .extend({
+    /** A scheduled version being corrected or re-dated: its own dates do not count against the new one. */
+    replacingId: z.string().trim().max(100).nullish(),
+  })
+  .superRefine(checkScopeTarget);
 export type PolicyPreviewInput = z.infer<typeof policyPreviewSchema>;
+
+/** Withdraw a scheduled (not yet started) version. The reason is kept on the audit row. */
+export const policyCancelSchema = z.strictObject({ changeReason: reasonSchema });
+export type PolicyCancelInput = z.infer<typeof policyCancelSchema>;
+
+/**
+ * Correct a scheduled version: its config, its start date or both. The original is cancelled and a new version is published
+ * in one transaction, so the history keeps both. Used by Edit and Change Effective Date on an upcoming version.
+ */
+export const policyReplaceSchema = z.strictObject({
+  effectiveFrom: effectiveDate,
+  config: z.record(z.string(), z.unknown(), { message: "Fill in the policy settings" }),
+  changeReason: reasonSchema,
+});
+export type PolicyReplaceInput = z.infer<typeof policyReplaceSchema>;
 
 export type PolicyDiffEntry = { field: string; from: unknown; to: unknown };
 
@@ -139,8 +168,12 @@ export type PolicyPreviewResponse = {
   effectiveFrom: string;
   /** Where "from" comes from: the version this one will close, or the type's built-in defaults when the scope has none. */
   basis: "version" | "defaults";
-  /** The version this one would close the day before it starts; null when it would be the scope's first. */
+  /** The version placed before this one, which this publish ends the day before it starts. Null when it closes nothing. */
   replaces: { version: number; effectiveFrom: string; closesOn: string } | null;
+  /** The next version in this scope, which this one ends before it starts. Null when this one is open-ended. */
+  followedBy: { version: number; effectiveFrom: string } | null;
+  /** The last day this version applies (the day before `followedBy`), or null when it is open-ended. */
+  endsOn: string | null;
   /** Only the settings that differ. Empty means the new version changes nothing. */
   changes: PolicyDiffEntry[];
   /** The new version starts in the past (in the tenant's time zone), so it changes how those days are read. */
@@ -150,6 +183,45 @@ export type PolicyPreviewResponse = {
   /** Reasons it could not be published as it stands (a closed period, a later version already starting). Empty when it can. */
   issues: string[];
   canPublish: boolean;
+  /** Attendance periods only: the cycle change as it would be read after publishing. Null for every other type. */
+  attendancePeriod: AttendancePeriodPreview | null;
+};
+
+/** The attendance cycle as it would run once published. Computed by the server from the same timeline the calculator uses. */
+export type AttendancePeriodPreview = {
+  currentCycleStartDay: number;
+  newCycleStartDay: number;
+  /** False when the cycle start day stays the same (only lock days or the name change). */
+  changesCycle: boolean;
+  /** The period that starts on the effective date and ends before the first new cycle start. Null when the cycle does not change. */
+  transition: { start: string; end: string } | null;
+  /** The first regular period under the new cycle (or the period after the transition). */
+  nextPeriod: { start: string; end: string } | null;
+  /** Planned lock date of the transition period, or of the next period when there is no transition. */
+  plannedLockDate: string | null;
+  /** When the effective date is not allowed: the earliest date that is. Null when it is allowed. */
+  nextEligibleDate: string | null;
+};
+
+/** What ending a policy version would do. Counts are estimates from current assignments; null when the type does not count people. */
+export type PolicyEndImpact = {
+  /** The day the version stops applying: the day before the chosen date. */
+  endsOn: string;
+  scopeLabel: string;
+  affectedEmployees: number | null;
+  /** Employees who keep attendance today but would lose web attendance after the end date. Null when not applicable. */
+  webAttendanceEmployees: number | null;
+  /** Days with no applicable policy after the end date, when the scope has no later version. */
+  uncoveredFrom: string | null;
+  uncoveredTo: string | null;
+  /** Plain-language warnings for the confirmation popup. */
+  warnings: string[];
+  /** Reasons the end date cannot be used. Empty when it can. */
+  issues: string[];
 };
 
 export type PolicyVersionResponse = { item: PolicyVersionItem };
+
+/** Ending a version: the impact for a chosen date (read-only). */
+export const policyEndImpactQuerySchema = z.strictObject({ effectiveFrom: effectiveDate });
+export type PolicyEndImpactQuery = z.infer<typeof policyEndImpactQuerySchema>;
