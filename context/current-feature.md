@@ -20,7 +20,11 @@ Field policy pending owner confirmation: only phone is saved directly in this in
 
 ## Spec 49 — Shift master and roster
 
-In Progress — **implemented and locally verified 2026-12-07; not committed, not owner-approved, not run on Neon, not formally accepted.** Evidence, dependencies (50, 53, 56 not built) and limitations: `context/spec-49-progress.md`; decisions D-49, 49-1 … 49-14 in `decisions-made.md`.
+In Progress — **implemented and locally verified 2026-12-07; not committed, not owner-approved, not run on Neon, not formally accepted.** Evidence, remaining dependencies (53 and 56) and limitations: `context/spec-49-progress.md`; Spec 50 has since been implemented locally (see `context/spec-50-progress.md`). Decisions D-49, 49-1 … 49-14 are in `decisions-made.md`.
+
+## Spec 50 — Attendance Rules Policy, Employee Groups and Day Evaluator
+
+In Progress — **implemented and verified locally 2026-12-08; not committed, not pushed, not merged, not owner/domain/legal approved.** Versioned attendance policies and periods, employee groups with effective membership, the pure day evaluator, Settings workflows, starter drafts and the additive local migration are documented in `context/spec-50-progress.md`. Full unit, integration, lint, build, Prisma validation and local migration checks pass. Signed-in browser walkthrough remains pending because this session only exposed the local sign-in screen and the computer-use instructions prohibit automating authentication.
 
 ## Spec 44 — Phase 2 kickoff (running alongside 42)
 
@@ -41,6 +45,10 @@ In Progress — **locally implemented, verified on local PostgreSQL and owner-ap
 ## Spec 78 — Individual user permissions (RBAC-OVR-1)
 
 In Progress — **P0 implemented and locally verified (2026-12-07); ready for local acceptance; not committed, not formally accepted, not production-ready.** Owner-approved 2026-12-06 (D-78-1 … D-78-6); owner manual testing reported completed 2026-12-07. Per-user Inherit / Allow / Deny on top of roles, resolved only in `loadAccess` → `buildAccess`; Settings → Users → User permissions drawer; access review of every active override; role-change revalidation with `revokedOverrides`; database guard on employee-link changes (78-7); an Allow at a deactivated legal entity or branch gives nothing and is ended at deactivation (78-11, P0 defect fixed in the closure pass). Closure pass 2026-12-07 (§24.4): the five pre-Spec 78 integration failures and the web lint error resolved (fixtures, outdated expectations, decision 40-1a; no permission weakened); dependency-aware commit sequence prepared and verified in a scratch worktree. Spec, evidence and open items: `context/features/phase-2/78-individual-user-permissions.md` §24. Open: PRD-author sign-off on RBAC-OVR-1, owner confirmation of 78-7 … 78-11 and 40-1a, Neon integration run, permission to commit. P1/P2 deferred (spec §21, `todos.md`). Spec 49 has not started.
+
+## Spec 51 — Web and mobile clock-in / clock-out
+
+In Progress — **implemented; API, database and the 10-minute load (6,000/6,000 punches, write p95 12 ms) verified locally 2026-12-08; not committed, not owner-accepted, not run on Neon.** Open: browser checks (360 px, keyboard, offline/Pending Sync, disabled states, the five states), the wording of the in-only provisional explanation (acceptance item 4), owner acceptance and the Neon run. Evidence and findings: `context/spec-51-progress.md`.
 
 ## Notes
 

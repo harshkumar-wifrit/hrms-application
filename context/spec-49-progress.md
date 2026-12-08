@@ -37,11 +37,11 @@ Browser walkthrough left data in the local dev DB: shifts `W0070I` and `W0070IN`
 
 ## Not done / dependencies
 
-- **Spec 50** (weekly offs, attendance thresholds) — not built: the roster reports `weeklyOff: "not_configured"`; empty shift thresholds report as inherited.
+- **Spec 50** (attendance rules, policy groups and day evaluator) — locally implemented on 2026-12-08; see `context/spec-50-progress.md`. It adds policy-driven weekly offs and attendance thresholds to the Spec 49 schedule loader. Live punch processing and recomputation remain in later specifications.
 - **Spec 53** (attendance recomputation) — not built: `roster.changed` has no listener yet.
 - **Spec 56** (attendance lock screen) — not built: locks are enforced from the existing `PeriodLock` table.
 - P1/P2 items not built: break-window enforcement, rest/compliance rules, split shifts, multiple shifts a day, overtime (49-14).
-- No employment type / grade / employee group filters (no master data; 49-6).
+- Spec 49 did not add employment type or grade filters. Spec 50 adds policy-group management with department, branch and designation filters; `Employee` still has no employment-type field, so that filter was not fabricated.
 - Pre-existing drift, not fixed: the Prisma schema does not declare the GIN index `Task_ownerUserIds_idx` (migration `20261204100000`), so `prisma migrate diff` proposes dropping it. Left out of the spec 49 migration.
 - Pending for acceptance: owner sign-off on the OPEN decisions, the Neon integration run (migrations, RLS), CI, review and commit.
 EOF

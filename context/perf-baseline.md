@@ -216,6 +216,46 @@ Same machine, harness and data as above (500 employees, 2 legal entities, 201 si
 
 **Reading.** The isolated cost of individual permission resolution is about **+0.2 to +0.7 ms per request** at the median (role-resolution delta). Read, write and dashboard targets are still met with wide margins. The end-to-end figures are 15–35 % higher than on 2026-12-01; that includes all the other work since then and run-to-run noise on a shared laptop, and was not attributed further. The existing miss stands and is larger: read p95 at 100 simultaneous sessions is 1.15–1.27 s against 500 ms (plan: "Misses and remediation plan" above). Not measured: a user who holds many overrides (at most 45, one per key) — the resolver folds them in memory after one query.
 
+## Spec 51 — attendance punch burst (2026-12-08, one run)
+
+PRD §14 "attendance burst at shift start — at least 10 punches per second sustained without loss". `src/perf/attendance-punch.perf.test.ts`, run by `npm run perf:baseline --workspace=apps/api` (all three perf files ran; this one took 600 s of the run). Same embedded Postgres 18 harness as above, the real Express app as `hrms_app` under row-level security, valid sessions, RBAC, module gate and the per-user rate limit all on. Data: one isolated test tenant, 100 employees on a 00:00–23:59 default shift with the default attendance rules, 60 punches each, alternating in/out. Revision: the uncommitted working tree of 2026-12-08 on `c5e299f` (specs 49, 50, 51, 78 and OWN-1 uncommitted). Run 2026-12-08 14:57–15:08 IST, one run.
+
+| | Result | Target |
+|---|---|---|
+| Punches sent / rows stored / unique idempotency keys | 6,000 / 6,000 / 6,000 | no loss, no duplicates |
+| Failed requests | 0 | 0 |
+| Sustained rate | 10.0 / s over 600.0 s | 10 / s for 10 min |
+| Database write p95 (the INSERT statement, `Server-Timing: punch-write`) | **12.06 ms** | < 1.5 s |
+| Full API response p50 / p95 / p99 (client-measured) | 301 / 454 / 571 ms | — |
+
+**Reading.** The target is met with a wide margin; the write itself is cheap, and most of the response time is the provisional evaluation in the same transaction (workday resolution, schedule, policy and the day evaluator). Spec 76 asks for two comparable runs on the pilot's volumes: this is one run on synthetic volumes. Not measured: a burst concentrated on fewer employees (each user is limited to 120 punches a minute), several API instances (the rate limit is per process).
+
+## Spec 51 — attendance punch burst, verification run (2026-12-08, one run, second run of the day)
+
+Same test and harness as above, run again on the final working tree (after the policy-lock migration and the End Policy impact changes). Run ended 2026-12-08 about 18:40 IST. Raw values in `apps/api/.perf-results/spec51-punch.json` (not committed).
+
+| | Result | Target |
+|---|---|---|
+| Punches sent / rows stored / unique idempotency keys | 6,000 / 6,000 / 6,000 | no loss, no duplicates |
+| Failed requests | 0 | 0 |
+| Sustained rate | 10.0 / s over 600.0 s | 10 / s for 10 min |
+| Database write p95 (`Server-Timing: punch-write`) | **18.09 ms** | < 1.5 s |
+| Full API response p50 / p95 / p99 (client-measured) | 479 / 798 / 1,008 ms | — |
+
+**Reading.** Passes all targets. The write p95 is higher than the earlier run (12.06 ms) and the full response is slower, consistent with the machine running other test work at the same time; this run was not isolated. Two runs are on record today.
+
+## Spec 50 — End Policy impact at headcount (2026-12-08, one run)
+
+`src/perf/end-impact.perf.test.ts`, via the real API, one company-wide attendance policy ending for every employee in the tenant (worst case: every employee is affected). Raw values in `apps/api/.perf-results/end-impact.json` (not committed).
+
+| Active employees | Response time | Employees counted as affected |
+|---|---|---|
+| 101 | 2,018 ms | 101 |
+| 501 | 5,898 ms | 501 |
+| 1,001 | 8,645 ms | 1,001 |
+
+**Reading.** Cost grows with headcount (one resolver pass per employee on two dates, memoised per scope and date; about 2.2× faster than before the memoisation at 1,001 employees). There is no target for this endpoint yet; at 1,001 employees it takes about 8.6 s, which the confirmation screen must tolerate. Not measured: many legal entities or branches (more distinct scopes, so less memoisation benefit).
+
 ## Raw results
 
 Run JSON was written to the session scratchpad (`perf-run1.json`, `perf-run2.json`); the tables above are copied from them without rounding beyond 0.1 ms.
