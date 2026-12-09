@@ -7,9 +7,10 @@ import { platformPrisma } from "../lib/prisma.js";
 import { runAsJob } from "../lib/request-context.js";
 import { runWithTenantContext } from "../lib/tenant-scope.js";
 import { retryDelayMs } from "./backoff.js";
-import { claimJobs, describeError, markDead, markFailed, markSucceeded } from "./queue.js";
+import { claimJobs, describeError, markDead, markFailed, markSkipped, markSucceeded } from "./queue.js";
 import { DEFAULT_LOCK_TIMEOUT_MS, getJobDefinition, type JobContext, type RegisteredJob } from "./registry.js";
 import { runSchedulerTick } from "./scheduler.js";
+import { deriveModuleStatus, type ModuleCode, type SubStatus } from "@hrms/shared";
 
 import type { Prisma } from "../generated/prisma/client.js";
 
@@ -64,6 +65,21 @@ const sleep = (ms: number, wake: { current: (() => void) | null }): Promise<void
     }
     wake.current = done;
   });
+
+/**
+ * Why a company job must not run because its module is not usable, or null when it may run. Uses the same status rule as
+ * the admin screens (`deriveModuleStatus`): suspended, expired or not subscribed at all are unusable; active, expiring and
+ * grace are usable.
+ */
+export const unusableModuleReason = async (tenantId: string, module: ModuleCode, now: Date = new Date()): Promise<string | null> => {
+  const row = await platformPrisma.tenantModule.findUnique({
+    where: { tenantId_moduleCode: { tenantId, moduleCode: module } },
+    select: { status: true, endsAt: true, graceDays: true },
+  });
+  if (!row) return `module ${module} is not subscribed`;
+  const status = deriveModuleStatus({ status: row.status as SubStatus, endsAt: row.endsAt, graceDays: row.graceDays }, now);
+  return status === "suspended" || status === "expired" ? `module ${module} is ${status}` : null;
+};
 
 /**
  * Runs `definition.handler` for one claimed job: inside the job's tenant context (so `tenantPrisma` sees only that
@@ -148,6 +164,15 @@ export const createJobRunner = (options: JobRunnerOptions = {}): JobRunner => {
       const where = first && first.path.length > 0 ? `${first.path.map(String).join(".")}: ` : "";
       await markDead(job.id, workerId, `Invalid payload for job type '${job.type}': ${where}${first?.message ?? "does not match the schema"}`);
       return;
+    }
+
+    // Section 14: a company job for a suspended, expired or unsubscribed module does not run, and is not a failure.
+    if (job.tenantId && definition.module) {
+      const reason = await unusableModuleReason(job.tenantId, definition.module);
+      if (reason) {
+        await markSkipped(job.id, workerId, reason);
+        return;
+      }
     }
 
     try {

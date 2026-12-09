@@ -76,6 +76,13 @@ export const PERMISSION_OVERRIDE_POLICY: Readonly<Record<PermissionKey, Override
   "employee:export": denyOnly,
   "org:manage": denyOnly,
   "attendance:read": both(EVERY_REACH),
+  "attendance:read-location": denyOnly,
+  "attendance:read-locked": denyOnly,
+  // Spec 54: approval authority comes from the approval chain and delegation, never from a per-person Allow. Protected
+  // until the owner decides otherwise (proposed in decisions-made.md, Attendance 52-56 continuation).
+  "attendance:approve": locked("Approval authority comes from the approval chain and delegation, not a per-person override."),
+  "attendance:regularize": both(SELF_ONLY),
+  "attendance:lock": denyOnly,
   "attendance:correct": both(OTHERS_ONLY),
   "attendance:check-in": both(SELF_ONLY),
   "leave:apply": allowOnly(SELF_ONLY),

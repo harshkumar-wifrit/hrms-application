@@ -14,6 +14,7 @@ export const DEFAULT_DOCUMENT_TYPES: readonly DefaultType[] = [
   { code: "id_proof", name: "ID proof", isMandatory: true, requiresExpiry: false, reminderLeadDays: [60, 15], sensitiveGroup: null, employeeCanView: true, employeeCanUpload: true },
   { code: "address_proof", name: "Address proof", isMandatory: true, requiresExpiry: false, reminderLeadDays: [], sensitiveGroup: null, employeeCanView: true, employeeCanUpload: true },
   { code: "education_certificate", name: "Education certificate", isMandatory: false, requiresExpiry: false, reminderLeadDays: [], sensitiveGroup: null, employeeCanView: true, employeeCanUpload: true },
+  { code: "regularization_evidence", name: "Attendance request evidence", isMandatory: false, requiresExpiry: false, reminderLeadDays: [], sensitiveGroup: null, employeeCanView: true, employeeCanUpload: true },
   { code: "offer_letter", name: "Offer or appointment letter", isMandatory: false, requiresExpiry: false, reminderLeadDays: [], sensitiveGroup: null, employeeCanView: true, employeeCanUpload: false },
   { code: "medical_certificate", name: "Medical certificate", isMandatory: false, requiresExpiry: false, reminderLeadDays: [], sensitiveGroup: "medical", employeeCanView: false, employeeCanUpload: false },
   { code: "disciplinary_record", name: "Disciplinary record", isMandatory: false, requiresExpiry: false, reminderLeadDays: [], sensitiveGroup: "disciplinary", employeeCanView: false, employeeCanUpload: false },

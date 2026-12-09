@@ -282,6 +282,15 @@ export type SeededRows = {
   deviceUserMap: Prisma.DeviceUserMapModel;
   punchLog: Prisma.PunchLogModel;
   attendanceDay: Prisma.AttendanceDayModel;
+  punchLocation: Prisma.PunchLocationModel;
+  punchReview: Prisma.PunchReviewModel;
+  locationAcknowledgement: Prisma.LocationAcknowledgementModel;
+  attendanceDayRevision: Prisma.AttendanceDayRevisionModel;
+  attendanceRegularization: Prisma.AttendanceRegularizationModel;
+  postLockAdjustment: Prisma.PostLockAdjustmentModel;
+  attendanceLockDay: Prisma.AttendanceLockDayModel;
+  attendanceErrorReport: Prisma.AttendanceErrorReportModel;
+  attendanceNoticeClaim: Prisma.AttendanceNoticeClaimModel;
   leaveRequest: Prisma.LeaveRequestModel;
   leaveBalance: Prisma.LeaveBalanceModel;
   auditLog: Prisma.AuditLogModel;
@@ -504,6 +513,41 @@ export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => 
       status: "present",
       shiftId: shift.id,
     },
+  });
+  // Spec 52-56 attendance tables (one row each, so the isolation suite can prove each is tenant-scoped).
+  const punchLocation = await ownerPrisma.punchLocation.create({
+    data: { tenantId: tenant.id, punchId: punchLog.id, latitude: 12.9716, longitude: 77.5946, accuracyMeters: 12, distanceMeters: 40, result: "inside" },
+  });
+  const punchReview = await ownerPrisma.punchReview.create({
+    data: { tenantId: tenant.id, punchId: punchLog.id, reviewerUserId: user.id, note: `Seed review ${tag}` },
+  });
+  const locationAcknowledgement = await ownerPrisma.locationAcknowledgement.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, noticeVersion: 1 },
+  });
+  const attendanceDayRevision = await ownerPrisma.attendanceDayRevision.create({
+    data: { tenantId: tenant.id, dayId: attendanceDay.id, reason: "seed", after: { status: "present" } },
+  });
+  const attendanceRegularization = await ownerPrisma.attendanceRegularization.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, date: new Date("2025-03-04T00:00:00.000Z"), kind: "missing_out", reason: `Seed request ${tag}` },
+  });
+  const postLockAdjustment = await ownerPrisma.postLockAdjustment.create({
+    data: {
+      tenantId: tenant.id, periodLockId: periodLock.id, attendanceDayId: attendanceDay.id,
+      beforePayableFraction: 1, afterPayableFraction: 0, beforeLopFraction: 0, afterLopFraction: 1,
+      beforeStatus: "present", afterStatus: "absent", payableDelta: -1, lopDelta: 1, reason: `Seed adjustment ${tag}`, createdBy: user.id,
+    },
+  });
+  const attendanceLockDay = await ownerPrisma.attendanceLockDay.create({
+    data: {
+      tenantId: tenant.id, periodLockId: periodLock.id, attendanceDayId: attendanceDay.id, employeeId: employee.id,
+      date: new Date("2025-03-03T00:00:00.000Z"), status: "present", payableFraction: 1, lopFraction: 0,
+    },
+  });
+  const attendanceErrorReport = await ownerPrisma.attendanceErrorReport.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, attendanceDayId: attendanceDay.id, reason: `Seed report ${tag}` },
+  });
+  const attendanceNoticeClaim = await ownerPrisma.attendanceNoticeClaim.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, date: new Date("2025-03-03T00:00:00.000Z"), type: "NT-07" },
   });
   const leaveRequest = await ownerPrisma.leaveRequest.create({
     data: {
@@ -737,6 +781,15 @@ export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => 
     deviceUserMap,
     punchLog,
     attendanceDay,
+    punchLocation,
+    punchReview,
+    locationAcknowledgement,
+    attendanceDayRevision,
+    attendanceRegularization,
+    postLockAdjustment,
+    attendanceLockDay,
+    attendanceErrorReport,
+    attendanceNoticeClaim,
     leaveRequest,
     leaveBalance,
     auditLog,
@@ -957,6 +1010,39 @@ const tryDeleteRosterRows = async (where: { tenantId: { in: string[] } }): Promi
   }
 };
 
+/**
+ * Specs 52-56: day revisions and lock baselines are append-only (database triggers). As for the roster, the cleanup lifts
+ * those triggers for its own transaction only and removes the attendance child rows before punches and days.
+ * Best effort: the global teardown's TRUNCATE removes whatever is left.
+ */
+const ATTENDANCE_GUARDS = [
+  ["AttendanceDayRevision", "attendance_revision_no_change"],
+  ["AttendanceLockDay", "attendance_lock_day_no_change"],
+] as const;
+const tryDeleteAttendanceRows = async (where: { tenantId: { in: string[] } }): Promise<void> => {
+  try {
+    await ownerPrisma.$transaction(
+      async (tx) => {
+        await tx.$executeRawUnsafe("SET LOCAL lock_timeout = '5s'");
+        for (const [table, trigger] of ATTENDANCE_GUARDS) await tx.$executeRawUnsafe(`ALTER TABLE "${table}" DISABLE TRIGGER "${trigger}"`);
+        await tx.punchLocation.deleteMany({ where });
+        await tx.punchReview.deleteMany({ where });
+        await tx.locationAcknowledgement.deleteMany({ where });
+        await tx.attendanceNoticeClaim.deleteMany({ where });
+        await tx.attendanceErrorReport.deleteMany({ where });
+        await tx.attendanceRegularization.deleteMany({ where });
+        await tx.postLockAdjustment.deleteMany({ where });
+        await tx.attendanceLockDay.deleteMany({ where });
+        await tx.attendanceDayRevision.deleteMany({ where });
+        for (const [table, trigger] of ATTENDANCE_GUARDS) await tx.$executeRawUnsafe(`ALTER TABLE "${table}" ENABLE TRIGGER "${trigger}"`);
+      },
+      { timeout: 30_000, maxWait: 30_000 },
+    );
+  } catch (err) {
+    console.warn(`[integration] could not clear attendance rows (left for the teardown truncate): ${String((err as Error).message).slice(0, 200)}`);
+  }
+};
+
 /** Best-effort removal in foreign-key order. The global teardown truncate is the backstop. */
 export const deleteTenants = async (tenantIds: readonly string[]): Promise<void> => {
   if (tenantIds.length === 0) return;
@@ -964,6 +1050,7 @@ export const deleteTenants = async (tenantIds: readonly string[]): Promise<void>
   const users = await ownerPrisma.user.findMany({ where, select: { id: true } });
   const userIds = users.map((user) => user.id);
 
+  await tryDeleteAttendanceRows(where);
   await tryDeleteLedgerRows("PunchLog", (tx) => tx.punchLog.deleteMany({ where }));
   await ownerPrisma.job.deleteMany({ where });
   await ownerPrisma.jobSchedule.deleteMany({ where });

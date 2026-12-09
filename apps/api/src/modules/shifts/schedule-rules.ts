@@ -90,6 +90,7 @@ export type ScheduleResult = {
   /** Flexible shifts: the window, the hours to work inside it, and the core block if one is set. No lateness rule without a core start. */
   flexible: { windowStartAt: string; windowEndAt: string; requiredMinutes: number; coreStartAt: string | null; coreEndAt: string | null } | null;
   hours: ShiftHours | null;
+  breakPaid: boolean;
   /** Attendance thresholds the shift sets. A null value inherits the attendance rules policy (spec 50, not built yet). */
   thresholds: {
     graceInMinutes: number | null;
@@ -130,6 +131,7 @@ const buildResult = (
   endAt: null,
   flexible: null,
   hours: null,
+  breakPaid: false,
   thresholds: { graceInMinutes: null, graceOutMinutes: null, halfDayMinutes: null, fullDayMinutes: null, inheritedFields: [] },
   ...base,
   ...partial,
@@ -182,6 +184,7 @@ const withShift = (
       },
       shift.kind,
     ),
+    breakPaid: version.breakPaid,
     thresholds: {
       graceInMinutes: threshold(version.graceInMinutes, "graceInMinutes"),
       graceOutMinutes: threshold(version.graceOutMinutes, "graceOutMinutes"),

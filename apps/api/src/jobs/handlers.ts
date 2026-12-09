@@ -5,6 +5,7 @@
 // document scanning and expiry (36), effective-dated events (35), SLA escalation and delegation (38) and import commits (41) follow as their own
 // `registerJob(...)` calls below. A placeholder handler would be a fake feature.
 import { z } from "zod";
+import { ModuleCode } from "@hrms/shared";
 import { EMAIL_JOB_TYPE } from "../lib/notify/notify.js";
 import { applyDueEvents } from "../modules/core-hr/employment-history-service.js";
 import { EMPLOYMENT_EVENTS_JOB_TYPE } from "../modules/core-hr/employment-join.js";
@@ -23,6 +24,12 @@ import { ONBOARDING_TASK_SCAN_JOB_TYPE } from "../modules/onboarding/onboarding-
 import { runOnboardingTaskScan } from "../modules/onboarding/task-scan.js";
 import { HOLIDAY_CHANGED_JOB_TYPE, deliverHolidayChanged, holidayChangedPayloadSchema } from "../modules/holidays/holiday-events.js";
 import { ROSTER_CHANGED_JOB_TYPE, deliverRosterChanged, rosterChangedPayloadSchema } from "../modules/shifts/roster-events.js";
+import { LOCATION_RETENTION_JOB, purgePunchLocations } from "../modules/attendance/location-retention.js";
+import { ATTENDANCE_PROCESS_JOB, attendanceProcessPayload, runAttendanceProcess, runAttendanceProcessWindowed } from "../modules/attendance/processing-job.js";
+import { onRosterChanged } from "../modules/shifts/roster-events.js";
+import { onHolidayChanged } from "../modules/holidays/holiday-events.js";
+import { MISSING_PUNCH_NOTICE_JOB, sendMissingPunchNotices } from "../modules/attendance/missing-punch-notice.js";
+import { ATTENDANCE_LOCK_REMINDER_JOB, sendAttendanceLockReminders } from "../modules/attendance/lock-reminders.js";
 import { MAX_JOB_TIMEOUT_MS, registerJob } from "./registry.js";
 
 let registered = false;
@@ -30,6 +37,8 @@ let registered = false;
 export const registerJobHandlers = (): void => {
   if (registered) return;
   registered = true;
+  onRosterChanged(async (event) => { await runAttendanceProcessWindowed({ from: event.from, to: event.to, reason: "roster_change", employeeIds: event.employeeIds.length && !event.truncated ? event.employeeIds : undefined }); });
+  onHolidayChanged(async (event) => { await runAttendanceProcessWindowed({ from: event.from, to: event.to, reason: "holiday_change", employeeIds: event.employeeIds.length && !event.truncated ? event.employeeIds : undefined }); });
 
   // Retries use the queue's own backoff (1, 5, 25, 125 minutes); the handler marks the delivery `failed` on the last.
   registerJob(EMAIL_JOB_TYPE, {
@@ -183,4 +192,14 @@ export const registerJobHandlers = (): void => {
       await deliverRosterChanged(payload);
     },
   });
+
+  registerJob(LOCATION_RETENTION_JOB, { schema: z.object({}), idempotent: true, timeoutMs: 5 * 60_000,
+    handler: async () => { await purgePunchLocations(); } });
+  // Section 14: attendance work serves the attendance module, so a suspended attendance module does not process or notify.
+  registerJob(ATTENDANCE_PROCESS_JOB, { schema: attendanceProcessPayload, idempotent: true, timeoutMs: MAX_JOB_TIMEOUT_MS, module: ModuleCode.Attendance,
+    handler: async (payload) => { await runAttendanceProcess(payload); } });
+  registerJob(MISSING_PUNCH_NOTICE_JOB, { schema: z.object({}), idempotent: true, timeoutMs: 5 * 60_000, module: ModuleCode.Attendance,
+    handler: async () => { await sendMissingPunchNotices(); } });
+  registerJob(ATTENDANCE_LOCK_REMINDER_JOB, { schema: z.object({}), idempotent: true, timeoutMs: 5 * 60_000, module: ModuleCode.Attendance,
+    handler: async () => { await sendAttendanceLockReminders(); } });
 };

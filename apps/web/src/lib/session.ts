@@ -25,7 +25,7 @@ export async function getSession(): Promise<Session | null> {
  * and the page of a single request only — never across requests or users — so a policy or permission change applies on
  * the next page load. The API re-checks everything on every punch.
  */
-export type WebAttendanceEligibility = { available: boolean; reason: "web_punch_disabled" | "policy_not_configured" | null };
+export type WebAttendanceEligibility = { available: boolean; reason: "policy_not_configured" | null; webPunchEnabled: boolean };
 
 /** The eligibility answer itself, so a page can tell "no policy yet" (show a message) from "not offered" (show nothing). */
 export const webAttendanceEligibility = cache(async (): Promise<WebAttendanceEligibility | null> => {

@@ -16,11 +16,11 @@ import { apiClient } from "@/lib/api-client";
 import { Field } from "../../settings/field";
 import { classifySubmitFailure, OrgUnitDialog } from "./org-unit-dialog";
 
-type FieldName = "legalEntityId" | "name" | "code" | "address";
+type FieldName = "legalEntityId" | "name" | "code" | "address" | "latitude" | "longitude" | "geofenceRadiusMeters" | "maxAccuracyMeters";
 type FieldErrors = Partial<Record<FieldName, string>>;
 
 const isFieldName = (value: string): value is FieldName =>
-  value === "legalEntityId" || value === "name" || value === "code" || value === "address";
+  value === "legalEntityId" || value === "name" || value === "code" || value === "address" || value === "latitude" || value === "longitude" || value === "geofenceRadiusMeters" || value === "maxAccuracyMeters";
 
 const BASE_PATH = "/api/core-hr/branches";
 
@@ -47,6 +47,11 @@ export function BranchDialog({
   const [name, setName] = useState(item?.name ?? "");
   const [code, setCode] = useState(item?.code ?? "");
   const [address, setAddress] = useState(item?.address ?? "");
+  const [latitude, setLatitude] = useState(item?.latitude?.toString() ?? "");
+  const [longitude, setLongitude] = useState(item?.longitude?.toString() ?? "");
+  const [geofenceRadiusMeters, setGeofenceRadiusMeters] = useState(item?.geofenceRadiusMeters?.toString() ?? "");
+  const [maxAccuracyMeters, setMaxAccuracyMeters] = useState(item?.maxAccuracyMeters?.toString() ?? "100");
+  const [locationError, setLocationError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -55,7 +60,10 @@ export function BranchDialog({
     event.preventDefault();
     setFormError(null);
 
-    const input: BranchFormInput = { legalEntityId, name, code, address };
+    const input: BranchFormInput = { legalEntityId, name, code, address,
+      latitude: latitude.trim() === "" ? null : Number(latitude),
+      longitude: longitude.trim() === "" ? null : Number(longitude),
+      geofenceRadiusMeters: geofenceRadiusMeters.trim() === "" ? null : Number(geofenceRadiusMeters), maxAccuracyMeters: Number(maxAccuracyMeters) };
     const parsed = item ? branchEditSchema.safeParse(input) : branchCreateSchema.safeParse(input);
     if (!parsed.success) {
       const errors: FieldErrors = {};
@@ -158,6 +166,26 @@ export function BranchDialog({
           aria-describedby={fieldErrors.address ? "br-address-error" : undefined}
         />
       </Field>
+      <fieldset className="space-y-3 rounded-lg border p-3">
+        <legend className="px-1 text-sm font-semibold">Punch location check</legend>
+        <p className="text-xs text-muted-foreground">A branch location is used only when the company enables location capture and the employee policy permits it.</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field id="br-latitude" label="Latitude" error={fieldErrors.latitude}><Input id="br-latitude" type="number" step="any" min={-90} max={90} value={latitude} onChange={(event) => setLatitude(event.target.value)} /></Field>
+          <Field id="br-longitude" label="Longitude" error={fieldErrors.longitude}><Input id="br-longitude" type="number" step="any" min={-180} max={180} value={longitude} onChange={(event) => setLongitude(event.target.value)} /></Field>
+          <Field id="br-radius" label="Radius (metres)" error={fieldErrors.geofenceRadiusMeters}><Input id="br-radius" type="number" min={1} step="any" value={geofenceRadiusMeters} onChange={(event) => setGeofenceRadiusMeters(event.target.value)} /></Field>
+          <Field id="br-accuracy" label="Maximum GPS uncertainty (metres)" error={fieldErrors.maxAccuracyMeters}><Input id="br-accuracy" type="number" min={1} step="any" value={maxAccuracyMeters} onChange={(event) => setMaxAccuracyMeters(event.target.value)} /></Field>
+        </div>
+        <button type="button" className="text-sm font-medium text-primary underline" onClick={() => {
+          setLocationError(null);
+          if (!navigator.geolocation) { setLocationError("Location is unavailable in this browser."); return; }
+          navigator.geolocation.getCurrentPosition(
+            ({ coords }) => { setLatitude(String(coords.latitude)); setLongitude(String(coords.longitude)); },
+            (error) => setLocationError(error.code === 1 ? "Location permission was denied." : "Your current location is unavailable."),
+            { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+          );
+        }}>Use my current location</button>
+        {locationError && <p role="alert" className="text-sm text-destructive">{locationError}</p>}
+      </fieldset>
     </OrgUnitDialog>
   );
 }

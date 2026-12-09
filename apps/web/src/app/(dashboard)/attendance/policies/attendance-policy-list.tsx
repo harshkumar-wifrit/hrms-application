@@ -34,7 +34,7 @@ import {
 import { isDurationField, minutesText, optionLabel, policyFieldSections } from "@/app/(dashboard)/settings/policy-attendance-view";
 import { useApiResource } from "@/app/(dashboard)/settings/use-api-resource";
 
-export type AttendancePolicyType = "attendance_rules" | "attendance_period";
+export type AttendancePolicyType = "attendance_rules" | "attendance_period" | "regularization";
 
 type SheetState =
   | { kind: "new" }
@@ -68,7 +68,7 @@ export function AttendancePolicyList({ type, timeZone }: { type: AttendancePolic
   if (!data) return <LoadingState />;
 
   const isPeriod = type === "attendance_period";
-  const title = isPeriod ? "Attendance Period" : "Attendance Rules";
+  const title = isPeriod ? "Attendance Period" : type === "regularization" ? "Regularization Rules" : "Attendance Rules";
   const addPolicy = () => setSheet({ kind: "new" });
   const hasDraftForCompany = data.versions.some((version) => version.status === "draft" && version.scopeType === "none");
   const close = () => setDialog(null);

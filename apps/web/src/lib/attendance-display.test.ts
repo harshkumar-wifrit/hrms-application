@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attendanceDisplay, type LiveAttendance } from "./attendance-display";
+import { attendanceDisplay, unprocessedLabel, type LiveAttendance } from "./attendance-display";
 
 const live = (over: Partial<LiveAttendance>): LiveAttendance => ({
   activity: "clocked_in", activityLabel: "Clocked In", state: "on_time", stateLabel: "On Time",
@@ -44,5 +44,21 @@ describe("attendanceDisplay", () => {
 
   it("falls back to the day's explanation for an old replay without live", () => {
     expect(attendanceDisplay(view(undefined), [])).toMatchObject({ stateLabel: null, explanation: "Missing punch — check-out is missing." });
+  });
+});
+
+describe("unprocessedLabel (employee history: dates with no processed day)", () => {
+  const calendar = { today: "2026-12-09", timezone: "Asia/Kolkata", joinedOn: "2026-12-03" };
+  it("labels dates before joining, upcoming dates and today without claiming a status", () => {
+    expect(unprocessedLabel("2026-12-01", calendar, null)).toBe("Before joining");
+    expect(unprocessedLabel("2026-12-10", calendar, null)).toBe("Upcoming");
+    expect(unprocessedLabel("2026-12-09", calendar, null)).toBe("Today · provisional");
+    expect(unprocessedLabel("2026-12-05", calendar, null)).toBe("Not processed yet");
+  });
+  it("shows today's live reading as provisional", () => {
+    expect(unprocessedLabel("2026-12-09", calendar, { date: "2026-12-09", live: { activityLabel: "Working", stateLabel: "On time" } })).toBe("Today · On time (provisional)");
+  });
+  it("falls back to the neutral label until the API has answered", () => {
+    expect(unprocessedLabel("2026-12-10", null, null)).toBe("Not processed");
   });
 });

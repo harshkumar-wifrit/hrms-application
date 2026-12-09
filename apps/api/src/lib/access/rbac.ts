@@ -35,7 +35,7 @@ export const isPermission = (value: string): value is Permission => (PERMISSIONS
  * Permissions that act on one's OWN employment (clock in, apply for leave, resign). Every employee's role holds them at
  * `self`; the organization owner, who is not an employee, never does (decision OWN-1).
  */
-export const PERSONAL_SELF_SERVICE_PERMISSIONS = ["attendance:check-in", "leave:apply", "resignation:submit"] as const satisfies readonly Permission[];
+export const PERSONAL_SELF_SERVICE_PERMISSIONS = ["attendance:check-in", "attendance:regularize", "leave:apply", "resignation:submit"] as const satisfies readonly Permission[];
 
 /**
  * What the organization owner holds (decision OWN-1): every permission at `all` in their own company — every module that
@@ -47,6 +47,7 @@ export const PERSONAL_SELF_SERVICE_PERMISSIONS = ["attendance:check-in", "leave:
 export const OWNER_PERMISSIONS: readonly Permission[] = PERMISSIONS.filter(
   (permission) =>
     !(PERSONAL_SELF_SERVICE_PERMISSIONS as readonly string[]).includes(permission) &&
+    permission !== "attendance:read-location" &&
     !(RESERVED_PERMISSIONS as readonly string[]).includes(permission),
 );
 

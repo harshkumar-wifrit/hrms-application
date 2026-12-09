@@ -4,3 +4,4 @@ import "./probation-period.js";
 import "./notice-period.js";
 import "./optional-holiday-eligibility.js";
 import "./attendance-rules.js";
+import "./regularization.js";

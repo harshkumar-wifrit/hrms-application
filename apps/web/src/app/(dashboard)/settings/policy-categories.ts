@@ -47,6 +47,7 @@ export const NOT_CONFIGURED_HINTS: Record<string, string> = {
   notice_period: "Publish a notice-period policy to enable resignation submissions.",
   attendance_rules: "Publish a reviewed attendance rules policy before evaluating attendance days.",
   attendance_period: "Publish an attendance period policy before calculating period boundaries.",
+  regularization: "Publish regularization rules before employees can submit requests.",
 };
 
 /** Request types the Approval chains cards name (the engine's internal identifiers; labels live in approvals/chain-format.ts). */
@@ -55,7 +56,7 @@ export const APPROVAL_CARD_REQUEST_TYPES = POLICY_CATEGORIES.flatMap((category) 
 );
 
 /** Attendance policies (spec 50) live under Attendance & Leave → Shifts & Policies in the sidebar, not on this page. */
-export const MOVED_TO_SIDEBAR_POLICY_TYPES: readonly string[] = ["attendance_rules", "attendance_period"];
+export const MOVED_TO_SIDEBAR_POLICY_TYPES: readonly string[] = ["attendance_rules", "attendance_period", "regularization"];
 
 /**
  * Lays the policy types the server returned, plus the fixed cards, into their categories. A category with no cards is

@@ -352,7 +352,7 @@ export const policyScopeFor = async (
   employeeId: string,
   date: string,
   db: PolicyScopeDb = tenantPrisma,
-): Promise<{ entityId: string; branchId: string | null; groupId: string | null }> => {
+): Promise<{ entityId: string; branchId: string | null; departmentId: string | null; managerId: string | null; status: string; groupId: string | null }> => {
   const tenantId = getTenantContext()?.tenantId;
   if (!tenantId) throw new Error("policyScopeFor must run inside a tenant's context");
   const day = dateOfIso(date);
@@ -382,5 +382,6 @@ export const policyScopeFor = async (
     changes: parseChanges(event.changes),
   }));
   const placed = projectionAsOf(timeline, date, projection);
-  return { entityId: placed.legalEntityId, branchId: placed.branchId, groupId: membership?.groupId ?? null };
+  return { entityId: placed.legalEntityId, branchId: placed.branchId, departmentId: placed.departmentId,
+    managerId: placed.managerId, status: placed.status, groupId: membership?.groupId ?? null };
 };

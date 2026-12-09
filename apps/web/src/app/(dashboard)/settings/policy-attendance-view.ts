@@ -5,11 +5,11 @@ import type { PolicyFormValues } from "./policy-format";
 // plain words, and when the form counts as changed. No React and no API here, so the rules are unit-tested.
 
 /** Attendance policies are written in a centered dialog (spec 50), listed under Attendance & Leave → Shifts & Policies. */
-export const ATTENDANCE_POLICY_TYPES: readonly string[] = ["attendance_rules", "attendance_period"];
+export const ATTENDANCE_POLICY_TYPES: readonly string[] = ["attendance_rules", "attendance_period", "regularization"];
 export const isAttendancePolicyType = (type: string): boolean => ATTENDANCE_POLICY_TYPES.includes(type);
 
-export const ATTENDANCE_NOUN: Record<string, string> = { attendance_rules: "Attendance Policy", attendance_period: "Attendance Period" };
-export const ATTENDANCE_BACK: Record<string, string> = { attendance_rules: "Attendance Rules", attendance_period: "Attendance Period" };
+export const ATTENDANCE_NOUN: Record<string, string> = { attendance_rules: "Attendance Policy", attendance_period: "Attendance Period", regularization: "Regularization Rules" };
+export const ATTENDANCE_BACK: Record<string, string> = { attendance_rules: "Attendance Rules", attendance_period: "Attendance Period", regularization: "Regularization Rules" };
 
 export type FieldSection = { title: string | null; fields: PolicyField[] };
 
@@ -25,6 +25,7 @@ export const RULE_SECTIONS: Array<{ title: string; fields: string[] }> = [
 ];
 
 export function policyFieldSections(type: string, fields: PolicyField[]): FieldSection[] {
+  if (type === "regularization") return [{ title: "Request limits and eligibility", fields }];
   if (type === "attendance_rules") {
     return RULE_SECTIONS.map((section) => ({ title: section.title, fields: fields.filter((field) => section.fields.includes(field.name)) })).filter((section) => section.fields.length > 0);
   }

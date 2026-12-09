@@ -48,7 +48,7 @@ describe("getPreferences", () => {
   it("lists every notification type with everything on by default", async () => {
     const { items, mandatoryReason } = await getPreferences("user-1");
 
-    expect(items.map((item) => item.type)).toEqual(["NT-21", "NT-21-WITHDRAWN", "NT-01", "NT-02", "NT-03", "NT-04", "NT-05", "NT-06", "NT-12", "NT-24", "NT-19", "NT-19-DUE", "NT-19-OVERDUE", "NT-19-RETURNED", "NT-19-RESCHEDULED", "HOLIDAY-PICK-REVOKED", "USER-PERMISSION-CHANGED", "OWNER-ACTIVITY", "OWNER-SECURITY-ACTIVITY"]);
+    expect(items.map((item) => item.type)).toEqual(["NT-07", "NT-09", "NT-08", "NT-21", "NT-21-WITHDRAWN", "NT-01", "NT-02", "NT-03", "NT-04", "NT-05", "NT-06", "NT-12", "NT-24", "NT-19", "NT-19-DUE", "NT-19-OVERDUE", "NT-19-RETURNED", "NT-19-RESCHEDULED", "HOLIDAY-PICK-REVOKED", "USER-PERMISSION-CHANGED", "OWNER-ACTIVITY", "OWNER-SECURITY-ACTIVITY"]);
     expect(items.find((item) => item.type === "NT-01")).toMatchObject({ inApp: true, email: true, mandatory: false, hasInApp: true, hasEmail: true });
     expect(mandatoryReason).toBe(MANDATORY_NOTIFICATION_REASON);
     expect(prismaMock.notificationPreference.findMany).toHaveBeenCalledWith({ where: { userId: "user-1" }, select: expect.any(Object) });

@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import {
   MFA_MAX_CHALLENGE_ATTEMPTS,
   MFA_RECOVERY_CODE_COUNT,
+  MFA_STEP_SECONDS,
   Role,
   type MfaRecoveryCodesResponse,
   type MfaSetupResponse,
@@ -29,7 +30,13 @@ import { inTenant } from "../test-support/tenant-context.js";
 const PASSWORD = "Correct-Horse-9";
 const rand = (): string => randomBytes(4).toString("hex");
 
-/** The code an authenticator would show `delta` steps from now. */
+/**
+ * The middle of the TOTP step containing `nowMs`. The suite pins its clock here: the test's codes and the in-process
+ * server then read the same step, so a 30-second boundary cannot move a "two steps away" code inside the window.
+ */
+const midStep = (nowMs: number): number => (stepAt(nowMs) * MFA_STEP_SECONDS + MFA_STEP_SECONDS / 2) * 1000;
+
+/** The code an authenticator would show `delta` steps from now (the pinned clock, see `midStep`). */
 const codeAt = (secret: string, delta = 0): string => codeForStep(secret, stepAt(Date.now()) + delta);
 const WRONG_CODE = "000000";
 
@@ -43,6 +50,8 @@ describe("spec 32 multi-factor authentication", () => {
   const defaultEnforcement = mfaPolicy.enforceRequired;
 
   beforeAll(async () => {
+    // Fake only Date (the project's approved clock control): the server and these tests read one fixed TOTP step.
+    vi.useFakeTimers({ toFake: ["Date"], now: midStep(Date.now()) });
     Object.assign(rateLimits, { loginIp: 10_000, mfaVerifyIp: 10_000, mfaVerifyUser: 10_000, mfaProof: 10_000, linkIp: 10_000 });
     server = await startTestServer();
     // After createApp() has read MFA_ENFORCEMENT (off for the suite): this file is about enforcement.
@@ -62,6 +71,7 @@ describe("spec 32 multi-factor authentication", () => {
     mfaPolicy.enforceRequired = defaultEnforcement;
     await server?.close();
     await cleanupCreated();
+    vi.useRealTimers();
   });
 
   // ── helpers ──────────────────────────────────────────────────────────────────────────────────
@@ -754,6 +764,9 @@ describe("spec 32 multi-factor authentication", () => {
         expect((await client.get("/api/settings/company")).status).toBe(200);
         expect((await logIn(owner.email)).body).toEqual({ mfaRequired: true });
 
+        // Scanning the new QR code takes real time. The swap stamps the factor with its own confirmation time, which the
+        // single-use guard compares against the token; a pinned clock would stamp the old time and defeat that check.
+        vi.setSystemTime(Date.now() + 60_000);
         const wrong = await client.post<ErrorBody>("/api/auth/mfa/confirm", { code: WRONG_CODE, replacementToken: started.body.replacementToken });
         expect(wrong.status).toBe(400);
         const swapped = await client.post<MfaRecoveryCodesResponse>("/api/auth/mfa/confirm", { code: codeAt(started.body.secret), replacementToken: started.body.replacementToken });

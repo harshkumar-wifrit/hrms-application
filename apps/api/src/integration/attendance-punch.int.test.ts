@@ -27,13 +27,13 @@ describe("Spec 51 employee punches", { timeout: 120_000 }, () => {
     expect((await admin.request("PUT", "/api/shifts/defaults", { body: { shiftId: shift.body.shift.id, effectiveFrom: "2024-01-01" } })).status).toBe(200);
     const client = createClient(server.baseUrl, tokenFor(user));
     // Before the policy is published neither the day nor the navigation check can be answered positively.
-    expect((await client.get("/api/attendance/me/eligibility")).body).toEqual({ available: false, reason: "policy_not_configured" });
+    expect((await client.get("/api/attendance/me/eligibility")).body).toEqual({ available: false, reason: "policy_not_configured", webPunchEnabled: false });
     await ownerPrisma.policyVersion.create({ data: {
       tenantId: tenant.id, policyType: "attendance_rules", scopeType: "none", scopeId: "", version: 1,
       effectiveFrom: new Date("2024-01-01T00:00:00Z"), config: { ...ATTENDANCE_RULES_DEFAULTS, breakMode: "tracked", weeklyOffMode: "none", weeklyOffDays: [] },
       status: "active", changeReason: "Isolated attendance test", createdBy: hr.id,
     } });
-    expect((await client.get("/api/attendance/me/eligibility")).body).toEqual({ available: true, reason: null });
+    expect((await client.get("/api/attendance/me/eligibility")).body).toEqual({ available: true, reason: null, webPunchEnabled: true });
     const before = await client.get<{ live: { activity: string; stateLabel: string } }>("/api/attendance/me");
     expect(before.body.live).toMatchObject({ activity: "not_clocked_in", stateLabel: "Not Clocked In" });
     expect((await createClient(server.baseUrl, tokenFor(unlinked.user)).post("/api/attendance/punches", { kind: "in", idempotencyKey: randomUUID() })).status).toBe(403);

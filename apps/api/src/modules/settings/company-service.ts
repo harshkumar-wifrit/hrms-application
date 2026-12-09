@@ -72,6 +72,16 @@ export const updateCompany = async (input: UpdateCompanyInput, ctx: CompanyConte
       },
     });
 
+    // Section 15: schedules that inherited the company's timezone move with it, in this transaction. A schedule that was
+    // given its own zone (its timezone differs from the company's previous one) is left exactly as configured.
+    if (updated.timezone !== current.timezone) {
+      const moved = await tx.jobSchedule.updateMany({
+        where: { tenantId: ctx.tenantId, timezone: current.timezone },
+        data: { timezone: updated.timezone },
+      });
+      diff.jobScheduleTimezones = { from: current.timezone, to: `${updated.timezone} (${moved.count} schedules)` };
+    }
+
     await writeAudit(tx, {
       tenantId: ctx.tenantId,
       actorUserId: ctx.actorUserId,

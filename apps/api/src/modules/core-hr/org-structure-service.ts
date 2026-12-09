@@ -63,6 +63,10 @@ const toBranchItem = (row: BranchRow): BranchItem => ({
   name: row.name,
   code: row.code,
   address: row.address,
+  latitude: row.latitude,
+  longitude: row.longitude,
+  geofenceRadiusMeters: row.geofenceRadiusMeters,
+  maxAccuracyMeters: row.maxAccuracyMeters,
   status: row.status,
   legalEntity: row.legalEntity,
   employeeCount: row._count.employees,
@@ -264,9 +268,9 @@ export const setLegalEntityStatus = async (id: string, status: OrgUnitStatus, ct
 const branchNotFound = (): AppError => new AppError(404, "NOT_FOUND", "Branch not found");
 const branchNameTaken = (): AppError => fieldError("name", "This legal entity already has a branch with this name");
 
-const BRANCH_FIELDS = ["name", "code", "address"] as const satisfies readonly (keyof BranchEditInput)[];
+const BRANCH_FIELDS = ["name", "code", "address", "latitude", "longitude", "geofenceRadiusMeters", "maxAccuracyMeters"] as const satisfies readonly (keyof BranchEditInput)[];
 
-const branchSnapshot = (row: BranchRow): BranchEditInput => ({ name: row.name, code: row.code, address: row.address });
+const branchSnapshot = (row: BranchRow): BranchEditInput => ({ name: row.name, code: row.code, address: row.address, latitude: row.latitude, longitude: row.longitude, geofenceRadiusMeters: row.geofenceRadiusMeters, maxAccuracyMeters: row.maxAccuracyMeters });
 
 export const diffBranch = (current: BranchEditInput, next: BranchEditInput): AuditDiff => {
   const diff: AuditDiff = {};
@@ -315,6 +319,10 @@ export const createBranch = async (input: BranchCreateInput, ctx: OrgContext): P
           name: input.name,
           code: input.code,
           address: input.address,
+          latitude: input.latitude,
+          longitude: input.longitude,
+          geofenceRadiusMeters: input.geofenceRadiusMeters,
+          maxAccuracyMeters: input.maxAccuracyMeters,
         },
         include: BRANCH_INCLUDE,
       });
@@ -357,6 +365,10 @@ export const updateBranch = async (id: string, input: BranchEditInput, ctx: OrgC
           ...(diff.name ? { name: input.name } : {}),
           ...(diff.code ? { code: input.code } : {}),
           ...(diff.address ? { address: input.address } : {}),
+          ...(diff.latitude ? { latitude: input.latitude } : {}),
+          ...(diff.longitude ? { longitude: input.longitude } : {}),
+          ...(diff.geofenceRadiusMeters ? { geofenceRadiusMeters: input.geofenceRadiusMeters } : {}),
+          ...(diff.maxAccuracyMeters ? { maxAccuracyMeters: input.maxAccuracyMeters } : {}),
         },
         include: BRANCH_INCLUDE,
       });

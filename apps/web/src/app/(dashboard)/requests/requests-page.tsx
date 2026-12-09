@@ -28,6 +28,11 @@ type View = RequestsView;
 type ResignationDetail = { category: string; reason: string; submittedOn: string; preferredLastWorkingDay: string | null;
   proposedLastWorkingDay: string; agreedLastWorkingDay: string | null; notice: { length: number; unit: string; source: string; shortfallDays: number };
   requestedDecision: string; finalDecision: string | null; employee: { name: string; code: string } };
+type RegularizationDetail = { date: string; kind: string; reason: string; requestedInAt: string | null; requestedOutAt: string | null;
+  status: string; evidence: { id: string; filename: string; status: string } | null;
+  currentDay: { status: string; explanation: unknown; netMinutes: number | null } | null;
+  punches: { id: string; direction: string; at: string; flags: string[]; distanceBand: string | null }[];
+  period: { start: string; end: string; count: number; cap: number } };
 type Row = { id: string; requestId: string; label: string; status: string; submittedAt: string; ageHours: number | null; holder: string | null; dueAt: string | null; requester: string | null; payload: Record<string, unknown> };
 const ageLabel = (hours: number | null) => hours === null ? "Just submitted" : hours < 24 ? `${hours}h waiting` : `${Math.floor(hours / 24)}d waiting`;
 const relativeTime = (date: string) => {
@@ -125,6 +130,7 @@ function RequestDetail({ row, view, onChanged }: { row: Row; view: View; onChang
   const [detail, setDetail] = useState<ApprovalRequestDetail | null>(null);
   const [change, setChange] = useState<ProfileChangeItem | null>(null);
   const [resignation, setResignation] = useState<ResignationDetail | null>(null);
+  const [regularization, setRegularization] = useState<RegularizationDetail | null>(null);
   const [comment, setComment] = useState("");
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -147,6 +153,11 @@ function RequestDetail({ row, view, onChanged }: { row: Row; view: View; onChang
     apiClient<{ item: ResignationDetail }>(`/api/resignations/approval/${detail.id}`).then((result) => setResignation(result.item))
       .catch((err) => setError(err instanceof ApiError ? err.message : "Could not load resignation details."));
   }, [detail?.requestType, detail?.id]);
+  useEffect(() => {
+    if (detail?.requestType !== "regularization") return;
+    apiClient<RegularizationDetail>(`/api/attendance/regularizations/${detail.sourceId}`).then(setRegularization)
+      .catch((err) => setError(err instanceof ApiError ? err.message : "Could not load attendance request details."));
+  }, [detail?.requestType, detail?.sourceId]);
 
   async function decide(action: "approve" | "reject" | "send-back") {
     if ((action === "reject" || action === "send-back") && !comment.trim()) { setError(action === "reject" ? "Add a reason before rejecting." : "Say what needs to change before sending back."); return; }
@@ -159,6 +170,21 @@ function RequestDetail({ row, view, onChanged }: { row: Row; view: View; onChang
   if (!detail) return <Card className="p-5"><LoadingState /></Card>;
   const canDecide = view === "waiting" && (detail.can.approve || detail.can.reject || detail.can.sendBack);
   return <Card className="min-w-0 gap-5 p-5">
+    {regularization && <section className="space-y-3"><h3 className="font-medium">Attendance regularization</h3>
+      <dl className="grid gap-2 text-sm sm:grid-cols-2">{[
+        ["Attendance date", regularization.date], ["Request type", regularization.kind.replaceAll("_", " ")],
+        ["Status", regularization.status], ["Requested clock in", regularization.requestedInAt ? new Date(regularization.requestedInAt).toLocaleString() : "No change"],
+        ["Requested clock out", regularization.requestedOutAt ? new Date(regularization.requestedOutAt).toLocaleString() : "No change"],
+        ["Current day", regularization.currentDay?.status ?? "Not processed"],
+        ["Period allowance", `${regularization.period.count} of ${regularization.period.cap}`],
+      ].map(([label, value]) => <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="capitalize">{value}</dd></div>)}</dl>
+      <p className="whitespace-pre-wrap text-sm"><span className="font-medium">Reason: </span>{regularization.reason}</p>
+      {regularization.punches.length > 0 && <div><h4 className="text-sm font-medium">Recorded punches</h4><ul className="mt-1 space-y-1 text-sm">{regularization.punches.map((punch) => <li key={punch.id}>{punch.direction} · {new Date(punch.at).toLocaleString()}{punch.flags.length ? ` · ${punch.flags.join(", ")}` : ""}</li>)}</ul></div>}
+      {regularization.evidence && <Button variant="outline" onClick={async () => {
+        try { const result = await apiClient<{ url: string }>(`/api/attendance/regularizations/${detail.sourceId}/evidence`); window.open(result.url, "_blank", "noopener,noreferrer"); }
+        catch (err) { setError(err instanceof ApiError ? err.message : "Could not open evidence."); }
+      }}>View evidence: {regularization.evidence.filename}</Button>}
+    </section>}
     {resignation && <section className="space-y-3"><h3 className="font-medium">Resignation details</h3><dl className="grid gap-2 text-sm sm:grid-cols-2">{[
       ["Employee", `${resignation.employee.name} (${resignation.employee.code})`], ["Category", resignation.category],
       ["Submitted", resignation.submittedOn], ["Preferred last day", resignation.preferredLastWorkingDay ?? "Not specified"],

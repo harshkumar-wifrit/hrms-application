@@ -3,7 +3,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { ModuleCode, Role, UserStatus, type PermissionKey, type PermissionScope, type Session } from "@hrms/shared";
-import { PLATFORM_NAV, TENANT_NAV, visibleNavGroups, withoutNavItem, type NavGroup } from "./nav-config";
+import { PLATFORM_NAV, TENANT_NAV, visibleNavGroups, withoutNavItem, hidesMyAttendance, type NavGroup } from "./nav-config";
 
 function sessionWith(permissions: Partial<Record<PermissionKey, PermissionScope>>, overrides: Partial<Session["user"]> = {}): Session {
   return {
@@ -70,9 +70,9 @@ describe("visibleNavGroups — gated on permissions, not the primary role (spec 
     const childIds = (session: Session) =>
       visibleNavGroups(TENANT_NAV, session).flatMap((g) => g.items).find((item) => item.id === "policies")?.children?.map((c) => c.id) ?? [];
     expect(childIds(sessionWith({ "shift:manage": "all", "policy:configure": "all", "attendance:read": "all" }))).toEqual([
-      "shift-master", "roster", "attendance-rules", "attendance-period", "employee-groups",
+      "shift-master", "roster", "attendance-rules", "attendance-period", "regularization-rules", "employee-groups",
     ]);
-    expect(childIds(sessionWith({ "policy:configure": "all" }))).toEqual(["attendance-rules", "attendance-period", "employee-groups"]);
+    expect(childIds(sessionWith({ "policy:configure": "all" }))).toEqual(["attendance-rules", "attendance-period", "regularization-rules", "employee-groups"]);
     expect(childIds(sessionWith({ "attendance:read": "team" }))).toEqual(["roster"]);
     expect(itemIds(sessionWith({ "attendance:read": "self" }))).not.toContain("policies");
   });
@@ -84,6 +84,7 @@ describe("visibleNavGroups — gated on permissions, not the primary role (spec 
       "/attendance/policies?tab=roster",
       "/attendance/policies/rules",
       "/attendance/policies/period",
+      "/attendance/policies/regularization",
       "/attendance/policies/employee-groups",
     ]);
   });
@@ -100,7 +101,7 @@ describe("visibleNavGroups — gated on permissions, not the primary role (spec 
   it("a plain Employee: Dashboard, their own notifications, My tasks (spec 46) and Settings (notifications + security), nothing else", () => {
     const session = sessionWith({ "employee:read": "self", "attendance:read": "self" });
 
-    expect(itemIds(session)).toEqual(["ess", "requests", "my-leave", "my-roster", "resignation", "notifications", "tasks", "my-profile", "personal-notifications"]);
+    expect(itemIds(session)).toEqual(["ess", "requests", "my-leave", "my-roster", "resignation", "notifications", "tasks", "my-profile", "personal-notifications", "attendance-history"]);
     const dashboard = visibleNavGroups(TENANT_NAV, session).flatMap((group) => group.items).find((item) => item.id === "ess");
     expect(dashboard).toMatchObject({ label: "Dashboard", href: "/employee", icon: "layout-dashboard" });
   });
@@ -226,14 +227,14 @@ describe("organization owner (decision OWN-1)", () => {
   // What `/me` sends for the owner: every non-personal permission at `all`, and no employee identity.
   const ownerPermissions: Partial<Record<PermissionKey, PermissionScope>> = {
     "employee:read": "all", "employee:write": "all", "org:manage": "all", "settings:manage": "all", "role:manage": "all", "role:assign": "all",
-    "shift:manage": "all", "roster:assign": "all", "attendance:read": "all", "holiday:manage": "all", "resignation:manage": "all", "audit:read": "all",
+    "shift:manage": "all", "roster:assign": "all", "attendance:read": "all", "attendance:lock": "all", "holiday:manage": "all", "resignation:manage": "all", "audit:read": "all",
     "document:view": "all", "onboarding:manage": "all", "approval:configure": "all",
   };
   const owner = sessionWith(ownerPermissions, { role: Role.TenantAdmin, owner: true, employeeId: null, employeeName: null, employeeCode: null, name: "Rajiv Bansal" });
 
   it("gets the administration screens and none of the personal employee ones", () => {
     const ids = itemIds(owner);
-    for (const id of ["employees", "org", "settings"]) expect(ids).toContain(id);
+    for (const id of ["employees", "org", "settings", "attendance-lock"]) expect(ids).toContain(id);
     for (const id of ["ess-staff", "my-leave", "my-roster", "resignation", "my-profile"]) expect(ids).not.toContain(id);
   });
 
@@ -255,5 +256,20 @@ describe("withoutNavItem (spec 51: My Attendance hidden when the policy turns we
     const withHolidays: NavGroup[] = [groups[0]!, { ...groups[1]!, items: [...groups[1]!.items, { id: "holidays", label: "Holidays", href: "/holidays", icon: "clock" as const, built: true }] }];
     expect(withoutNavItem(withHolidays, "my-attendance")[1]!.items.map((item) => item.id)).toEqual(["holidays"]);
     expect(withHolidays[1]!.items).toHaveLength(2);
+  });
+});
+
+describe("hidesMyAttendance (My Attendance stays when the company has not published attendance rules)", () => {
+  it("keeps the item when no attendance policy is configured, so the page can explain it", () => {
+    expect(hidesMyAttendance({ available: false, reason: "policy_not_configured" })).toBe(false);
+  });
+  it("keeps the item when web attendance is available", () => {
+    expect(hidesMyAttendance({ available: true, reason: null })).toBe(false);
+  });
+  it("keeps it when the published policy turns web punch off: history stays, only clock-in is withdrawn", () => {
+    expect(hidesMyAttendance({ available: true, reason: null, webPunchEnabled: false })).toBe(false);
+  });
+  it("hides it when the API refused or did not answer", () => {
+    expect(hidesMyAttendance(null)).toBe(true);
   });
 });

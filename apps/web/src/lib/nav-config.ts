@@ -144,15 +144,18 @@ export const TENANT_NAV: NavGroupDef[] = [
     module: ModuleCode.Attendance,
     items: [
       { id: "my-attendance", label: "My Attendance", href: "/attendance/my", icon: "clock", visibleWhen: (s) => !s.user.owner && !!s.user.employeeId && hasPermission(s, "attendance:check-in"), built: true },
+      { id: "attendance-history", label: "Attendance history", href: "/ess/attendance", icon: "calendar-check", visibleWhen: (s) => !s.user.owner && !!s.user.employeeId && hasAny(s, ["attendance:read", "attendance:check-in"]), built: true },
       {
         id: "attendance",
         label: "Attendance",
         href: "/attendance",
         icon: "calendar-check",
         visibleWhen: (s) => reachesOthers(s, "attendance:read"),
-        // No /attendance pages exist yet (specs 16–20 paused, PRD-1): a live link here was a 404, and prefetched on every page.
-        built: false,
+        built: true,
       },
+      { id: "punch-review", label: "Punch review", href: "/attendance/review", icon: "calendar-check", visibleWhen: (s) => hasPermission(s, "attendance:approve"), built: true },
+      { id: "attendance-lock", label: "Attendance lock", href: "/attendance/lock", icon: "calendar-check", visibleWhen: (s) => hasPermission(s, "attendance:lock"), built: true },
+      { id: "locked-attendance", label: "Locked attendance", href: "/attendance/locked", icon: "calendar-check", visibleWhen: (s) => hasPermission(s, "attendance:read-locked"), built: true },
       { id: "leave", label: "Leave", href: "/leave", icon: "plane", visibleWhen: (s) => hasPermission(s, "leave:approve"), built: false },
       {
         id: "devices",
@@ -175,6 +178,7 @@ export const TENANT_NAV: NavGroupDef[] = [
           { id: "roster", label: "Roster", href: "/attendance/policies?tab=roster", icon: "clock", visibleWhen: (s) => reachesOthers(s, "attendance:read"), built: true },
           { id: "attendance-rules", label: "Attendance Rules", href: "/attendance/policies/rules", icon: "clock", visibleWhen: (s) => hasPermission(s, "policy:configure"), built: true },
           { id: "attendance-period", label: "Attendance Period", href: "/attendance/policies/period", icon: "clock", visibleWhen: (s) => hasPermission(s, "policy:configure"), built: true },
+          { id: "regularization-rules", label: "Regularization Rules", href: "/attendance/policies/regularization", icon: "clock", visibleWhen: (s) => hasPermission(s, "policy:configure"), built: true },
           { id: "employee-groups", label: "Employee Groups", href: "/attendance/policies/employee-groups", icon: "clock", visibleWhen: (s) => hasPermission(s, "policy:configure"), built: true },
         ],
       },
@@ -184,7 +188,7 @@ export const TENANT_NAV: NavGroupDef[] = [
         label: "Attendance settings",
         href: "/attendance/settings",
         icon: "settings",
-        visibleWhen: (s) => hasPermission(s, "holiday:manage"),
+        visibleWhen: (s) => hasPermission(s, "holiday:manage") || hasPermission(s, "settings:manage"),
         built: true,
       },
     ],
@@ -281,6 +285,18 @@ export function visibleNavGroups(groups: NavGroupDef[], session: Session): NavGr
         .filter((item) => !item.children || item.children.length > 0),
     }))
     .filter((group) => group.items.length > 0);
+}
+
+/**
+ * Whether My Attendance comes off the sidebar once the API has answered `/api/attendance/me/eligibility` (spec 51).
+ * Only an unavailable answer that is not "no policy yet" or no answer at all (the API refused or failed; the page shows its
+ * own state) hides it. Web clock-in being off does not hide it: the person's own history stays available. A company that has not published attendance rules yet (`policy_not_configured`) keeps the item: the page
+ * says "Attendance is not configured yet" (spec 51 §"end-policy pass"). Hiding it made every employee-linked user of such a
+ * company (HR, delegated Super Admin, employee alike) lose the menu with no explanation.
+ */
+export function hidesMyAttendance(eligibility: { available: boolean; reason: string | null; webPunchEnabled?: boolean } | null): boolean {
+  if (!eligibility) return true;
+  return !eligibility.available && eligibility.reason !== "policy_not_configured";
 }
 
 /**

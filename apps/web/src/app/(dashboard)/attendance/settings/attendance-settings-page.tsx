@@ -2,23 +2,26 @@
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HolidaysTab } from "./holidays-tab";
+import { LocationSettingsTab } from "./location-settings-tab";
 
-export function AttendanceSettingsPage({ canConfigurePolicies }: { canConfigurePolicies: boolean }) {
+export function AttendanceSettingsPage({ canConfigurePolicies, canManageLocation, canViewHolidays }: { canConfigurePolicies: boolean; canManageLocation: boolean; canViewHolidays: boolean }) {
   return (
     <div className="flex flex-col gap-6">
       <div>
         <h1 className="text-2xl font-semibold">Attendance settings</h1>
-        <p className="text-sm text-muted-foreground">Each company configures its own holiday calendars.</p>
+        <p className="text-sm text-muted-foreground">Configure holiday calendars and attendance location privacy.</p>
       </div>
-      <Tabs defaultValue="holidays">
+      <Tabs defaultValue={canViewHolidays ? "holidays" : "location"}>
         <div className="overflow-x-auto">
           <TabsList variant="line">
-            <TabsTrigger value="holidays">Holidays</TabsTrigger>
+            {canViewHolidays && <TabsTrigger value="holidays">Holidays</TabsTrigger>}
+            {canManageLocation && <TabsTrigger value="location">Location & notices</TabsTrigger>}
           </TabsList>
         </div>
-        <TabsContent value="holidays" className="pt-2">
+        {canViewHolidays && <TabsContent value="holidays" className="pt-2">
           <HolidaysTab canConfigurePolicies={canConfigurePolicies} />
-        </TabsContent>
+        </TabsContent>}
+        {canManageLocation && <TabsContent value="location" className="pt-2"><LocationSettingsTab /></TabsContent>}
       </Tabs>
     </div>
   );

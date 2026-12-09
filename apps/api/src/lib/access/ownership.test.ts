@@ -14,7 +14,9 @@ describe("OWN-1 owner authority (buildAccess)", () => {
 
   it("covers every permission key except personal self-service and the reserved keys — new keys are included automatically", () => {
     const excluded = PERMISSIONS.filter((permission) => !OWNER_PERMISSIONS.includes(permission));
-    expect(new Set(excluded)).toEqual(new Set([...PERSONAL_SELF_SERVICE_PERMISSIONS, ...RESERVED_PERMISSIONS]));
+    expect(new Set(excluded)).toEqual(new Set([...PERSONAL_SELF_SERVICE_PERMISSIONS, ...RESERVED_PERMISSIONS, "attendance:read-location"]));
+    expect(can(buildAccess({ userId: "owner", employeeId: null, assignments: [], owner: true }), "attendance:lock")).toBe("all");
+    expect(can(buildAccess({ userId: "owner", employeeId: null, assignments: [], owner: true }), "attendance:read-location")).toBe("none");
   });
 
   it("never gives the owner personal self-service (clock in, apply for leave, resign) — the owner is not an employee", () => {

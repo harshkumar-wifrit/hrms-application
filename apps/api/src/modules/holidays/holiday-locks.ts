@@ -11,11 +11,11 @@
 // then the employee-year lock. HR changes take only the config lock. With that order a pick, a transfer and an HR
 // change waiting on one another can never form a cycle.
 import { AppError } from "../../lib/errors.js";
-import { findLockOverlapping, type LockedPeriod } from "../../lib/policy/period-lock.js";
+import { findLockOverlapping, holdAttendanceEntityLocks, type LockedPeriod } from "../../lib/policy/period-lock.js";
 import type { TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { formatDay } from "./holiday-dates.js";
 
-type Tx = Pick<TenantTransactionClient, "$executeRaw" | "periodLock">;
+type Tx = Pick<TenantTransactionClient, "$executeRaw" | "$queryRaw" | "periodLock">;
 
 export const lockHolidayConfig = async (tx: Tx, tenantId: string, mode: "exclusive" | "shared"): Promise<void> => {
   const key = `holiday-config:${tenantId}`;
@@ -45,6 +45,7 @@ export const assertNoLockedPeriod = async (
   field?: string,
 ): Promise<void> => {
   if (entityIds !== null && entityIds.length === 0) return;
+  await holdAttendanceEntityLocks(tx, tenantId, entityIds);
   const lock = await findLockOverlapping(tenantId, entityIds, from, to, tx);
   if (!lock) return;
   const when = from === to ? formatDay(from) : `${formatDay(from)} – ${formatDay(to)}`;

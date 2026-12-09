@@ -395,7 +395,7 @@ export function BulkAssignDialog({ options, onClose, onDone }: { options: Roster
                         <TableCell className="text-sm">{row.proposedLabel ?? "—"}</TableCell>
                         <TableCell className="text-sm">
                           <div className="font-medium">{STATUS_LABEL[row.status]}</div>
-                          {row.messages.map((message) => (
+                          {[...new Set(row.messages)].map((message) => (
                             <div key={message} className="text-xs text-muted-foreground">
                               {message}
                             </div>

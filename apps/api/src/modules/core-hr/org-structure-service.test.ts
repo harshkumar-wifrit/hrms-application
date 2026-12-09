@@ -75,6 +75,10 @@ const branchRow = (overrides: Record<string, unknown> = {}) => ({
   name: "Head Office",
   code: "HO",
   address: null,
+  latitude: null,
+  longitude: null,
+  geofenceRadiusMeters: null,
+  maxAccuracyMeters: 100,
   status: "active",
   legalEntity: { id: "le1", name: "Acme Textiles" },
   _count: { employees: 0 },
@@ -341,11 +345,11 @@ describe("branches", () => {
     tx.branch.findFirst.mockResolvedValue(null);
     tx.branch.create.mockResolvedValue(branchRow({ id: "b9", name: "Plant", code: null }));
 
-    const item = await createBranch({ legalEntityId: "le1", name: "Plant", code: null, address: null }, ctx);
+    const item = await createBranch({ legalEntityId: "le1", name: "Plant", code: null, address: null, latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 }, ctx);
 
     expect(item).toMatchObject({ id: "b9", name: "Plant" });
     expect(tx.branch.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { tenantId: "t1", legalEntityId: "le1", name: "Plant", code: null, address: null } }),
+      expect.objectContaining({ data: { tenantId: "t1", legalEntityId: "le1", name: "Plant", code: null, address: null, latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 } }),
     );
     expect(writeAuditMock).toHaveBeenCalledWith(tx, {
       tenantId: "t1",
@@ -353,20 +357,20 @@ describe("branches", () => {
       action: "branch.create",
       recordType: "Branch",
       recordId: "b9",
-      diff: { legalEntityId: { from: null, to: "le1" }, name: { from: null, to: "Plant" } },
+      diff: { legalEntityId: { from: null, to: "le1" }, name: { from: null, to: "Plant" }, maxAccuracyMeters: { from: null, to: 100 } },
     });
   });
 
   it("rejects a legal entity that is not this tenant's, or is inactive, as a field error", async () => {
     tx.legalEntity.findUnique.mockResolvedValueOnce(null);
-    await expect(createBranch({ legalEntityId: "le-foreign", name: "Plant", code: null, address: null }, ctx)).rejects.toMatchObject({
+    await expect(createBranch({ legalEntityId: "le-foreign", name: "Plant", code: null, address: null, latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 }, ctx)).rejects.toMatchObject({
       status: 400,
       field: "legalEntityId",
     });
 
     tx.legalEntity.findUnique.mockResolvedValueOnce({ id: "le1" });
     tx.$queryRaw.mockResolvedValue([{ status: "inactive" }]);
-    await expect(createBranch({ legalEntityId: "le1", name: "Plant", code: null, address: null }, ctx)).rejects.toMatchObject({
+    await expect(createBranch({ legalEntityId: "le1", name: "Plant", code: null, address: null, latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 }, ctx)).rejects.toMatchObject({
       field: "legalEntityId",
       message: "That legal entity is inactive",
     });
@@ -377,7 +381,7 @@ describe("branches", () => {
     tx.legalEntity.findUnique.mockResolvedValue({ id: "le1" });
     tx.branch.findFirst.mockResolvedValue({ id: "b1" });
 
-    await expect(createBranch({ legalEntityId: "le1", name: "head office", code: null, address: null }, ctx)).rejects.toMatchObject({
+    await expect(createBranch({ legalEntityId: "le1", name: "head office", code: null, address: null, latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 }, ctx)).rejects.toMatchObject({
       status: 400,
       field: "name",
     });
@@ -392,13 +396,13 @@ describe("branches", () => {
     tx.branch.findFirst.mockResolvedValue(null);
     tx.branch.create.mockRejectedValue(prismaError("P2002"));
 
-    await expect(createBranch({ legalEntityId: "le1", name: "Plant", code: null, address: null }, ctx)).rejects.toMatchObject({
+    await expect(createBranch({ legalEntityId: "le1", name: "Plant", code: null, address: null, latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 }, ctx)).rejects.toMatchObject({
       field: "name",
     });
   });
 
   it("diffs changed fields only", () => {
-    expect(diffBranch({ name: "A", code: null, address: null }, { name: "A", code: "A1", address: "Surat" })).toEqual({
+    expect(diffBranch({ name: "A", code: null, address: null, latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 }, { name: "A", code: "A1", address: "Surat", latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 })).toEqual({
       code: { from: null, to: "A1" },
       address: { from: null, to: "Surat" },
     });
@@ -407,9 +411,9 @@ describe("branches", () => {
   it("edits name, code and address but never the legal entity, scoping the duplicate check to the branch's own entity", async () => {
     tx.branch.findUnique.mockResolvedValue(branchRow());
     tx.branch.findFirst.mockResolvedValue(null);
-    tx.branch.update.mockResolvedValue(branchRow({ name: "Registered Office", address: "Surat" }));
+    tx.branch.update.mockResolvedValue(branchRow({ name: "Registered Office", address: "Surat", latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 }));
 
-    await updateBranch("b1", { name: "Registered Office", code: "HO", address: "Surat" }, ctx);
+    await updateBranch("b1", { name: "Registered Office", code: "HO", address: "Surat", latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 }, ctx);
 
     expect(tx.branch.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ legalEntityId: "le1", NOT: { id: "b1" } }) }),
@@ -428,12 +432,12 @@ describe("branches", () => {
 
   it("is a no-op when nothing changed, and 404s for an unknown id", async () => {
     tx.branch.findUnique.mockResolvedValueOnce(branchRow());
-    await updateBranch("b1", { name: "Head Office", code: "HO", address: null }, ctx);
+    await updateBranch("b1", { name: "Head Office", code: "HO", address: null, latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 }, ctx);
     expect(tx.branch.update).not.toHaveBeenCalled();
     expect(writeAuditMock).not.toHaveBeenCalled();
 
     tx.branch.findUnique.mockResolvedValueOnce(null);
-    await expect(updateBranch("b-foreign", { name: "x", code: null, address: null }, ctx)).rejects.toMatchObject({ status: 404 });
+    await expect(updateBranch("b-foreign", { name: "x", code: null, address: null, latitude: null, longitude: null, geofenceRadiusMeters: null, maxAccuracyMeters: 100 }, ctx)).rejects.toMatchObject({ status: 404 });
   });
 
   it("refuses to deactivate a branch with active employees and writes nothing", async () => {

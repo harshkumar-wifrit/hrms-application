@@ -504,6 +504,14 @@ describe("updateRoleGrants", () => {
     });
   });
 
+  it("400s for a personal self-service key at any scope but self (spec 54: regularization is the employee's own)", async () => {
+    for (const permission of ["attendance:regularize", "attendance:check-in", "leave:apply", "resignation:submit"]) {
+      await expect(updateRoleGrants("role-1", edit([{ permission, scope: "all" }]), ctx)).rejects.toMatchObject({ status: 400, field: "grants" });
+    }
+    expect(tx.roleGrant.update).not.toHaveBeenCalled();
+    expect(tx.roleGrant.create).not.toHaveBeenCalled();
+  });
+
   it("updates, creates and removes grants, and writes one role.update_grants row with only the changes and the reason", async () => {
     await updateRoleGrants(
       "role-1",

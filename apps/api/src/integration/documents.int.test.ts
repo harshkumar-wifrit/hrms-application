@@ -280,7 +280,8 @@ describe("DOC-001 / DOC-002 / DOC-004 the document store", { timeout: LONG_TEST_
       expect(ids).toContain(visible.id);
       expect(ids).not.toContain(hidden.id);
       expect(own.body.canRemove).toBe(false);
-      expect(own.body.uploadableTypes.map((type) => type.code).sort()).toEqual(["address_proof", "education_certificate", "id_proof"]);
+      // Spec 54: an employee uploads regularization evidence before attaching it to a request.
+      expect(own.body.uploadableTypes.map((type) => type.code).sort()).toEqual(["address_proof", "education_certificate", "id_proof", "regularization_evidence"]);
       expect((await employee.get(`${DOCUMENTS}/${hidden.id}/download`)).status).toBe(404);
       expect((await employee.get(`${DOCUMENTS}/${visible.id}/download`)).status).toBe(200);
 

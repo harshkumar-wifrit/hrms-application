@@ -58,6 +58,9 @@ enum AttendanceStatus {
   leave
   holiday
   weekly_off
+  missing_punch
+  on_leave
+  corrected
 }
 
 enum PunchDirection {
@@ -261,6 +264,12 @@ model Tenant {
   notifyQuietTo           String   @default("08:00")
   notifyDigestDefault     Boolean  @default(false)
   notifyDigestSendAt      String   @default("08:30")
+  locationCaptureEnabled  Boolean  @default(false)
+  punchLocationRetentionDays Int    @default(90)
+  punchLocationDryRunAt DateTime?
+  missingPunchNoticeAt    String   @default("10:00")
+  locationNoticeVersion   Int      @default(0)
+  locationNoticeText      String?
   /// Spec 46 (ONB-001): days after the joining date that the joining form stays open; later changes go through
   /// self-service requests (spec 40). Edited in Settings > Onboarding by `onboarding:configure`. 30 is a placeholder.
   joiningFormDays         Int      @default(30)
@@ -312,6 +321,15 @@ model Tenant {
   notificationDigests           NotificationDigest[]
   policyVersions                PolicyVersion[]
   periodLocks                   PeriodLock[]
+  punchLocations                PunchLocation[]
+  punchReviews                  PunchReview[]
+  locationAcknowledgements      LocationAcknowledgement[]
+  attendanceDayRevisions        AttendanceDayRevision[]
+  regularizations               AttendanceRegularization[]
+  postLockAdjustments           PostLockAdjustment[]
+  attendanceLockDays            AttendanceLockDay[]
+  attendanceErrorReports        AttendanceErrorReport[]
+  attendanceNoticeClaims        AttendanceNoticeClaim[]
   employeeEducation             EmployeeEducation[]
   bankAccounts                  BankAccount[]
   statutoryIdentifiers          StatutoryIdentifier[]
@@ -413,6 +431,7 @@ model Invoice {
 // ─────────── TENANT SCOPE (every model carries tenantId) ───────────
 
 model User {
+  punchReviews PunchReview[]
   id           String     @id @default(cuid())
   tenantId     String? // null only for platform_admin
   tenant       Tenant?    @relation(fields: [tenantId], references: [id])
@@ -735,6 +754,10 @@ model Employee {
 
   user              User?
   attendanceDays    AttendanceDay[]
+  regularizations   AttendanceRegularization[]
+  locationAcknowledgements LocationAcknowledgement[]
+  attendanceLockDays AttendanceLockDay[]
+  attendanceErrorReports AttendanceErrorReport[]
   punches           PunchLog[]
   deviceMaps        DeviceUserMap[]
   leaveRequests     LeaveRequest[]
@@ -1035,6 +1058,7 @@ model Document {
   removeReason     String?
 
   reminders DocumentReminder[]
+  regularizations AttendanceRegularization[]
 
   @@index([tenantId, employeeId, status])
   @@index([tenantId, status, expiresOn])
@@ -1117,6 +1141,10 @@ model Branch {
   name          String
   code          String?
   address       String?
+  latitude      Float?
+  longitude     Float?
+  geofenceRadiusMeters Float?
+  maxAccuracyMeters Float @default(100)
   status        OrgUnitStatus @default(active)
   /// IANA zone of the branch (spec 49). Null = the tenant's zone. A change takes effect from `timezoneFrom` (never in the
   /// past); earlier zones are kept in `timezoneHistory` as `{ timezone, from, to }`, so past schedules do not move.
@@ -1178,16 +1206,61 @@ model PunchLog {
   capturedAt   DateTime?
   idempotencyKey String?
   reviewFlags  String[]       @default([])
+  distanceBand String?
   clientMeta   Json?
   replayResponse Json?
   direction    PunchDirection @default(unknown)
   rawPayload   Json?
   receivedAt   DateTime       @default(now())
+  location     PunchLocation?
+  reviews      PunchReview[]
 
   @@index([tenantId, deviceUserId, punchedAt])
   @@index([tenantId, punchedAt])
   @@index([tenantId, employeeId, punchedAt])
   @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, id])
+}
+
+model PunchLocation {
+  id             String   @id @default(cuid())
+  tenantId       String
+  tenant         Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  punchId        String   @unique
+  punch          PunchLog @relation(fields: [tenantId, punchId], references: [tenantId, id], onDelete: Restrict)
+  latitude       Float
+  longitude      Float
+  accuracyMeters Float
+  distanceMeters Float?
+  result         String
+  distanceBand   String?
+  createdAt      DateTime @default(now())
+  @@unique([tenantId, punchId])
+  @@index([tenantId, createdAt])
+}
+
+model PunchReview {
+  id             String   @id @default(cuid())
+  tenantId       String
+  tenant         Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  punchId        String
+  punch          PunchLog @relation(fields: [tenantId, punchId], references: [tenantId, id], onDelete: Restrict)
+  reviewer       User     @relation(fields: [reviewerUserId], references: [id], onDelete: Restrict)
+  reviewerUserId String
+  note           String
+  reviewedAt     DateTime @default(now())
+  @@index([tenantId, punchId, reviewedAt])
+}
+
+model LocationAcknowledgement {
+  id             String   @id @default(cuid())
+  tenantId       String
+  tenant         Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  employeeId     String
+  employee       Employee @relation(fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  noticeVersion  Int
+  acknowledgedAt DateTime @default(now())
+  @@unique([tenantId, employeeId, noticeVersion])
 }
 
 /// The FINAL record. Corrections land here — never on PunchLog.
@@ -1201,6 +1274,19 @@ model AttendanceDay {
   firstInAt     DateTime?
   lastOutAt     DateTime?
   workedMinutes Int?
+  netMinutes    Int?
+  breakMinutes  Int?
+  lateMinutes   Int?
+  earlyExitMinutes Int?
+  flags         String[] @default([])
+  leaveFraction Float @default(0)
+  lopFraction   Float @default(0)
+  payableFraction Float @default(0)
+  policyVersionId String?
+  shiftVersionId String?
+  explanation   Json?
+  computedAt    DateTime?
+  inputsHash    String?
   shiftId       String?
   shift         Shift?           @relation(fields: [shiftId], references: [id])
 
@@ -1208,9 +1294,133 @@ model AttendanceDay {
   correctedByUserId String?
   correctedAt       DateTime?
   correctionReason  String?
+  revisions         AttendanceDayRevision[]
+  postLockAdjustments PostLockAdjustment[]
+  lockDays          AttendanceLockDay[]
+  errorReports      AttendanceErrorReport[]
 
   @@unique([tenantId, employeeId, date])
+  @@unique([tenantId, id])
   @@index([tenantId, date])
+}
+
+model AttendanceDayRevision {
+  id        String @id @default(cuid())
+  tenantId  String
+  tenant    Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  dayId     String
+  day       AttendanceDay @relation(fields: [tenantId, dayId], references: [tenantId, id], onDelete: Restrict)
+  reason    String
+  actorUserId String?
+  before    Json?
+  after     Json
+  createdAt DateTime @default(now())
+  @@index([tenantId, dayId, createdAt])
+}
+
+model AttendanceRegularization {
+  id        String @id @default(cuid())
+  tenantId  String
+  tenant    Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  employeeId String
+  employee Employee @relation(fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  date      DateTime @db.Date
+  kind      String
+  reason    String
+  requestedInAt DateTime?
+  requestedOutAt DateTime?
+  status    String @default("pending")
+  approvalRequestId String? @unique
+  approvalRequest ApprovalRequest? @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  policyVersionId String?
+  evidenceDocumentId String?
+  evidenceDocument Document? @relation(fields: [evidenceDocumentId], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([tenantId, employeeId, date])
+}
+
+model PostLockAdjustment {
+  id        String @id @default(cuid())
+  tenantId  String
+  tenant    Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  periodLockId String
+  attendanceDayId String
+  periodLock PeriodLock @relation(fields: [tenantId, periodLockId], references: [tenantId, id], onDelete: Restrict)
+  attendanceDay AttendanceDay @relation(fields: [tenantId, attendanceDayId], references: [tenantId, id], onDelete: Restrict)
+  beforePayableFraction Float
+  afterPayableFraction Float
+  beforeLopFraction Float
+  afterLopFraction Float
+  reason String
+  beforeStatus AttendanceStatus
+  afterStatus AttendanceStatus
+  payableDelta Float
+  lopDelta Float
+  sourceType String @default("hr_override")
+  sourceId String?
+  status String @default("queued")
+  createdBy String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([tenantId, periodLockId, attendanceDayId])
+  @@index([tenantId, periodLockId, attendanceDayId])
+}
+
+/// Immutable attendance figures captured when HR locks a period. The payroll snapshot in Spec 62 can consume these.
+model AttendanceLockDay {
+  id String @id @default(cuid())
+  tenantId String
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  periodLockId String
+  attendanceDayId String
+  employeeId String
+  periodLock PeriodLock @relation(fields: [tenantId, periodLockId], references: [tenantId, id], onDelete: Restrict)
+  attendanceDay AttendanceDay @relation(fields: [tenantId, attendanceDayId], references: [tenantId, id], onDelete: Restrict)
+  employee Employee @relation(fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  date DateTime @db.Date
+  status AttendanceStatus
+  firstInAt DateTime?
+  lastOutAt DateTime?
+  netMinutes Int?
+  flags String[] @default([])
+  policyVersionId String?
+  shiftVersionId String?
+  payableFraction Float
+  lopFraction Float
+  inputsHash String?
+  createdAt DateTime @default(now())
+  @@unique([tenantId, periodLockId, attendanceDayId])
+  @@index([tenantId, employeeId, date])
+}
+
+model AttendanceErrorReport {
+  id String @id @default(cuid())
+  tenantId String
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  employeeId String
+  attendanceDayId String
+  employee Employee @relation(fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  attendanceDay AttendanceDay @relation(fields: [tenantId, attendanceDayId], references: [tenantId, id], onDelete: Restrict)
+  reason String
+  status String @default("open")
+  createdAt DateTime @default(now())
+  resolvedAt DateTime?
+  resolvedByUserId String?
+  resolutionReason String?
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, employeeId, attendanceDayId])
+}
+
+model AttendanceNoticeClaim {
+  id String @id @default(cuid())
+  tenantId String
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  employeeId String
+  date DateTime @db.Date
+  type String
+  createdAt DateTime @default(now())
+  @@unique([tenantId, employeeId, date, type])
 }
 
 enum ShiftKind {
@@ -1523,6 +1733,7 @@ model ApprovalChain {
 /// `(sourceType, sourceId)`, by a partial unique index. Once closed the row and its steps are immutable (APR-006): a
 /// trigger refuses any change by the runtime roles, and no runtime role may delete either table's rows.
 model ApprovalRequest {
+  attendanceRegularization AttendanceRegularization?
   id                  String                @id @default(cuid())
   tenantId            String
   tenant              Tenant                @relation(fields: [tenantId], references: [id])
@@ -1945,6 +2156,9 @@ model PeriodLock {
   reopenReason  String?
 
   @@index([tenantId, kind, periodEnd])
+  postLockAdjustments PostLockAdjustment[]
+  attendanceLockDays AttendanceLockDay[]
+  @@unique([tenantId, id])
 }
 
 // ─────────── BACKGROUND JOBS (spec 29) ───────────

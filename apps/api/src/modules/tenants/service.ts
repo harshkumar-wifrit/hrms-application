@@ -1,4 +1,3 @@
-import { onboardingTaskScanSchedule } from "../onboarding/onboarding-schedules.js";
 import crypto from "node:crypto";
 import bcrypt from "bcrypt";
 import {
@@ -26,13 +25,7 @@ import { sendAuthLink } from "../../lib/auth/auth-notices.js";
 import { inAuthTransaction } from "../../lib/auth/auth-transaction.js";
 import { seedRoleTemplates } from "../../lib/access/role-seed.js";
 import { PRIMARY_ROLE_TEMPLATE } from "../../lib/access/role-templates.js";
-import { employmentEventsSchedule } from "../core-hr/employment-join.js";
-import { approvalSlaSchedule, delegationEndSchedule } from "../approvals/approval-schedules.js";
-import { importStagingPurgeSchedule } from "../core-hr/import-retention-defaults.js";
-import { documentExpirySchedule, seedDocumentTypes } from "../documents/document-type-defaults.js";
-import { digestSchedule } from "../notifications/digest-schedule.js";
-import { dateOfIso, todayInTimeZone } from "../../lib/dates.js";
-import { ATTENDANCE_PERIOD, ATTENDANCE_PERIOD_DEFAULTS, ATTENDANCE_RULES, ATTENDANCE_RULES_DEFAULTS } from "../../lib/policy/types/attendance-rules.js";
+import { applySystemAdditions, freshSystemAdditions } from "./system-defaults.js";
 import type { ListTenantsQuery } from "./schema.js";
 
 const PASSWORD_SALT_ROUNDS = 12;
@@ -135,26 +128,8 @@ export const createTenant = async (input: CreateTenantInput, actorUserId: string
       await tx.legalEntity.create({ data: { tenantId: tenant.id, name: tenant.name } });
 
       // Decision OWN-1: the first admin is the organization OWNER, not an employee — no employee record, no employee code,
-      // no join event, no department, manager or policy. Spec 35: the tenant gets its daily schedule for applying
-      // future-dated employment events (of the employees it will add).
-      await tx.jobSchedule.create({ data: employmentEventsSchedule(tenant.id, tenant.timezone) });
-
-      // Spec 36: the default document types, and the daily scan that sends expiry reminders.
-      await seedDocumentTypes(tx, tenant.id);
-      await tx.jobSchedule.create({ data: documentExpirySchedule(tenant.id, tenant.timezone) });
-
-      // Spec 38: the approval time limits (every five minutes) and the end of lapsed delegations (daily).
-      await tx.jobSchedule.create({ data: approvalSlaSchedule(tenant.id, tenant.timezone) });
-      await tx.jobSchedule.create({ data: delegationEndSchedule(tenant.id, tenant.timezone) });
-
-      // Spec 42 (Phase 1 retention): the daily purge of encrypted import staging.
-      await tx.jobSchedule.create({ data: importStagingPurgeSchedule(tenant.id, tenant.timezone) });
-
-      // Spec 45 (NTF-003): the 15-minute digest tick. Nothing is sent until a user has the digest on.
-      await tx.jobSchedule.create({ data: digestSchedule(tenant.id, tenant.timezone) });
-
-      // Spec 46: the daily onboarding scan (day one, task reminders, overdue notices).
-      await tx.jobSchedule.create({ data: onboardingTaskScanSchedule(tenant.id, tenant.timezone) });
+      // no join event, no department, manager or policy. Job schedules, document types, starter policy drafts and the
+      // resignation chain come from the shared system definitions (system-defaults.ts), applied below once the admin exists.
 
       // The 13 role templates are copied into the tenant, and its first admin holds the Super Admin one.
       // `User.role` below is only the primary role label; the UserRole is what grants access.
@@ -183,51 +158,13 @@ export const createTenant = async (input: CreateTenantInput, actorUserId: string
         },
       });
 
-      // New tenants start with the mandatory manager → HR resignation chain. Existing tenants are
-      // handled by the additive migration only when they have no resignation chain of their own.
-      // Spec 50: starter policies are drafts. A company administrator must review and publish them.
-      const starterPolicyDrafts = [
-        { policyType: ATTENDANCE_RULES, config: ATTENDANCE_RULES_DEFAULTS },
-        { policyType: ATTENDANCE_PERIOD, config: ATTENDANCE_PERIOD_DEFAULTS },
-      ] as const;
-      const starterEffectiveFrom = todayInTimeZone(tenant.timezone);
-      for (const starter of starterPolicyDrafts) {
-        const policy = await tx.policyVersion.create({
-          data: {
-            tenantId: tenant.id,
-            policyType: starter.policyType,
-            scopeType: "none",
-            scopeId: "",
-            version: 1,
-            effectiveFrom: dateOfIso(starterEffectiveFrom),
-            config: starter.config as Prisma.InputJsonValue,
-            status: "draft",
-            changeReason: "Editable starter draft for review; not active until published.",
-            createdBy: admin.id,
-          },
-        });
-        await writeAudit(tx, {
-          tenantId: tenant.id,
-          actorUserId: admin.id,
-          action: "policy.draft_create",
-          recordType: "PolicyVersion",
-          recordId: policy.id,
-          diff: {
-            version: { from: null, to: policy.version },
-            scope: { from: null, to: "none:" },
-            effectiveFrom: { from: null, to: starterEffectiveFrom },
-            config: { from: null, to: starter.config },
-          },
-          reason: "Editable starter draft for review; not active until published.",
-        });
-      }
-
-      await tx.approvalChain.create({ data: {
-        tenantId: tenant.id, requestType: "resignation", version: 1, status: "active",
-        effectiveFrom: new Date("2000-01-01T00:00:00.000Z"),
-        steps: [{ kind: "reporting_manager", level: 1 }, { kind: "role", roleCode: "hr_admin" }],
-        changeReason: "Spec 47 default manager then HR acceptance", createdBy: actorUserId,
-      } });
+      // The shared system definitions: schedules, document types, starter policy drafts (spec 50: drafts, published by
+      // an administrator) and the mandatory manager → HR resignation chain. Same code path as reconciliation.
+      await applySystemAdditions(tx, tenant.id, freshSystemAdditions(tenant.id, tenant.timezone), {
+        draftAuthorUserId: admin.id,
+        actorUserId: admin.id,
+        catchUp: false,
+      });
 
       await writeAudit(tx, {
         tenantId: null,

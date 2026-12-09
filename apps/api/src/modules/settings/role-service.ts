@@ -17,7 +17,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { writeAudit, type AuditDiff } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
 import { notifyRoleChange } from "../../lib/notify/notify-role-change.js";
-import { isPermission, isTargetedScope, PERMISSIONS, type Scope } from "../../lib/access/rbac.js";
+import { isPermission, isTargetedScope, PERMISSIONS, PERSONAL_SELF_SERVICE_PERMISSIONS, type Scope } from "../../lib/access/rbac.js";
 import { resolveRoleAdminAuthority } from "../../lib/access/access.js";
 import {
   assertGrantsConflictFree,
@@ -460,8 +460,13 @@ export const updateRoleGrants = async (roleId: string, input: UpdateRoleGrantsIn
     const held = await tx.userRole.findFirst({ where: { roleId, userId: ctx.actorUserId }, select: { id: true } });
     if (held) throw new AppError(409, "CONFLICT", "You can't edit a role you hold. Ask another Super Admin to do it.");
 
-    for (const { permission } of input.grants) {
+    for (const { permission, scope } of input.grants) {
       if (!isPermission(permission)) throw fieldError("grants", `Unknown permission: ${permission}`);
+      // Personal self-service (clock in, regularize, apply for leave, resign) acts on one's own employment only; a wider
+      // scope gives nothing more and misstates the role, so it is refused here as it is for individual overrides.
+      if ((PERSONAL_SELF_SERVICE_PERMISSIONS as readonly string[]).includes(permission) && scope !== "self" && scope !== "none") {
+        throw fieldError("grants", `${permission} can only be granted for the person's own record (self)`);
+      }
     }
 
     const existing = new Map(role.grants.map((grant) => [grant.permission, grant]));

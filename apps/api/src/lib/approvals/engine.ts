@@ -21,6 +21,7 @@ import { SYSTEM_ACTOR, writeAudit, type AuditDiff } from "../audit.js";
 import { AppError } from "../errors.js";
 import { can, resolvedGrant, type Access } from "../access/rbac.js";
 import { canReachEmployee } from "../access/scope.js";
+import { loadAccess } from "../access/access.js";
 import { notify } from "../notify/notify.js";
 import { getTenantContext, type TenantTransactionClient } from "../tenant-scope.js";
 import { applicableChain, DEPARTMENT_SCOPED_TYPES, noChainError, parseChainSteps } from "./chains.js";
@@ -564,6 +565,14 @@ export const decideApproval = async (
   const onBehalfOf = current.resolvedApproverUserId !== actor.userId ? await delegatedApprover(tx, request, current, actor.userId) : null;
   if (!onBehalfOf && !(await canReachEmployee(tx, actor.access, "approval:act", request.requesterEmployeeId))) {
     throw new AppError(403, "FORBIDDEN", "This request is outside the people you can approve for");
+  }
+  if (request.sourceType === "regularization") {
+    const permissionAccess = onBehalfOf
+      ? await (async () => { const user = await tx.user.findUnique({ where: { id: onBehalfOf }, select: { id: true, employeeId: true } }); return user ? loadAccess(tx, user) : null; })()
+      : actor.access;
+    if (!permissionAccess || !await canReachEmployee(tx, permissionAccess, "attendance:approve", request.requesterEmployeeId)) {
+      throw new AppError(403, "FORBIDDEN", "Attendance approval permission is required for this request");
+    }
   }
   if (decision !== "approve" && !comment?.trim()) {
     throw new AppError(400, "VALIDATION_ERROR", decision === "reject" ? "Say why you are rejecting this request" : "Say what needs to change", "comment");

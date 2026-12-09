@@ -99,10 +99,13 @@ describe("Spec 51 verification — isolated organisations and rules", { timeout:
 
     const refused = await blocked.client.post<ErrorBody>("/api/attendance/punches", { kind: "in", idempotencyKey: randomUUID() });
     expect(refused.status).toBe(403);
-    expect((await blocked.client.get("/api/attendance/me")).status).toBe(403);
+    // Turning web clock-in off never removes the employee's own history: the view is still returned, and says so.
+    const history = await blocked.client.get<{ webPunchEnabled: boolean }>("/api/attendance/me");
+    expect(history.status).toBe(200);
+    expect(history.body.webPunchEnabled).toBe(false);
     // The light check behind navigation gives the same answer per organisation, without evaluating the day.
-    expect((await blocked.client.get("/api/attendance/me/eligibility")).body).toEqual({ available: false, reason: "web_punch_disabled" });
-    expect((await allowed.client.get("/api/attendance/me/eligibility")).body).toEqual({ available: true, reason: null });
+    expect((await blocked.client.get("/api/attendance/me/eligibility")).body).toEqual({ available: true, reason: null, webPunchEnabled: false });
+    expect((await allowed.client.get("/api/attendance/me/eligibility")).body).toEqual({ available: true, reason: null, webPunchEnabled: true });
 
     expect((await allowed.client.post("/api/attendance/punches", { kind: "in", idempotencyKey: randomUUID() })).status).toBe(201);
     expect((await allowed.client.post("/api/attendance/punches", { kind: "break_start", idempotencyKey: randomUUID() })).status).toBe(201);
@@ -185,8 +188,11 @@ describe("Spec 51 verification — isolated organisations and rules", { timeout:
     });
     try {
       expect((await org.client.post("/api/attendance/punches", { kind: "out", idempotencyKey: randomUUID() })).status).toBe(403);
-      // The Deny applies on the next request to every attendance route, the navigation check included (no cached decision).
-      expect((await org.client.get("/api/attendance/me/eligibility")).status).toBe(403);
+      // The Deny applies on the next request, with no cached decision. Clock-in is withdrawn, but the employee's own
+      // history (attendance:read at self scope) is not: it stays readable, and navigation still offers it.
+      expect((await org.client.get("/api/attendance/me/eligibility")).status).toBe(200);
+      expect((await org.client.get("/api/attendance/me")).status).toBe(200);
+      expect((await org.client.get("/api/attendance/me/days?from=2000-01-01&to=2000-01-02")).status).toBe(200);
     } finally {
       await ownerPrisma.$executeRaw`UPDATE "UserPermissionOverride" SET "revokedAt" = now(), "revokedBy" = 'system', "revokeReason" = 'verification', "endReason" = 'revoked' WHERE "userId" = ${org.employee.id} AND "revokedAt" IS NULL`;
     }

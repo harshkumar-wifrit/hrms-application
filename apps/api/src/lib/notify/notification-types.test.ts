@@ -39,7 +39,7 @@ const base: NotificationTypeDefinition = {
 
 describe("NTF-001 the catalogue", () => {
   it("defines NT-01 … NT-06, NT-12 and NT-24, each once", () => {
-    expect(NOTIFICATION_TYPES.map((definition) => definition.type)).toEqual(["NT-21", "NT-21-WITHDRAWN", "NT-01", "NT-02", "NT-03", "NT-04", "NT-05", "NT-06", "NT-12", "NT-24", "NT-19", "NT-19-DUE", "NT-19-OVERDUE", "NT-19-RETURNED", "NT-19-RESCHEDULED", "HOLIDAY-PICK-REVOKED", "USER-PERMISSION-CHANGED", "OWNER-ACTIVITY", "OWNER-SECURITY-ACTIVITY"]);
+    expect(NOTIFICATION_TYPES.map((definition) => definition.type)).toEqual(["NT-07", "NT-09", "NT-08", "NT-21", "NT-21-WITHDRAWN", "NT-01", "NT-02", "NT-03", "NT-04", "NT-05", "NT-06", "NT-12", "NT-24", "NT-19", "NT-19-DUE", "NT-19-OVERDUE", "NT-19-RETURNED", "NT-19-RESCHEDULED", "HOLIDAY-PICK-REVOKED", "USER-PERMISSION-CHANGED", "OWNER-ACTIVITY", "OWNER-SECURITY-ACTIVITY"]);
   });
 
   it.each(NOTIFICATION_TYPES.map((definition) => [definition.type, definition] as const))(
@@ -210,6 +210,10 @@ describe("spec 45: delivery priority", () => {
   it("the approved starting set: security and NT-03 urgent; NT-01/04/24 normal but immediate; NT-02 normal; NT-12 low", () => {
     const rating = Object.fromEntries(NOTIFICATION_TYPES.map((d) => [d.type, `${d.deliveryPriority}${d.immediate ? "+immediate" : ""}`]));
     expect(rating).toEqual({
+      // Spec 53, 54 and 56 types: not in the approved starting set, rated as ordinary in-app notices.
+      "NT-07": "normal",
+      "NT-08": "normal",
+      "NT-09": "normal",
       "NT-01": "normal+immediate",
       "NT-02": "normal",
       "NT-03": "urgent",
@@ -244,6 +248,8 @@ describe("spec 45: delivery priority", () => {
 
   it("the PRD build priority (P0/P1) is untouched", () => {
     expect(Object.fromEntries(NOTIFICATION_TYPES.map((d) => [d.type, d.priority]))).toEqual({
+      // PRD §16: NT-07 and NT-09 are P1; NT-08 is P2 (spec 54).
+      "NT-07": "P1", "NT-08": "P2", "NT-09": "P1",
       "NT-01": "P0", "NT-02": "P0", "NT-03": "P0", "NT-04": "P0", "NT-05": "P0", "NT-06": "P0", "NT-12": "P1", "NT-24": "P1",
       // PRD §16 lists NT-19 as P2; spec 46 builds it with ONB-002 (P1). Deviation awaiting owner sign-off (decision 46-9).
       "NT-19": "P1", "NT-19-DUE": "P1", "NT-19-OVERDUE": "P1", "NT-19-RETURNED": "P1", "NT-19-RESCHEDULED": "P1",

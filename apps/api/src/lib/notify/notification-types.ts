@@ -39,7 +39,8 @@ export type NotificationTypeDefinition = {
    * PRD §16 "Priority" column — the requirement's BUILD priority (P0 = Phase 1 must-have). It is not a delivery rule:
    * quiet hours and the digest read `deliveryPriority` and `immediate` below (spec 45).
    */
-  priority: "P0" | "P1";
+  // PRD §16 build priority. P2 is used by NT-08; NT-19 is P1 by a recorded deviation (decision 46-9).
+  priority: "P0" | "P1" | "P2";
   /**
    * Spec 45: how urgently the EMAIL must go. `urgent` (security, escalations) is never held by quiet hours or digested;
    * `normal` waits for the end of quiet hours unless `immediate`; `low` may also go into the daily digest. Set here,
@@ -133,6 +134,28 @@ const define = (definitions: NotificationTypeDefinition[]): readonly Notificatio
 };
 
 export const NOTIFICATION_TYPES = define([
+  {
+    type: "NT-07", name: "Missing attendance punch", description: "The previous day's attendance needs your attention.",
+    owner: "Attendance (spec 53)", category: "general", channels: ["in_app"], variables: ["attendanceDate"],
+    templates: { in_app: { subject: "Review your attendance", body: "Your attendance for {{attendanceDate}} needs attention. Open the day to request a correction if needed." } },
+    doNotSendWhen: "The day has no missing punch, short hours or unexplained absence, or this employee already received this date's notice.",
+    priority: "P1", deliveryPriority: "normal", immediate: false, sampleData: { attendanceDate: "3 November 2026" },
+  },
+  {
+    type: "NT-09", name: "Attendance lock reminder", description: "A manager has open attendance items before a planned lock.",
+    owner: "Attendance (spec 56)", category: "general", channels: ["in_app", "email"], variables: ["periodEnd", "daysLeft", "openCount"],
+    templates: { in_app: { subject: "Attendance lock in {{daysLeft}} days", body: "The period ending {{periodEnd}} has {{openCount}} attendance items for your review." },
+      email: { subject: "Attendance review before period lock", body: "The period ending {{periodEnd}} has {{openCount}} attendance items for your review. Open the portal to resolve them." } },
+    doNotSendWhen: "The manager has no authorized open items, or already received this period's reminder for the same lead day.",
+    priority: "P1", deliveryPriority: "normal", immediate: false, sampleData: { periodEnd: "30 November 2026", daysLeft: "3", openCount: "4" },
+  },
+  {
+    type: "NT-08", name: "Regularization limit approaching", description: "An employee is close to their attendance request cap.",
+    owner: "Attendance (spec 54)", category: "general", channels: ["in_app"], variables: ["remaining"],
+    templates: { in_app: { subject: "Attendance requests remaining", body: "You have {{remaining}} regularization request left in this attendance period." } },
+    doNotSendWhen: "More than one request remains, the cap is exhausted, or the employee was already notified for this period.",
+    priority: "P2", deliveryPriority: "normal", immediate: false, sampleData: { remaining: "1" },
+  },
   {
     type: "NT-21",
     name: "Resignation submitted",

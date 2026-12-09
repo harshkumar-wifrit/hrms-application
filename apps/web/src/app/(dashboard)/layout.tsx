@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { Role } from "@hrms/shared";
 import { DashboardShell } from "@/components/shell/dashboard-shell";
-import { canUseWebAttendance, getSession } from "@/lib/session";
-import { TENANT_NAV, visibleNavGroups, withoutNavItem } from "@/lib/nav-config";
+import { getSession, webAttendanceEligibility } from "@/lib/session";
+import { TENANT_NAV, hidesMyAttendance, visibleNavGroups, withoutNavItem } from "@/lib/nav-config";
 
 // Each page underneath still runs its own requireTenantSession()/requireAnySession() guard
 // (unchanged from spec 07) so redirects and 403s keep their exact per-page `next=` target.
@@ -17,10 +17,10 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   }
 
   // My Attendance also depends on the attendance policy (web punch), which only the API can answer; ask only when the
-  // session already allows the item.
+  // session already allows the item. A missing policy keeps the item (the page explains it); see `hidesMyAttendance`.
   const visible = visibleNavGroups(TENANT_NAV, session);
   const offered = visible.some((group) => group.items.some((item) => item.id === "my-attendance"));
-  const groups = offered && !(await canUseWebAttendance()) ? withoutNavItem(visible, "my-attendance") : visible;
+  const groups = offered && hidesMyAttendance(await webAttendanceEligibility()) ? withoutNavItem(visible, "my-attendance") : visible;
 
   return (
     <DashboardShell groups={groups} session={session} brand={session.tenant?.name ?? "HRMS"}>

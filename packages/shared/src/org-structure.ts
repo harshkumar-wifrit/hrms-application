@@ -55,9 +55,17 @@ export const branchEditSchema = z.object({
   name: orgUnitName,
   code: optionalText(30, "Code must be 30 characters or fewer"),
   address: optionalText(500, "Address must be 500 characters or fewer"),
+  latitude: z.number().finite().min(-90).max(90).nullable().default(null),
+  longitude: z.number().finite().min(-180).max(180).nullable().default(null),
+  geofenceRadiusMeters: z.number().finite().positive().max(100000).nullable().default(null),
+  maxAccuracyMeters: z.number().finite().positive().max(100000).default(100),
+}).refine((value) => (value.latitude === null) === (value.longitude === null), {
+  path: ["latitude"], message: "Enter both latitude and longitude, or leave both blank",
+}).refine((value) => value.latitude === null || value.geofenceRadiusMeters !== null, {
+  path: ["geofenceRadiusMeters"], message: "Enter a radius for a configured branch location",
 });
 
-export const branchCreateSchema = branchEditSchema.extend({
+export const branchCreateSchema = branchEditSchema.safeExtend({
   legalEntityId: z.string({ message: "Choose a legal entity" }).trim().min(1, "Choose a legal entity"),
 });
 
@@ -88,6 +96,10 @@ export type BranchItem = {
   name: string;
   code: string | null;
   address: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  geofenceRadiusMeters: number | null;
+  maxAccuracyMeters: number;
   status: OrgUnitStatus;
   legalEntity: EmployeeRef;
   employeeCount: number;

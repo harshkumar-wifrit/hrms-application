@@ -30,7 +30,7 @@ export default async function EmployeePage() {
         <p className="text-sm text-muted-foreground">Welcome to your workspace.</p>
       </div>
       {eligibility?.available && session.tenant && session.user.employeeId
-        ? <MyAttendanceCard compact tenantId={session.tenant.id} employeeId={session.user.employeeId} />
+        ? <MyAttendanceCard compact canClockIn={hasPermission(session, "attendance:check-in")} tenantId={session.tenant.id} employeeId={session.user.employeeId} />
         : eligibility?.reason === "policy_not_configured"
           ? <AttendanceNotConfigured />
           : <EmptyState icon={Clock3} title="Your workspace" description="Your available employee services appear here." />}

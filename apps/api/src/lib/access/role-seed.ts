@@ -20,15 +20,24 @@ export const seedRoleTemplates = async (client: SeedClient, tenantId: string): P
   const ids = new Map<RoleTemplateCode, string>();
 
   for (const template of ROLE_TEMPLATES) {
-    const role = await client.roleDefinition.create({
-      data: { tenantId, code: template.code, name: template.name, isSystem: true, requiresMfa: MANDATORY_MFA_ROLE_CODES.includes(template.code) },
-      select: { id: true },
-    });
-    await client.roleGrant.createMany({
-      data: template.grants.map((grant) => ({ tenantId, roleId: role.id, permission: grant.permission, scope: grant.scope })),
-    });
-    ids.set(template.code, role.id);
+    ids.set(template.code, await copyRoleTemplate(client, tenantId, template));
   }
 
   return ids;
+};
+
+/**
+ * Copies ONE template into a tenant and returns the new role's id. The single place a template becomes rows: used by
+ * `seedRoleTemplates` (new tenants, the seed) and by tenant reconciliation for a template the tenant lacks entirely.
+ * Never used to repair an existing role's grants (see modules/tenants/system-defaults.ts).
+ */
+export const copyRoleTemplate = async (client: SeedClient, tenantId: string, template: (typeof ROLE_TEMPLATES)[number]): Promise<string> => {
+  const role = await client.roleDefinition.create({
+    data: { tenantId, code: template.code, name: template.name, isSystem: true, requiresMfa: MANDATORY_MFA_ROLE_CODES.includes(template.code) },
+    select: { id: true },
+  });
+  await client.roleGrant.createMany({
+    data: template.grants.map((grant) => ({ tenantId, roleId: role.id, permission: grant.permission, scope: grant.scope })),
+  });
+  return role.id;
 };

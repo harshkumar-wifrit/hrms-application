@@ -141,6 +141,16 @@ describe("tenantScopeMiddleware", () => {
   it("covers every model listed under TENANT SCOPE in schema.prisma", () => {
     expect([...TENANT_SCOPED_MODELS].sort()).toEqual(
       [
+        // Spec 52-56 attendance tables, each carrying tenantId and row-level security.
+        "PunchLocation",
+        "PunchReview",
+        "LocationAcknowledgement",
+        "AttendanceDayRevision",
+        "AttendanceRegularization",
+        "PostLockAdjustment",
+        "AttendanceLockDay",
+        "AttendanceErrorReport",
+        "AttendanceNoticeClaim",
         "User",
         "Employee",
         "EmployeeGroup",

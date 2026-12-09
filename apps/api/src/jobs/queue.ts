@@ -64,6 +64,18 @@ export const markSucceeded = async (jobId: string, workerId: string): Promise<bo
   return count === 1;
 };
 
+/**
+ * A job that was not run because its company module is suspended (section 14): finished, not failed, not retried. The
+ * reason is kept in `lastError` so the job list shows why it did nothing; nothing else about it is an error.
+ */
+export const markSkipped = async (jobId: string, workerId: string, reason: string): Promise<boolean> => {
+  const { count } = await platformPrisma.job.updateMany({
+    where: heldBy(jobId, workerId),
+    data: { status: "succeeded", lastError: `Skipped: ${reason}`, finishedAt: new Date(), ...released },
+  });
+  return count === 1;
+};
+
 export const markFailed = async (jobId: string, workerId: string, error: string, retryAt: Date): Promise<boolean> => {
   const { count } = await platformPrisma.job.updateMany({
     where: heldBy(jobId, workerId),

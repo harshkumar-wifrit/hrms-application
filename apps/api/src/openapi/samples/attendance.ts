@@ -4,6 +4,7 @@
 import type { ResponseSample } from "../response-samples.js";
 import { apiError } from "./errors.js";
 import { cuid, TODAY } from "./world.js";
+import { ATTENDANCE_RECORD_SAMPLES } from "./attendance-records.js";
 
 // `result` is the Spec 50 evaluation so far: an in-only day reads as a missing check-out until the employee clocks out.
 // `live` is what the employee sees while the shift is in progress.
@@ -58,13 +59,13 @@ const today = {
   live,
 };
 
-export const ATTENDANCE_SAMPLES: Record<string, Record<string, ResponseSample>> = {
+const ATTENDANCE_BASE_SAMPLES: Record<string, Record<string, ResponseSample>> = {
   "attendance.me": {
     "200": { example: today },
     "403": { example: apiError("FORBIDDEN", "Web attendance is disabled by your attendance policy") },
   },
   "attendance.eligibility": {
-    "200": { example: { available: true, reason: null } },
+    "200": { example: { available: true, reason: null, webPunchEnabled: true } },
     "403": { example: apiError("FORBIDDEN", "A linked employee record is required") },
   },
   "attendance.punch": {
@@ -75,3 +76,5 @@ export const ATTENDANCE_SAMPLES: Record<string, Record<string, ResponseSample>> 
     "429": { example: apiError("TOO_MANY_REQUESTS", "Too many attendance requests. Please try again shortly.") },
   },
 };
+
+export const ATTENDANCE_SAMPLES: Record<string, Record<string, ResponseSample>> = { ...ATTENDANCE_BASE_SAMPLES, ...ATTENDANCE_RECORD_SAMPLES };
