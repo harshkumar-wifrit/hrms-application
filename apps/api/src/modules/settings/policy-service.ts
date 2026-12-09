@@ -35,7 +35,7 @@ import { writeAudit, type AuditDiff } from "../../lib/audit.js";
 import { addDaysToIso, daysBetweenIso, dateOfIso, isoDateOf, todayInTimeZone } from "../../lib/dates.js";
 import { AppError } from "../../lib/errors.js";
 import { diffConfig, formatDay, lockedPeriodMessage } from "../../lib/policy/diff.js";
-import { findLockBlockingChange } from "../../lib/policy/period-lock.js";
+import { findLockBlockingChange, holdAttendanceEntityLocks } from "../../lib/policy/period-lock.js";
 import {
   getPolicyType,
   listPolicyTypes,
@@ -52,6 +52,7 @@ import { attendanceCyclePreview } from "./attendance-cycle-preview.js";
 import { runPolicyPublishedHooks } from "../../lib/policy/publish-hooks.js";
 // Registers the holidays module's publish hook for `optional_holiday_eligibility` (spec 48) wherever policies are published.
 import "../holidays/eligibility.js";
+import "../attendance/policy-publish.js";
 import { tenantPrisma, tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { displayName } from "./user-service.js";
 
@@ -544,9 +545,11 @@ export const discardDraft = async (id: string, ctx: PolicyContext): Promise<void
  * otherwise both read the same "latest" version and race to close it; of different scopes they do not interact, so
  * they stay concurrent (a SERIALIZABLE transaction would make unrelated scopes of one tenant abort each other).
  */
-const lockScope = async (tx: Pick<TenantTransactionClient, "$executeRaw">, tenantId: string, type: string, scope: ScopeRef): Promise<void> => {
+const lockScope = async (tx: TenantTransactionClient, tenantId: string, type: string, scope: ScopeRef): Promise<void> => {
   const key = `policy:${tenantId}:${type}:${scopeKey(scope.scopeType, scope.scopeId)}`;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+  const entityId = await lockEntityOf(tx, scope);
+  await holdAttendanceEntityLocks(tx, tenantId, entityId ? [entityId] : null);
 };
 
 /** Ends the open published version at an effective date so less-specific policy may apply afterwards. */

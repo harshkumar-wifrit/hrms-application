@@ -49,6 +49,7 @@ export const attendanceRulesFor = async (
     config,
     policyName: config.policyName,
     version: policy.version,
+    versionId: policy.versionId,
     scope: await scopeName(db, policy),
   };
 };

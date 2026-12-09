@@ -29,6 +29,7 @@ import { essJoiningRouter, onboardingRouter, tasksRouter } from "./modules/onboa
 import { settingsRouter } from "./modules/settings/routes.js";
 import { tenantsRouter } from "./modules/tenants/routes.js";
 import { attendanceRouter } from "./modules/attendance/routes.js";
+import { registerRegularizationSource } from "./modules/attendance/regularization-service.js";
 
 // The single list of mounted routers. createApp() iterates it, and the integration suite walks it to
 // generate its route-isolation cases, so a router added here is picked up by both and cannot drift.
@@ -69,6 +70,7 @@ export const createApp = (): Express => {
   // or decided, and spec 39's chain screen lists the registered ones.
   registerProfileChangeSource();
   registerResignationSource();
+  registerRegularizationSource();
 
   // Whether Super Admin, Payroll Admin and platform admins are held to a second factor (spec 32). Production cannot turn it off.
   mfaPolicy.enforceRequired = env.MFA_ENFORCEMENT === "on";

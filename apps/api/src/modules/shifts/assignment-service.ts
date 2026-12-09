@@ -9,7 +9,7 @@ import { writeAudit } from "../../lib/audit.js";
 import { canReachEmployee } from "../../lib/access/scope.js";
 import { tenantPrisma, tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { planAssignment, type AssignmentPlan, type ExistingAssignment } from "./assignment-plan.js";
-import { OPEN_END, assertNotLocked, isExclusionViolation, isoOf, tenantToday, type ShiftContext } from "./common.js";
+import { OPEN_END, assertNotLocked, entitiesForEmployeeRange, isExclusionViolation, isoOf, tenantToday, type ShiftContext } from "./common.js";
 import { publishRosterChanged } from "./roster-events.js";
 import { addIsoDays } from "./zoned-time.js";
 
@@ -239,7 +239,7 @@ export const createAssignment = async (ctx: ShiftContext, body: unknown): Promis
     if (!plan.ok) {
       throw new AppError(409, "CONFLICT", plan.conflicts.map((conflict) => conflict.reason).join(" "), "effectiveFrom", { conflicts: plan.conflicts });
     }
-    await assertNotLocked(tx, ctx.tenantId, [employee.legalEntityId], input.effectiveFrom, input.effectiveTo ?? OPEN_END, `Assigning ${target.label}`, "effectiveFrom");
+    await assertNotLocked(tx, ctx.tenantId, await entitiesForEmployeeRange(tx, employee.id, input.effectiveFrom, input.effectiveTo ?? OPEN_END), input.effectiveFrom, input.effectiveTo ?? OPEN_END, `Assigning ${target.label}`, "effectiveFrom");
 
     await applyPlannedAssignment(
       tx,
@@ -282,7 +282,7 @@ export const endAssignment = async (ctx: ShiftContext, id: string, body: unknown
     }
     const newEnd = parsed.data.endDate;
     const nextDay = addIsoDays(newEnd, 1);
-    await assertNotLocked(tx, ctx.tenantId, [row.employee.legalEntityId], nextDay, OPEN_END, "Ending a shift assignment", "endDate");
+    await assertNotLocked(tx, ctx.tenantId, await entitiesForEmployeeRange(tx, row.employeeId, nextDay, OPEN_END), nextDay, OPEN_END, "Ending a shift assignment", "endDate");
     await tx.shiftAssignment.update({ where: { id }, data: { effectiveTo: new Date(`${newEnd}T00:00:00.000Z`) } });
     await writeAudit(tx, {
       tenantId: ctx.tenantId,
@@ -320,7 +320,7 @@ export const cancelAssignment = async (ctx: ShiftContext, id: string): Promise<A
     if (start <= today) {
       throw new AppError(409, "CONFLICT", "This assignment has started. End it instead of cancelling it.", "id");
     }
-    await assertNotLocked(tx, ctx.tenantId, [row.employee.legalEntityId], start, OPEN_END, "Cancelling a shift assignment");
+    await assertNotLocked(tx, ctx.tenantId, await entitiesForEmployeeRange(tx, row.employeeId, start, OPEN_END), start, OPEN_END, "Cancelling a shift assignment");
     await tx.shiftAssignment.delete({ where: { id } });
     await writeAudit(tx, {
       tenantId: ctx.tenantId,

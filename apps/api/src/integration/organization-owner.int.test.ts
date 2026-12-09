@@ -142,7 +142,9 @@ describe("OWN-1 organization owner", () => {
         "Monthly Attendance Cycle",
         "Standard Attendance Policy",
       ]);
-      expect(await ownerPrisma.auditLog.count({ where: { tenantId, action: "policy.draft_create", recordType: "PolicyVersion" } })).toBe(2);
+      // Section 10/11 (tenant consistency): the regularization starter draft joins the two attendance drafts, unpublished.
+      expect(await ownerPrisma.policyVersion.findMany({ where: { tenantId, policyType: "regularization" }, select: { status: true } })).toEqual([{ status: "draft" }]);
+      expect(await ownerPrisma.auditLog.count({ where: { tenantId, action: "policy.draft_create", recordType: "PolicyVersion" } })).toBe(3);
       const audit = await ownerPrisma.auditLog.findFirstOrThrow({ where: { action: "tenant.create", recordId: tenantId } });
       expect(audit.diff).toMatchObject({ ownerUserId: { from: null, to: login.id } });
       // The invitation went out (the invite link row exists for the owner).

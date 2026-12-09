@@ -33,9 +33,24 @@ const COMPLETENESS = "audit-completeness.int.test.ts";
 const ONBOARDING = "onboarding.int.test.ts";
 const ONBOARDING_RESCHEDULE = "onboarding-reschedule.int.test.ts";
 const SHIFT_ROSTER = "shift-roster.int.test.ts";
+const ATTENDANCE_MANAGEMENT = "attendance-management.int.test.ts";
 
 export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
   "POST /api/attendance/punches": exempt("The append-only punch is the immutable attendance event; a separate audit row is unnecessary.", "Spec 51; PRD ATT-001"),
+  // ── Attendance management (specs 52-56) ──
+  "POST /api/attendance/me/location-notice/acknowledge": exempt("Inserts the employee's own consent row (LocationAcknowledgement: employee, notice version, time), which is itself the consent record; it changes no setting and no attendance value.", "Spec 52 location consent"),
+  "PATCH /api/attendance/location-settings": audited("attendance/location-service", "attendance.location-settings.update", "Tenant", ATTENDANCE_MANAGEMENT),
+  "POST /api/attendance/location-notice": audited("attendance/location-service", "attendance.location-notice.publish", "Tenant", ATTENDANCE_MANAGEMENT),
+  "POST /api/attendance/review/:id": audited("attendance/punch-review", "attendance.punch.review", "PunchReview", ATTENDANCE_MANAGEMENT),
+  "POST /api/attendance/process": exempt("Queues a recomputation job only; every day the job changes gets an append-only AttendanceDayRevision carrying the requesting user and reason.", "Spec 53 processing"),
+  "POST /api/attendance/me/regularizations": audited("attendance/regularization-service", "attendance.regularization.submit", "AttendanceRegularization", ATTENDANCE_MANAGEMENT),
+  "POST /api/attendance/me/regularizations/:id/withdraw": audited("lib/approvals/engine", "approval.withdraw", "ApprovalRequest", ATTENDANCE_MANAGEMENT),
+  "POST /api/attendance/me/error-reports": audited("attendance/error-report-service", "attendance.error.report", "AttendanceErrorReport", ATTENDANCE_MANAGEMENT),
+  "PATCH /api/attendance/days/:id": audited("attendance/register-service", "attendance.correct", "AttendanceDay", ATTENDANCE_MANAGEMENT),
+  "POST /api/attendance/days/:id/unpin": audited("attendance/register-service", "attendance.unpin", "AttendanceDay", ATTENDANCE_MANAGEMENT),
+  "POST /api/attendance/lock": audited("attendance/lock-service", "attendance.period.lock", "PeriodLock", ATTENDANCE_MANAGEMENT),
+  "POST /api/attendance/lock/:id/reopen": audited("attendance/lock-service", "attendance.period.reopen", "PeriodLock", ATTENDANCE_MANAGEMENT),
+  "POST /api/attendance/days/:id/override": audited("attendance/lock-service", "attendance.period.override", "AttendanceDay", ATTENDANCE_MANAGEMENT),
   // ── Attendance policy groups (spec 50) ──
   "POST /api/settings/employee-groups": audited("employee-groups/service", "employee_group.created", "EmployeeGroup", "employee-groups.int.test.ts"),
   "PATCH /api/settings/employee-groups/:id": audited("employee-groups/service", "employee_group.updated", "EmployeeGroup", "employee-groups.int.test.ts"),
@@ -245,6 +260,12 @@ export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
 
 /** Where each `service` above lives (relative to apps/api/src), so the test can check it really writes the action. */
 export const AUDIT_SERVICE_FILES: Record<string, string> = {
+  "attendance/location-service": "modules/attendance/location-service.ts",
+  "attendance/punch-review": "modules/attendance/punch-review.ts",
+  "attendance/regularization-service": "modules/attendance/regularization-service.ts",
+  "attendance/error-report-service": "modules/attendance/error-report-service.ts",
+  "attendance/register-service": "modules/attendance/register-service.ts",
+  "attendance/lock-service": "modules/attendance/lock-service.ts",
   "resignations/service": "modules/resignations/service.ts",
   "holidays/calendar-service": "modules/holidays/calendar-service.ts",
   "holidays/holiday-import": "modules/holidays/holiday-import.ts",

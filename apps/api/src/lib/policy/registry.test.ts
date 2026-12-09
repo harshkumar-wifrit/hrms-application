@@ -54,7 +54,7 @@ describe("registerPolicyType (PLT-007: typed, registered in code)", () => {
     // The test types above are registered by this file only; the product's own list is this one (sorted by label).
     expect(getPolicyType(EMPLOYEE_ID_FORMAT)?.label).toBe("Employee ID format");
     expect(listPolicyTypes().filter((type) => !type.type.startsWith("test_")).map((type) => type.type)).toEqual([
-      "attendance_period", "attendance_rules", EMPLOYEE_ID_FORMAT, "notice_period", "optional_holiday_eligibility", "probation_period",
+      "attendance_period", "regularization", "attendance_rules", EMPLOYEE_ID_FORMAT, "notice_period", "optional_holiday_eligibility", "probation_period",
     ]);
   });
 });

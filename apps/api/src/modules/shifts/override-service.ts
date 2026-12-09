@@ -7,7 +7,7 @@ import { AppError } from "../../lib/errors.js";
 import { writeAudit } from "../../lib/audit.js";
 import { tenantPrisma, tenantTransaction } from "../../lib/tenant-scope.js";
 import { assertCanAssign, assertTarget } from "./assignment-service.js";
-import { assertNotLocked, isoOf, tenantToday, type ShiftContext } from "./common.js";
+import { assertNotLocked, entitiesForEmployeeRange, isoOf, tenantToday, type ShiftContext } from "./common.js";
 import { publishRosterChanged } from "./roster-events.js";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -97,7 +97,7 @@ export const createOverride = async (ctx: ShiftContext, body: unknown): Promise<
     if (existing) throw new AppError(409, "CONFLICT", "This day already has a roster change. Edit that one instead.", "date", { overrideId: existing.id });
 
     if (input.shiftId) await assertTarget(tx, { shiftId: input.shiftId, rotationPatternId: null }, input.date);
-    await assertNotLocked(tx, ctx.tenantId, [employee.legalEntityId], input.date, input.date, "A one-day roster change", "date");
+    await assertNotLocked(tx, ctx.tenantId, await entitiesForEmployeeRange(tx, employee.id, input.date, input.date), input.date, input.date, "A one-day roster change", "date");
 
     const created = await tx.rosterOverride.create({
       data: {
@@ -151,7 +151,7 @@ export const updateOverride = async (ctx: ShiftContext, id: string, body: unknow
     await assertCanAssign(tx, ctx, current.employeeId);
     const date = isoOf(current.date) ?? "";
     if (input.shiftId) await assertTarget(tx, { shiftId: input.shiftId, rotationPatternId: null }, date);
-    await assertNotLocked(tx, ctx.tenantId, [current.employee.legalEntityId], date, date, "Changing a one-day roster change", "date");
+    await assertNotLocked(tx, ctx.tenantId, await entitiesForEmployeeRange(tx, current.employeeId, date, date), date, date, "Changing a one-day roster change", "date");
 
     const nextShift = input.off ? null : (input.shiftId ?? null);
     await tx.rosterOverride.update({
@@ -193,7 +193,7 @@ export const deleteOverride = async (ctx: ShiftContext, id: string): Promise<voi
     if (!current) throw notFound();
     await assertCanAssign(tx, ctx, current.employeeId);
     const date = isoOf(current.date) ?? "";
-    await assertNotLocked(tx, ctx.tenantId, [current.employee.legalEntityId], date, date, "Removing a one-day roster change", "date");
+    await assertNotLocked(tx, ctx.tenantId, await entitiesForEmployeeRange(tx, current.employeeId, date, date), date, date, "Removing a one-day roster change", "date");
     await tx.rosterOverride.delete({ where: { id } });
     await writeAudit(tx, {
       tenantId: ctx.tenantId,

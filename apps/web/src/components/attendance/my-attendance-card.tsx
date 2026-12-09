@@ -11,6 +11,7 @@ type Kind = "in" | "out" | "break_start" | "break_end";
 type AttendanceView = {
   date: string; zone: string; shift: { name: string; startAt: string | null; endAt: string | null } | null;
   breakMode: string; webPunchEnabled: boolean; nextAction: Kind; provisional: true;
+  location?: { eligible: boolean; needsAcknowledgement: boolean; notice: { version: number; text: string } | null; retentionDays: number | null };
   result: { status: string; workedMinutes: number; breakMinutes: number; lateMinutes: number; explanation: { primary: string; detail: string[] } };
   punches: { id: string; kind: string; punchedAt: string; reviewFlags: string[] }[];
   live?: LiveAttendance;
@@ -43,7 +44,11 @@ const elapsed = (punches: AttendanceView["punches"], now: Date) => {
   return { workMinutes: Math.floor(work / 60_000), breakMinutes: Math.floor(breaks / 60_000) };
 };
 
-export function MyAttendanceCard({ tenantId, employeeId, compact = false }: { tenantId: string; employeeId: string; compact?: boolean }) {
+/**
+ * Clock-in controls appear only when the person holds attendance:check-in AND the policy allows web punches. Otherwise the
+ * card still shows the person's own attendance: turning web clock-in off never removes history.
+ */
+export function MyAttendanceCard({ tenantId, employeeId, canClockIn, compact = false }: { tenantId: string; employeeId: string; canClockIn: boolean; compact?: boolean }) {
   const key = `attendance-pending:${tenantId}:${employeeId}`;
   const cacheKey = `attendance-view:${tenantId}:${employeeId}`;
   const [view, setView] = useState<AttendanceView | null>(null);
@@ -53,6 +58,7 @@ export function MyAttendanceCard({ tenantId, employeeId, compact = false }: { te
   const [online, setOnline] = useState(true);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState<Date | null>(null);
+  const [noticeAccepted, setNoticeAccepted] = useState(false);
 
   useEffect(() => {
     queueMicrotask(() => setCurrentTime(new Date()));
@@ -128,11 +134,20 @@ export function MyAttendanceCard({ tenantId, employeeId, compact = false }: { te
 
   const punch = async (kind: Kind) => {
     if (!sessionId) { setError("Attendance is not ready. Connect to the internet and try again."); return; }
+    if (view?.location?.eligible && view.location.needsAcknowledgement) { setError("Read and acknowledge the location notice before location can be used. You can still clock in without location if it is unavailable."); }
     const item: Pending = { kind, idempotencyKey: crypto.randomUUID(), capturedAt: new Date().toISOString(), sessionId };
     if (!navigator.onLine) { await changeQueue((items) => [...items, item].sort((a, b) => a.capturedAt.localeCompare(b.capturedAt))); return; }
     setBusy(true); setError(null);
     try {
-      const result = await apiClient<AttendanceView>("/api/attendance/punches", { method: "POST", body: { kind, idempotencyKey: item.idempotencyKey } });
+      let location: { latitude: number; longitude: number; accuracyMeters: number } | undefined;
+      if (view?.location?.eligible && !view.location.needsAcknowledgement) {
+        location = await new Promise((resolve) => {
+          if (!navigator.geolocation) { resolve(undefined); return; }
+          navigator.geolocation.getCurrentPosition(({ coords }) => resolve({ latitude: coords.latitude, longitude: coords.longitude, accuracyMeters: coords.accuracy }),
+            () => resolve(undefined), { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
+        });
+      }
+      const result = await apiClient<AttendanceView>("/api/attendance/punches", { method: "POST", body: { kind, idempotencyKey: item.idempotencyKey, ...(location ? { location } : {}) } });
       setView(result);
       if (!result.live) void refresh();
     } catch (cause) {
@@ -150,6 +165,16 @@ export function MyAttendanceCard({ tenantId, employeeId, compact = false }: { te
   const display = attendanceDisplay(view, pending);
   const duration = currentTime ? elapsed(view.punches, currentTime) : { workMinutes: view.result.workedMinutes, breakMinutes: view.result.breakMinutes };
   return <section className="min-w-0 space-y-4" aria-label="My attendance">
+    {view.location?.eligible && view.location.needsAcknowledgement && view.location.notice && <div className="rounded-xl border border-primary/30 p-4 text-sm" role="region" aria-label="Attendance location privacy notice">
+      <h2 className="font-semibold">Location at clock in and out</h2>
+      <p className="mt-2 whitespace-pre-wrap">{view.location.notice.text}</p>
+      <p className="mt-2">Location is read once when you punch, retained for {view.location.retentionDays} days, and visible to you and authorized HR. It is not tracked continuously. A location exception does not reject your punch.</p>
+      <label className="mt-3 flex items-start gap-2"><input type="checkbox" checked={noticeAccepted} onChange={(event) => setNoticeAccepted(event.target.checked)} />I have read this notice.</label>
+      <Button className="mt-3" disabled={!noticeAccepted || busy} onClick={async () => {
+        try { await apiClient("/api/attendance/me/location-notice/acknowledge", { method: "POST", body: { version: view.location!.notice!.version } }); await refresh(); }
+        catch (cause) { setError(cause instanceof Error ? cause.message : "The notice could not be acknowledged."); }
+      }}>Acknowledge notice</Button>
+    </div>}
     <div className="rounded-xl border bg-card p-5 text-center shadow-sm transition-shadow duration-300 hover:shadow-md sm:p-7">
       {compact && <h2 className="mb-3 text-base font-semibold">Today&apos;s Attendance</h2>}
       <Clock3 className="mx-auto mb-3 size-7 text-primary" aria-hidden="true" />
@@ -157,10 +182,14 @@ export function MyAttendanceCard({ tenantId, employeeId, compact = false }: { te
       <p className="mb-2 text-3xl font-semibold tabular-nums" aria-label="Current company time">{currentTime ? new Intl.DateTimeFormat(undefined, { timeZone: view.zone, hour: "numeric", minute: "2-digit", second: "2-digit" }).format(currentTime) : "--:--:--"}</p>
       <h2 className="text-lg font-semibold">{view.shift?.name ?? "No shift assigned"}</h2>
       <p className="text-sm text-muted-foreground">{formatTime(view.shift?.startAt ?? null, view.zone)} – {formatTime(view.shift?.endAt ?? null, view.zone)}</p>
-      <div className="mt-5 flex flex-wrap justify-center gap-2">
-        <Button disabled={busy || (online && pending.length > 0)} onClick={() => void punch(action)}>{label[action]}</Button>
-        {view.breakMode === "tracked" && action === "out" && <Button variant="outline" disabled={busy || (online && pending.length > 0)} onClick={() => void punch("break_start")}>Start Break</Button>}
-      </div>
+      {canClockIn && view.webPunchEnabled
+        ? <div className="mt-5 flex flex-wrap justify-center gap-2">
+          <Button disabled={busy || (online && pending.length > 0)} onClick={() => void punch(action)}>{label[action]}</Button>
+          {view.breakMode === "tracked" && action === "out" && <Button variant="outline" disabled={busy || (online && pending.length > 0)} onClick={() => void punch("break_start")}>Start Break</Button>}
+        </div>
+        : <p className="mt-5 text-sm text-muted-foreground">{canClockIn
+          ? "Web clock-in is turned off by your attendance policy. Your attendance history is still available."
+          : "Clock-in is not available to your account. Your attendance history is still available."}</p>}
       <div className="mt-5" role="status" aria-live="polite">
         <p className="text-lg font-semibold">{display.activityLabel}</p>
         <p className="mt-1 flex flex-wrap items-center justify-center gap-2">

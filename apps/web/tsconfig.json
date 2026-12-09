@@ -40,7 +40,9 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts",
     ".next-verify/types/**/*.ts",
-    ".next-verify/dev/types/**/*.ts"
+    ".next-verify/dev/types/**/*.ts",
+    ".next-spec51/types/**/*.ts",
+    ".next-spec51/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

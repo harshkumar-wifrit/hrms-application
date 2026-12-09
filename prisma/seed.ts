@@ -5,10 +5,8 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { EmployeeStatus, PrismaClient } from "../apps/api/src/generated/prisma/client.js";
 import { SYSTEM_GRANTOR, seedRoleTemplates } from "../apps/api/src/lib/access/role-seed.js";
 import { PRIMARY_ROLE_TEMPLATE } from "../apps/api/src/lib/access/role-templates.js";
-import { employmentEventsSchedule, projectionOf, recordJoin } from "../apps/api/src/modules/core-hr/employment-join.js";
-import { documentExpirySchedule, seedDocumentTypes } from "../apps/api/src/modules/documents/document-type-defaults.js";
-import { digestSchedule } from "../apps/api/src/modules/notifications/digest-schedule.js";
-import { onboardingTaskScanSchedule } from "../apps/api/src/modules/onboarding/onboarding-schedules.js";
+import { projectionOf, recordJoin } from "../apps/api/src/modules/core-hr/employment-join.js";
+import { applySystemAdditions, planSystemDefaults } from "../apps/api/src/modules/tenants/system-defaults.js";
 
 // The seed crosses tenants (creates the platform admin and the demo tenant), so it runs as `hrms_platform`.
 const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL_PLATFORM });
@@ -213,27 +211,18 @@ async function seedEmploymentHistory(tenantId: string, timezone: string, employe
     });
   }
 
-  const schedule = employmentEventsSchedule(tenantId, timezone);
-  const scheduled = await prisma.jobSchedule.findFirst({ where: { tenantId, type: schedule.type }, select: { id: true } });
-  if (!scheduled) await prisma.jobSchedule.create({ data: schedule });
 }
 
-// Spec 36: the default document types (an existing code is left alone) and the daily expiry scan, once.
-async function seedDocumentStore(tenantId: string, timezone: string) {
-  await seedDocumentTypes(prisma, tenantId);
-  const schedule = documentExpirySchedule(tenantId, timezone);
-  const scheduled = await prisma.jobSchedule.findFirst({ where: { tenantId, type: schedule.type }, select: { id: true } });
-  if (!scheduled) await prisma.jobSchedule.create({ data: schedule });
-
-  // Spec 45: the 15-minute digest tick, once.
-  const digest = digestSchedule(tenantId, timezone);
-  const digestScheduled = await prisma.jobSchedule.findFirst({ where: { tenantId, type: digest.type }, select: { id: true } });
-  if (!digestScheduled) await prisma.jobSchedule.create({ data: digest });
-
-  // Spec 46: the daily onboarding scan, once.
-  const onboarding = onboardingTaskScanSchedule(tenantId, timezone);
-  const onboardingScheduled = await prisma.jobSchedule.findFirst({ where: { tenantId, type: onboarding.type }, select: { id: true } });
-  if (!onboardingScheduled) await prisma.jobSchedule.create({ data: onboarding });
+// Section 10 (tenant consistency): the demo tenant receives the same system infrastructure as a newly created company —
+// every job schedule, the document types, the starter policy drafts and the resignation chain — from the shared
+// definitions (modules/tenants/system-defaults.ts). Only what is missing is added, so a re-run changes nothing. Runs after
+// the seeded admin exists: that admin is the draft author and the audit actor.
+async function seedSystemDefaults(tenantId: string) {
+  const admin = await prisma.user.findFirstOrThrow({ where: { tenantId, role: Role.TenantAdmin }, select: { id: true } });
+  await prisma.$transaction(async (tx) => {
+    const plan = await planSystemDefaults(tx, tenantId);
+    await applySystemAdditions(tx, tenantId, plan.additions, { draftAuthorUserId: admin.id, actorUserId: admin.id, catchUp: false });
+  });
 }
 
 async function seedTenantUsers(tenantId: string, employeeIds: Map<string, string>) {
@@ -381,10 +370,10 @@ async function main() {
   const legalEntity = await seedLegalEntity(tenant.id, tenant.name);
   const employeeIds = await seedEmployees(tenant.id, legalEntity.id, departmentIds, designationIds);
   await seedEmploymentHistory(tenant.id, tenant.timezone, employeeIds);
-  await seedDocumentStore(tenant.id, tenant.timezone);
   await seedTenantUsers(tenant.id, employeeIds);
   await seedRoles(tenant.id);
   await seedOwner(tenant.id);
+  await seedSystemDefaults(tenant.id);
   await seedShift(tenant.id);
 
   console.log("Seed complete.");

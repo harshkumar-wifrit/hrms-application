@@ -17,5 +17,5 @@ export default async function MyAttendancePage() {
     return <div className="mx-auto max-w-3xl space-y-5"><div><h1 className="text-2xl font-semibold">My Attendance</h1></div><AttendanceNotConfigured /></div>;
   }
   if (eligibility?.available !== true) return <div className="py-12"><ForbiddenState variant="role" /></div>;
-  return <div className="mx-auto max-w-3xl space-y-5"><div><h1 className="text-2xl font-semibold">My Attendance</h1><p className="text-sm text-muted-foreground">Your attendance activity and provisional status.</p></div><MyAttendanceCard tenantId={session.tenant!.id} employeeId={session.user.employeeId} /></div>;
+  return <div className="mx-auto max-w-3xl space-y-5"><div><h1 className="text-2xl font-semibold">My Attendance</h1><p className="text-sm text-muted-foreground">Your attendance activity and provisional status.</p></div><MyAttendanceCard canClockIn={hasPermission(session, "attendance:check-in")} tenantId={session.tenant!.id} employeeId={session.user.employeeId} /></div>;
 }

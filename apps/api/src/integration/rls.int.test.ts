@@ -60,6 +60,9 @@ const TENANT_TABLES = [
   "OnboardingTemplate", "OnboardingTemplateVersion", "EmployeeJoining", "JoiningFormItem", "TaskBundle", "Task",
   // Spec 48.
   "HolidayCalendar", "Holiday", "HolidayCalendarAssignment", "EmployeeOptionalHoliday",
+  // Specs 52-56.
+  "PunchLocation", "PunchReview", "LocationAcknowledgement", "AttendanceDayRevision", "AttendanceRegularization",
+  "PostLockAdjustment", "AttendanceLockDay", "AttendanceErrorReport", "AttendanceNoticeClaim",
   // Spec 78.
   "UserPermissionOverride",
   // Spec 49.

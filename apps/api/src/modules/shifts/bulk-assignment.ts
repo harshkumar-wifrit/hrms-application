@@ -17,7 +17,7 @@ import { lockRoleAdministration } from "../../lib/access/role-guards.js";
 import { parseImportCsv } from "../core-hr/import-csv.js";
 import { tenantPrisma, tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { planAssignment, type AssignmentPlan, type ExistingAssignment } from "./assignment-plan.js";
-import { OPEN_END, formatDay, isoOf, tenantToday, type ShiftContext } from "./common.js";
+import { OPEN_END, assertNotLocked, entitiesForEmployeeRange, formatDay, isoOf, tenantToday, type ShiftContext } from "./common.js";
 import { applyPlannedAssignment, existingFor, type PlannedAssignment } from "./assignment-service.js";
 import { scheduleForRange } from "./schedule-loader.js";
 import { publishRosterChanged, ROSTER_EVENT_LIST_LIMIT } from "./roster-events.js";
@@ -433,6 +433,9 @@ const runConfirm = async (
     let everyBranch = false;
     let closed = 0;
     for (const row of applicable) {
+      await assertNotLocked(tx, ctx.tenantId,
+        await entitiesForEmployeeRange(tx, row.employeeId, request.from, request.to ?? OPEN_END),
+        request.from, request.to ?? OPEN_END, "A bulk shift assignment", "from");
       const planned: PlannedAssignment = {
         employeeId: row.employeeId,
         legalEntityId: row.legalEntityId,

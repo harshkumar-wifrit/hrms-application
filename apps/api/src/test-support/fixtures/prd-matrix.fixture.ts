@@ -11,7 +11,7 @@ export const PRD_PHASE1_GRANTS: Partial<Record<Permission, ExpectedScopes>> = {
   "employee:write": { super_admin: "all", organization_admin: "all", hr_admin: "all", hr_executive: "department" },
   "employee:import": { super_admin: "all", organization_admin: "all", hr_admin: "all" },
   "employee:export": { super_admin: "all", organization_admin: "all", hr_admin: "all" },
-  "attendance:read": { super_admin: "all", organization_admin: "all", hr_admin: "all", hr_executive: "department", payroll_admin: "all", department_head: "department", manager: "team", team_lead: "team", employee: "self", auditor: "all" },
+  "attendance:read": { super_admin: "all", organization_admin: "all", hr_admin: "all", hr_executive: "department", department_head: "department", manager: "team", team_lead: "team", employee: "self", auditor: "all" },
   "leave:approve": { super_admin: "all", hr_admin: "all", department_head: "department", manager: "team" },
   "report:view": { super_admin: "all", organization_admin: "all", hr_admin: "all", hr_executive: "department", payroll_admin: "all", finance_executive: "all", department_head: "department", manager: "team", team_lead: "team", auditor: "all" },
   "report:export": { super_admin: "all", organization_admin: "all", hr_admin: "all", payroll_admin: "all", finance_executive: "all", manager: "team", auditor: "all" },
@@ -54,6 +54,13 @@ export const PRD_PHASE1_EXCEPTIONS = {
 export const PRD_PHASE1_PINNED: Partial<Record<Permission, ExpectedScopes>> = {
   "resignation:submit": { super_admin: "self", organization_admin: "self", hr_admin: "self", hr_executive: "self", payroll_admin: "self", finance_executive: "self", department_head: "self", manager: "self", team_lead: "self", recruiter: "self", it_asset_manager: "self", employee: "self" },
   "resignation:manage": { organization_admin: "all", hr_admin: "all", super_admin: "all", hr_executive: "department" },
+  // Spec 52-56 keys (pinned interpretations from the spec text; roles as shipped in role-templates.ts).
+  // Payroll Admin's attendance view is locked-only (spec 56 section 18): the old attendance:read row no longer applies.
+  "attendance:read-locked": { payroll_admin: "all" },
+  "attendance:read-location": { hr_admin: "all", hr_executive: "department" },
+  "attendance:approve": { hr_admin: "all", department_head: "department", manager: "team" },
+  "attendance:lock": { hr_admin: "all" },
+  "attendance:regularize": { super_admin: "self", organization_admin: "self", hr_admin: "self", hr_executive: "self", payroll_admin: "self", finance_executive: "self", department_head: "self", manager: "self", team_lead: "self", recruiter: "self", it_asset_manager: "self", employee: "self" },
   "employee:read-personal": { super_admin: "all", organization_admin: "all", hr_admin: "all", hr_executive: "department", employee: "self", auditor: "masked" },
   "org:manage": { super_admin: "all", organization_admin: "all", hr_admin: "all" },
   "attendance:correct": { super_admin: "all", organization_admin: "all", hr_admin: "all", hr_executive: "department" },

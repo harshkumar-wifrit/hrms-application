@@ -17,7 +17,8 @@ const { tx, prismaMock, writeAuditMock } = vi.hoisted(() => {
   };
 });
 
-vi.mock("../../lib/prisma.js", () => ({ platformPrisma: prismaMock }));
+// The tenant-scope module reads `appPrisma` at load time; this file never queries it.
+vi.mock("../../lib/prisma.js", () => ({ platformPrisma: prismaMock, appPrisma: { $extends: () => ({}) } }));
 vi.mock("../../lib/audit.js", () => ({ writeAudit: writeAuditMock }));
 // createTenant's invite email is not under test here (see service.test.ts); this file reaches only the module services.
 vi.mock("../../lib/auth/auth-transaction.js", () => ({ inAuthTransaction: vi.fn() }));

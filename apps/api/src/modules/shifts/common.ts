@@ -4,9 +4,10 @@
 import type { Access } from "../../lib/access/rbac.js";
 import { AppError } from "../../lib/errors.js";
 import { dateOfIso, todayInTimeZone } from "../../lib/dates.js";
-import { findLockOverlapping, type LockedPeriod } from "../../lib/policy/period-lock.js";
+import { findLockOverlapping, holdAttendanceEntityLocks, type LockedPeriod } from "../../lib/policy/period-lock.js";
 import type { AuditDiff } from "../../lib/audit.js";
 import type { TenantTransactionClient } from "../../lib/tenant-scope.js";
+import { policyScopeFor } from "../employee-groups/service.js";
 
 export type ShiftContext = { tenantId: string; actorUserId: string; access: Access };
 
@@ -15,6 +16,14 @@ export const OPEN_END = "9999-12-31";
 
 /** Lowest date a shift or schedule may start from (a sanity bound, not a business rule). */
 export const EARLIEST_DATE = "2000-01-01";
+
+/** All historical legal entities an employee occupied in an effective-date range. */
+export async function entitiesForEmployeeRange(tx: TenantTransactionClient, employeeId: string, from: string, to: string): Promise<string[]> {
+  const events = await tx.employmentEvent.findMany({ where: { employeeId, effectiveDate: { gt: dateOfIso(from), lte: dateOfIso(to) } },
+    select: { effectiveDate: true } });
+  const dates = [...new Set([from, ...events.map((event) => event.effectiveDate.toISOString().slice(0, 10))])];
+  return [...new Set(await Promise.all(dates.map(async (date) => (await policyScopeFor(employeeId, date, tx)).entityId)))];
+}
 
 export const isoOf = (value: Date | null | undefined): string | null => (value ? value.toISOString().slice(0, 10) : null);
 
@@ -48,7 +57,7 @@ export const createdDiff = (values: Record<string, unknown>): AuditDiff =>
  * (null = every entity), naming the period. Used with `from`..`to` = the dates the change reaches.
  */
 export const assertNotLocked = async (
-  db: Pick<TenantTransactionClient, "periodLock">,
+  db: Pick<TenantTransactionClient, "periodLock" | "$queryRaw">,
   tenantId: string,
   entityIds: readonly string[] | null,
   from: string,
@@ -57,6 +66,7 @@ export const assertNotLocked = async (
   field?: string,
 ): Promise<void> => {
   if (entityIds !== null && entityIds.length === 0) return;
+  await holdAttendanceEntityLocks(db, tenantId, entityIds);
   const lock: LockedPeriod | null = await findLockOverlapping(tenantId, entityIds, from, to, db);
   if (!lock) return;
   // An open-ended change (a new version or default) reads "on or after <date>", never "… – 31 Dec 9999".

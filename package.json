@@ -19,7 +19,8 @@
     "db:studio": "prisma studio",
     "db:seed": "prisma db seed",
     "db:provision-roles": "tsx prisma/provision-roles.ts",
-    "db:local": "tsx apps/api/src/dev-support/db-local.ts"
+    "db:local": "tsx apps/api/src/dev-support/db-local.ts",
+    "tenants:reconcile": "tsx apps/api/src/scripts/reconcile-tenant.ts"
   },
   "devDependencies": {
     "concurrently": "9.2.5",

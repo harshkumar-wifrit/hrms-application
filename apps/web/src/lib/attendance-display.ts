@@ -65,3 +65,18 @@ export function attendanceDisplay(
     pendingSync: false,
   };
 }
+
+// Employee attendance history (/ess/attendance): a date with no processed day.
+export type CalendarContext = { today: string; timezone: string; joinedOn: string | null };
+export type Provisional = { date: string; live?: { activityLabel: string; stateLabel: string } };
+/** The label of a date with no processed day: never a claimed status, only why there is none yet. */
+export const unprocessedLabel = (onDate: string, calendar: CalendarContext | null, provisional: Provisional | null): string => {
+  if (!calendar) return "Not processed";
+  if (calendar.joinedOn && onDate < calendar.joinedOn) return "Before joining";
+  if (onDate > calendar.today) return "Upcoming";
+  if (onDate === calendar.today || provisional?.date === onDate) {
+    const live = provisional?.date === onDate ? provisional.live : undefined;
+    return live ? `Today · ${live.stateLabel || live.activityLabel} (provisional)` : "Today · provisional";
+  }
+  return "Not processed yet";
+};

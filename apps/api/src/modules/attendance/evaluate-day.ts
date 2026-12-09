@@ -21,7 +21,8 @@ export type DayFlag =
   | "worked_on_weekly_off"
   | "leave_on_non_working_day"
   | "partial_leave"
-  | "hr_corrected";
+  | "hr_corrected"
+  | "regularization_approved";
 
 export type AttendancePunch = {
   id?: string;
@@ -56,6 +57,7 @@ export type AttendanceHoliday = { kind: "holiday" | "optional_picked" | "none"; 
 export type ApprovedLeave = { approved: boolean; fraction: 0.5 | 1; name?: string | null } | null;
 export type ApprovedRegularization = {
   approved: boolean;
+  source?: "hr" | "employee";
   reason?: string | null;
   punches?: AttendancePunch[];
   statusOverride?: DayStatus;
@@ -68,6 +70,7 @@ export type AttendanceRulesForDay = {
   config: AttendanceRules;
   policyName: string;
   version: number | null;
+  versionId?: string | null;
   scope: string;
 };
 
@@ -254,7 +257,7 @@ export const evaluateDay = (input: EvaluateDayInput): EvaluateDayResult => {
   let unpaidBreakMinutes = 0;
 
   if (correction) {
-    pushFlag(flags, "hr_corrected");
+    pushFlag(flags, regularization.source === "employee" ? "regularization_approved" : "hr_corrected");
     if (regularization.firstInAt !== undefined) firstInAt = regularization.firstInAt;
     if (regularization.lastOutAt !== undefined) lastOutAt = regularization.lastOutAt;
     if (regularization.workedMinutesOverride !== undefined) workedMinutes = Math.max(0, Math.round(regularization.workedMinutesOverride));

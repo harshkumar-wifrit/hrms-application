@@ -12,16 +12,18 @@ const keysOfClass = (cls: string) => PERMISSION_KEYS.filter((key) => policy[key]
 describe("RBAC-OVR-1 / D-78-1 the eligibility policy", () => {
   it("classifies every one of the permission keys, and nothing else", () => {
     expect(Object.keys(policy).sort()).toEqual([...PERMISSION_KEYS].sort());
-    expect(PERMISSION_KEYS).toHaveLength(47);
+    expect(PERMISSION_KEYS).toHaveLength(52);
   });
 
   // Spec 49 added `roster:assign` (A, like attendance:correct) and `shift:manage` (B, like holiday:manage); see decisions D-49.
-  it("matches the approved matrix: A 15 · B 11 · C 2 · D 10 · E 9", () => {
+  // Spec 52-56 added five attendance keys, classified in code but not yet approved: approval is protected (D); locked
+  // reads, lock and location are deny-only (B); regularization is Allow and Deny (A). See decisions-made.md.
+  it("matches the approved matrix plus the proposed Spec 52-56 keys: A 16 · B 14 · C 2 · D 11 · E 9", () => {
     expect({ A: keysOfClass("A").length, B: keysOfClass("B").length, C: keysOfClass("C").length, D: keysOfClass("D").length, E: keysOfClass("E").length }).toEqual({
-      A: 15,
-      B: 11,
+      A: 16,
+      B: 14,
       C: 2,
-      D: 10,
+      D: 11,
       E: 9,
     });
   });

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { UpdateCompanyInput } from "@hrms/shared";
 
 const { tx, prismaMock, writeAuditMock } = vi.hoisted(() => {
-  const tx = { tenant: { findUnique: vi.fn(), update: vi.fn() }, legalEntity: { count: vi.fn() } };
+  const tx = { tenant: { findUnique: vi.fn(), update: vi.fn() }, legalEntity: { count: vi.fn() }, jobSchedule: { updateMany: vi.fn() } };
   return {
     tx,
     prismaMock: {
@@ -102,7 +102,35 @@ describe("updateCompany", () => {
     tx.tenant.update.mockReset();
     tx.legalEntity.count.mockReset();
     tx.legalEntity.count.mockResolvedValue(2);
+    tx.jobSchedule.updateMany.mockReset();
+    tx.jobSchedule.updateMany.mockResolvedValue({ count: 0 });
     writeAuditMock.mockReset();
+  });
+
+  // Section 15: inherited schedules move with the company timezone, in the same transaction. The update is scoped to the
+  // caller's tenant and to schedules still on the old zone, so a schedule given its own zone is never touched.
+  it("moves the schedules that inherited the old company timezone, and only those, with the tenant change", async () => {
+    tx.tenant.findUnique.mockResolvedValue(stored);
+    tx.tenant.update.mockResolvedValue({ ...stored, timezone: "Asia/Dubai" });
+    tx.jobSchedule.updateMany.mockResolvedValue({ count: 11 });
+
+    await updateCompany(input({ timezone: "Asia/Dubai" }), ctx);
+
+    expect(tx.jobSchedule.updateMany).toHaveBeenCalledWith({
+      where: { tenantId: "tenant-a", timezone: stored.timezone },
+      data: { timezone: "Asia/Dubai" },
+    });
+    const diff = writeAuditMock.mock.calls[0]?.[1].diff as Record<string, { to: unknown }>;
+    expect(diff.jobScheduleTimezones?.to).toBe("Asia/Dubai (11 schedules)");
+  });
+
+  it("does not touch schedules when the timezone is unchanged", async () => {
+    tx.tenant.findUnique.mockResolvedValue(stored);
+    tx.tenant.update.mockResolvedValue({ ...stored, name: "Renamed" });
+
+    await updateCompany(input({ name: "Renamed" }), ctx);
+
+    expect(tx.jobSchedule.updateMany).not.toHaveBeenCalled();
   });
 
   it("updates the row for the session's tenant and writes one company.update audit row with the diff", async () => {
@@ -128,7 +156,10 @@ describe("updateCompany", () => {
       action: "company.update",
       recordType: "Tenant",
       recordId: "tenant-a",
-      diff: { timezone: { from: "Asia/Kolkata", to: "Asia/Dubai" } },
+      diff: {
+        timezone: { from: "Asia/Kolkata", to: "Asia/Dubai" },
+        jobScheduleTimezones: { from: "Asia/Kolkata", to: "Asia/Dubai (0 schedules)" },
+      },
     });
     expect(company.timezone).toBe("Asia/Dubai");
     expect(company.legalEntityCount).toBe(2);

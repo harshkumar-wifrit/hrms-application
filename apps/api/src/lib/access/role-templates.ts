@@ -62,7 +62,7 @@ const grants = (map: GrantMap): TemplateGrant[] =>
   (Object.entries(map) as [Permission, Scope][]).map(([permission, scope]) => ({ permission, scope }));
 
 // Every employee clocks in and applies for leave for themselves, whatever else their role gives them.
-const SELF_SERVICE: GrantMap = { "attendance:check-in": "self", "leave:apply": "self", "resignation:submit": "self" };
+const SELF_SERVICE: GrantMap = { "attendance:check-in": "self", "attendance:regularize": "self", "leave:apply": "self", "resignation:submit": "self" };
 
 export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
   {
@@ -147,6 +147,9 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "employee:export": "all",
       "org:manage": "all",
       "attendance:read": "all",
+      "attendance:read-location": "all",
+      "attendance:approve": "all",
+      "attendance:lock": "all",
       "attendance:correct": "all",
       ...SELF_SERVICE,
       "leave:approve": "all",
@@ -186,6 +189,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "employee:read-personal": "department",
       "employee:write": "department",
       "attendance:read": "department",
+      "attendance:read-location": "department",
       "attendance:correct": "department",
       ...SELF_SERVICE,
       "report:view": "department",
@@ -208,7 +212,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
     grants: grants({
       "payroll:prepare": "all",
       "employee:read": "all",
-      "attendance:read": "all",
+      "attendance:read-locked": "all",
       ...SELF_SERVICE,
       "report:view": "all",
       "report:export": "all",
@@ -236,6 +240,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
     grants: grants({
       "employee:read": "department",
       "attendance:read": "department",
+      "attendance:approve": "department",
       ...SELF_SERVICE,
       "leave:approve": "department",
       "report:view": "department",
@@ -249,6 +254,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
     grants: grants({
       "employee:read": "team",
       "attendance:read": "team",
+      "attendance:approve": "team",
       ...SELF_SERVICE,
       "leave:approve": "team",
       "report:view": "team",

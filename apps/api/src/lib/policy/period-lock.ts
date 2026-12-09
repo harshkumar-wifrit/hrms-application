@@ -1,9 +1,9 @@
 // Closed periods are immutable (spec 33, PLT-007): once attendance or payroll for a period is locked, no policy
 // change may take effect inside it or reach back over it. Attendance (Phase 2) and payroll (Phase 3) write
 // `PeriodLock` rows; this is the shared reader, so every feature asks the same question the same way.
-import type { Prisma } from "../../generated/prisma/client.js";
+import { Prisma } from "../../generated/prisma/client.js";
 import { dateOfIso, isoDateOf } from "../dates.js";
-import { tenantPrisma } from "../tenant-scope.js";
+import { tenantPrisma, type TenantTransactionClient } from "../tenant-scope.js";
 
 export type PeriodLockKindValue = "attendance" | "payroll";
 
@@ -17,6 +17,20 @@ export type LockedPeriod = {
   periodStart: string;
   periodEnd: string;
 };
+
+/** Serialize an attendance-affecting mutation with creation or reopening of an entity's period lock. */
+export async function holdAttendanceEntityLocks(db: Pick<TenantTransactionClient, "$queryRaw">, tenantId: string,
+  entityIds: readonly string[] | null, mode: "SHARE" | "UPDATE" = "SHARE") {
+  if (entityIds !== null && entityIds.length === 0) return;
+  if (entityIds === null) {
+    if (mode === "UPDATE") await db.$queryRaw`SELECT "id" FROM "LegalEntity" WHERE "tenantId" = ${tenantId} ORDER BY "id" FOR UPDATE`;
+    else await db.$queryRaw`SELECT "id" FROM "LegalEntity" WHERE "tenantId" = ${tenantId} ORDER BY "id" FOR SHARE`;
+  } else {
+    const ids = [...new Set(entityIds)].sort();
+    if (mode === "UPDATE") await db.$queryRaw`SELECT "id" FROM "LegalEntity" WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`;
+    else await db.$queryRaw`SELECT "id" FROM "LegalEntity" WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR SHARE`;
+  }
+}
 
 const toLockedPeriod = (row: Prisma.PeriodLockModel): LockedPeriod => ({
   kind: row.kind,

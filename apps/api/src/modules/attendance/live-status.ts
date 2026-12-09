@@ -94,7 +94,8 @@ export const liveAttendance = (input: LiveAttendanceInput): LiveAttendance => {
   const { result, schedule, now } = input;
   const activity = activityOf(input.punches, input.nextAction);
   const flags = [...new Set(input.punches.flatMap((punch) => punch.reviewFlags))];
-  const review = { required: flags.length > 0, reasons: flags.map((flag) => REVIEW_REASON[flag] ?? "A punch needs HR review.") };
+  // One reason per distinct message: flags without their own wording share the fallback text, which must be listed once.
+  const review = { required: flags.length > 0, reasons: [...new Set(flags.map((flag) => REVIEW_REASON[flag] ?? "A punch needs HR review."))] };
   // The same grace the evaluator applied: the shift's own threshold wins over the policy value.
   const grace = schedule.thresholds?.graceInMinutes ?? input.lateGraceMinutes;
   const base = { activity, activityLabel: ACTIVITY_LABEL[activity], attention: false, review, provisional: true as const };

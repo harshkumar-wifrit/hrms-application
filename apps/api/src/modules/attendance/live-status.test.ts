@@ -122,6 +122,14 @@ describe("liveAttendance", () => {
     ]);
   });
 
+  it("flags that share a fallback message list that reason once, so every reason text is unique", () => {
+    const { view } = live({
+      punches: [{ kind: "in", at: `${DAY}T04:12:00.000Z`, reviewFlags: ["out_of_fence", "location_unavailable"] }],
+      now: `${DAY}T07:10:00.000Z`,
+    });
+    expect(view.review.reasons).toEqual(["A punch needs HR review."]);
+  });
+
   it("a holiday, leave or weekly off speaks for itself, even when the employee works", () => {
     const { view } = live({ punches: [{ kind: "in", at: `${DAY}T04:30:00.000Z` }], now: `${DAY}T06:00:00.000Z`, holiday: { kind: "holiday", name: "Founders' Day" } });
     expect(view).toMatchObject({ activity: "clocked_in", state: "day_result", stateLabel: "Holiday", explanation: "Holiday — Founders' Day.", attention: false });

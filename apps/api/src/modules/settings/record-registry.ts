@@ -430,6 +430,52 @@ registerRecordType({
   ),
 });
 
+// Spec 52-56: attendance records an HR filter can search the audit trail by.
+registerRecordType({
+  type: "AttendanceDay",
+  label: "Attendance day",
+  names: lookup(
+    (ids) => tenantPrisma.attendanceDay.findMany({ where: { id: { in: ids } }, select: { id: true, date: true, employee: { select: { name: true, code: true } } } }),
+    (row) => [row.id, `${row.employee.name} (${row.employee.code}) · ${row.date.toISOString().slice(0, 10)}`],
+  ),
+});
+
+registerRecordType({
+  type: "AttendanceRegularization",
+  label: "Attendance regularization",
+  names: lookup(
+    (ids) => tenantPrisma.attendanceRegularization.findMany({ where: { id: { in: ids } }, select: { id: true, kind: true, date: true, employee: { select: { name: true, code: true } } } }),
+    (row) => [row.id, `${row.employee.name} (${row.employee.code}) · ${row.kind} · ${row.date.toISOString().slice(0, 10)}`],
+  ),
+});
+
+registerRecordType({
+  type: "AttendanceErrorReport",
+  label: "Attendance error report",
+  names: lookup(
+    (ids) => tenantPrisma.attendanceErrorReport.findMany({ where: { id: { in: ids } }, select: { id: true, attendanceDay: { select: { date: true } }, employee: { select: { name: true, code: true } } } }),
+    (row) => [row.id, `${row.employee.name} (${row.employee.code}) · ${row.attendanceDay.date.toISOString().slice(0, 10)}`],
+  ),
+});
+
+registerRecordType({
+  type: "PeriodLock",
+  label: "Attendance period lock",
+  names: lookup(
+    (ids) => tenantPrisma.periodLock.findMany({ where: { id: { in: ids } }, select: { id: true, kind: true, periodStart: true, periodEnd: true } }),
+    (row) => [row.id, `${row.kind} period ${row.periodStart.toISOString().slice(0, 10)} to ${row.periodEnd.toISOString().slice(0, 10)}`],
+  ),
+});
+
+registerRecordType({
+  type: "PunchReview",
+  label: "Punch review",
+  names: lookup(
+    (ids) => tenantPrisma.punchReview.findMany({ where: { id: { in: ids } }, select: { id: true, punch: { select: { punchedAt: true } } } }),
+    (row) => [row.id, `Review of punch at ${row.punch.punchedAt.toISOString()}`],
+  ),
+});
+
 // `audit.export` rows record the export's correlation id; there is no row behind it to look up.
 registerRecordType({
   type: "AuditLog",
