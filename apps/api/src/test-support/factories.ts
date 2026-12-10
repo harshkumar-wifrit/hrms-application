@@ -2,7 +2,7 @@
 // database's owner — deliberately outside the tenant scope, so a test can seed tenant B while acting as
 // tenant A. Everything a file creates is tracked so `cleanupCreated()` can remove it afterwards (the
 // global teardown truncate is only the backstop).
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import bcrypt from "bcrypt";
 import { ModuleCode, Role, type Role as RoleType } from "@hrms/shared";
 import type { Prisma } from "../generated/prisma/client.js";
@@ -14,12 +14,14 @@ import { encryptField } from "../lib/field-protection/field-encryption.js";
 import { fieldKeyProvider, hashField } from "../lib/field-protection/field-encryption-provider.js";
 import { projectionOf, recordJoin } from "../modules/core-hr/employment-join.js";
 import { seedDocumentTypes } from "../modules/documents/document-type-defaults.js";
+import { fixtureId } from "./fixture-id.js";
 
 export const ALL_MODULES = Object.values(ModuleCode) as ModuleCode[];
 
 const created = { tenantIds: new Set<string>(), platformUserIds: new Set<string>() };
 
-const rand = (): string => randomBytes(5).toString("hex");
+// Never all digits: a fixture name must not look like an account number to the no-sensitive-data assertions.
+const rand = fixtureId;
 const daysFromNow = (days: number): Date => new Date(Date.now() + days * 24 * 60 * 60 * 1000);
 
 /**

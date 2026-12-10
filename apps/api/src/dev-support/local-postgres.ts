@@ -40,9 +40,24 @@ export const pgCtlPath = async (): Promise<string> => {
   return mod.pg_ctl;
 };
 
+/**
+ * Bounds on a superuser connection, so an unresponsive server fails with an error instead of hanging the caller
+ * forever: `connectionTimeoutMillis` covers connecting, `query_timeout` each query.
+ */
+export const SUPERUSER_CONNECT_TIMEOUT_MS = 10_000;
+export const SUPERUSER_QUERY_TIMEOUT_MS = 30_000;
+
 /** A client to the server's maintenance database as its superuser. */
 export const superuserClient = (server: LocalServer, port = server.port): pg.Client => {
-  const client = new pg.Client({ host: "127.0.0.1", port, user: server.user, password: server.password, database: "postgres" });
+  const client = new pg.Client({
+    host: "127.0.0.1",
+    port,
+    user: server.user,
+    password: server.password,
+    database: "postgres",
+    connectionTimeoutMillis: SUPERUSER_CONNECT_TIMEOUT_MS,
+    query_timeout: SUPERUSER_QUERY_TIMEOUT_MS,
+  });
   client.on("error", () => undefined);
   return client;
 };
