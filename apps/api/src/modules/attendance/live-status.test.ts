@@ -83,7 +83,7 @@ describe("liveAttendance", () => {
       now: `${DAY}T13:06:00.000Z`, config: { breakMode: "none" },
     });
     expect(result.status).toBe("late");
-    expect(view).toMatchObject({ activity: "clocked_out", activityLabel: "Clocked Out", state: "day_result", stateLabel: "Late", explanation: result.explanation.primary, attention: false });
+    expect(view).toMatchObject({ activity: "clocked_out", activityLabel: "Attendance Completed", state: "day_result", stateLabel: "Late", explanation: result.explanation.primary, attention: false });
     const onTime = live({ punches: [{ kind: "in", at: `${DAY}T04:00:00.000Z` }, { kind: "out", at: `${DAY}T13:00:00.000Z` }], now: `${DAY}T13:01:00.000Z`, config: { breakMode: "none" } });
     expect(onTime.view).toMatchObject({ stateLabel: "Present", explanation: "Present — completed 9 hours working time." });
   });

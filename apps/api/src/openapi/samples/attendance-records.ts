@@ -60,7 +60,9 @@ const lockRow = { id: LOCK_ID, legalEntityId: cuid("legal-entity:acme"), periodS
 
 export const ATTENDANCE_RECORD_SAMPLES: Record<string, Record<string, ResponseSample>> = {
   "attendance.daysList": { "200": { example: { items: [{ ...dayRow, employee: { id: cuid("employee:vikram"), code: "EMP-0017", name: "Vikram Desai" } }], ...PAGE } } },
-  "attendance.daysMine": { "200": { example: { items: [dayRow], ...PAGE } } },
+  "attendance.daysMine": { "200": { example: { items: [dayRow], ...PAGE, calendar: { today: TODAY, timezone: "Asia/Kolkata", joinedOn: null },
+    provisional: [{ date: TODAY, state: "in_progress", stateLabel: "In progress", reason: null, firstInAt: null, lastOutAt: null, workedMinutes: null, netMinutes: null,
+      breakMinutes: null, shift: null, punches: [], provisional: true }] } } },
   "attendance.dayDetail": { "200": { example: { dayId: DAY_ID, date: TODAY, status: "late", punches: [punch], review: null, explanation: dayRow.explanation } } },
   "attendance.dayCorrect": { "200": { example: { id: DAY_ID, corrected: true } } },
   "attendance.dayUnpin": { "200": { example: { id: DAY_ID, pinned: false } } },

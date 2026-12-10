@@ -8,3 +8,8 @@ import dotenv from "dotenv";
 // to have already run before it does.
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 dotenv.config({ path: path.join(repoRoot, ".env") });
+// The Neon test branch's URLs (`npm run test:integration:neon`, fix 02) live in their own git-ignored file, read only when
+// TEST_DB=neon. dotenv never overrides a variable already set, so a shell export still wins.
+if (process.env.TEST_DB?.trim() === "neon") {
+  dotenv.config({ path: path.join(repoRoot, ".env.neon-test.local") });
+}

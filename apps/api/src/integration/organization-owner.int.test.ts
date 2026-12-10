@@ -399,8 +399,40 @@ describe("OWN-1 organization owner", () => {
       expect(JSON.stringify(latest)).not.toContain(account.slice(-4) + account.slice(0, 4));
     });
 
+    it("a PAN and a UAN added by HR reach the owner as mandatory notices, without the identity numbers", async () => {
+      // Real protected values, in the shapes the assertion below looks for: a PAN, and a 12-digit UAN (an account-like run).
+      const pan = "OWNRP4321Q";
+      const uan = "100987654321";
+      const before = await ownerNotices("OWNER-SECURITY-ACTIVITY");
+      for (const [type, idNumber] of [["pan", pan], ["uan", uan]] as const) {
+        const response = await hrAdmin.client.request("PUT", `${EMP}/${ordinary.id}/statutory-ids/${type}`, { body: { idNumber } });
+        expect(response.status, response.text).toBe(200);
+      }
+      const added = (await ownerNotices("OWNER-SECURITY-ACTIVITY")).slice(before.length);
+      expect(added).toHaveLength(2);
+      for (const notice of added) {
+        expect(notice).toMatchObject({ title: "Employee statutory details updated", category: "security", link: `/core-hr/employees/${ordinary.id}` });
+        // Whole values anywhere in the row; the last four (too short to check against ids) in the text the owner reads.
+        for (const value of [pan, uan]) expect(JSON.stringify(notice)).not.toContain(value);
+        const text = `${notice.title} ${notice.body}`;
+        for (const value of [pan.slice(-4), uan.slice(-4)]) expect(text).not.toContain(value);
+        expect(text).not.toMatch(/\b\d{9,18}\b|\b[A-Z]{5}\d{4}[A-Z]\b/);
+      }
+      // The email is sent from the same row: its job carries only the delivery id, never the notice data.
+      const jobs = await ownerPrisma.job.findMany({ where: { tenantId: t.id, type: "notification.email" }, select: { payload: true } });
+      for (const job of jobs) for (const value of [pan, uan]) expect(JSON.stringify(job.payload)).not.toContain(value);
+    });
+
     it("no notice text carries a bank account or identity number", async () => {
-      // Word-bounded: an account number (9–18 digits) or a PAN; the random markers in test names are mixed letters and digits.
+      // Word-bounded: an account number (9–18 digits) or a PAN. Fixture names cannot trip it by chance: the factory's
+      // random suffixes and tenant markers always contain a letter (test-support/fixture-id.ts), and this file's own are
+      // eight characters. A match here is a real protected value in a notice.
+      // Self-contained: a notice about a protected value is raised here through the real route, so the check never
+      // depends on earlier tests having run (a filtered run of this test alone otherwise finds no notices at all).
+      const before = (await ownerNotices()).length;
+      const response = await hrAdmin.client.request("PUT", `${EMP}/${ordinary.id}/statutory-ids/uan`, { body: { idNumber: "100123456789" } });
+      expect(response.status, response.text).toBe(200);
+      expect((await ownerNotices()).length).toBeGreaterThan(before);
       expect((await ownerNotices()).length).toBeGreaterThan(0);
       for (const notice of await ownerNotices()) expect(`${notice.title} ${notice.body}`).not.toMatch(/\b\d{9,18}\b|\b[A-Z]{5}\d{4}[A-Z]\b/);
     });

@@ -1,22 +1,14 @@
-import { todayInTimeZone } from "../../lib/dates.js";
 import { tenantPrisma, type TenantTransactionClient } from "../../lib/tenant-scope.js";
-import { scheduleFor } from "../shifts/schedule-loader.js";
-import { addIsoDays } from "../shifts/zoned-time.js";
+import { attendanceDateOf } from "./attendance-window.js";
 
-/** Attribute a punch near midnight to the attendance date whose shift window contains it. */
+/**
+ * The attendance workday of a saved punch: the one it recorded when it was accepted (`clientMeta.attendanceDate`), else the
+ * workday whose window holds it (nearest shift start when windows overlap), else its local date. The window is the one the
+ * punch route, My Attendance and the processing use (`attendance-window.ts`). `tenantZone` is kept for existing callers; the
+ * zone of each candidate workday comes from its schedule.
+ */
 export async function attendanceDateForPunch(employeeId: string, punchedAt: Date, tenantZone: string,
-  db: TenantTransactionClient | typeof tenantPrisma = tenantPrisma): Promise<string> {
-  const localDate = todayInTimeZone(tenantZone, punchedAt);
-  const candidates = [addIsoDays(localDate, -1), localDate, addIsoDays(localDate, 1)];
-  let closest: { date: string; distance: number } | null = null;
-  for (const date of candidates) {
-    const schedule = await scheduleFor(employeeId, date, db);
-    if (!schedule.startAt || !schedule.endAt) continue;
-    const start = Date.parse(schedule.startAt), end = Date.parse(schedule.endAt);
-    const at = punchedAt.getTime();
-    if (at < start - 4 * 3600000 || at > end + 6 * 3600000) continue;
-    const distance = Math.abs(at - start);
-    if (!closest || distance < closest.distance) closest = { date, distance };
-  }
-  return closest?.date ?? localDate;
+  db: TenantTransactionClient | typeof tenantPrisma = tenantPrisma, clientMeta?: unknown): Promise<string> {
+  void tenantZone;
+  return attendanceDateOf(employeeId, punchedAt, clientMeta, db);
 }

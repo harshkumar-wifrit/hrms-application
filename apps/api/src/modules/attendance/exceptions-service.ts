@@ -11,7 +11,7 @@ export const exceptionFilterSchema = z.object({ from: z.iso.date(), to: z.iso.da
   branchId: z.string().optional(), departmentId: z.string().optional(), employeeId: z.string().optional(),
   page: z.coerce.number().int().min(1).default(1) });
 type Filter = z.infer<typeof exceptionFilterSchema>;
-const punchFlags = ["out_of_fence", "location_unavailable", "location_imprecise", "offline_sync", "clock_drift"];
+const punchFlags = ["out_of_fence", "location_unavailable", "location_imprecise", "offline_sync", "clock_drift", "auto_clock_out"];
 
 export async function listAttendanceExceptions(access: Access, filter: Filter) {
   if (filter.from > filter.to || dateOfIso(filter.to).getTime() - dateOfIso(filter.from).getTime() > 92 * 86400000)
@@ -75,7 +75,7 @@ export async function listAttendanceExceptions(access: Access, filter: Filter) {
   }
   for (const punch of punches) {
     if (!punch.employeeId || !punch.employee || punch.reviews.length) continue;
-    const onDate = await attendanceDateForPunch(punch.employeeId, punch.punchedAt, tenant?.timezone ?? "UTC");
+    const onDate = await attendanceDateForPunch(punch.employeeId, punch.punchedAt, tenant?.timezone ?? "UTC", undefined, punch.clientMeta);
     if (onDate < filter.from || onDate > filter.to) continue;
     const scope = scopeFor(punch.employeeId, onDate);
     if (!scope || !scopeMatches(scope) || !await canReachHistoricalAttendance(access, "attendance:read", punch.employeeId, onDate, tenantPrisma, scopeFor)) continue;

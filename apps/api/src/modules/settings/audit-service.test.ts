@@ -223,7 +223,7 @@ describe("listSettingsAudit", () => {
 
   it("falls back to the bare record type for a record kind it cannot name", async () => {
     listTenantAuditLogsMock.mockResolvedValue({
-      items: [auditRow({ recordType: "PunchLog", recordId: "pl-1", diff: null })],
+      items: [auditRow({ recordType: "Device", recordId: "dev-1", diff: null })],
       total: 1,
       page: 1,
       pageSize: 25,
@@ -231,7 +231,7 @@ describe("listSettingsAudit", () => {
 
     const { items } = await listSettingsAudit(query(), "tenant-a");
 
-    expect(items[0]?.record).toBe("PunchLog");
+    expect(items[0]?.record).toBe("Device");
     expect(items[0]?.changes).toEqual([]);
   });
 

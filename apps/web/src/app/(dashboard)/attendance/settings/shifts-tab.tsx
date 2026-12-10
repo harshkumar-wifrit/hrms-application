@@ -197,6 +197,8 @@ function DetailsDialog({ shift, onClose }: { shift: ShiftItem; onClose: () => vo
         ["Early departure grace", version.graceOutMinutes],
         ["Minimum half-day hours", version.halfDayMinutes],
         ["Minimum full-day hours", version.fullDayMinutes],
+        ["Early Clock In (before shift start)", version.earlyClockInMinutes ?? null],
+        ["Automatic Clock Out (after shift end)", version.autoClockOutMinutes ?? null],
       ]
     : [];
   const set = rules.filter(([, value]) => value !== null);

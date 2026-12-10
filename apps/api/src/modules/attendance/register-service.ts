@@ -16,6 +16,8 @@ import { scheduleFor } from "../shifts/schedule-loader.js";
 import { zonedInstant } from "../shifts/zoned-time.js";
 import { canReachHistoricalAttendance, historicalScopeResolver } from "./historical-access.js";
 import { resolveAttendanceErrors } from "./error-report-service.js";
+import { attendanceRulesFor } from "./attendance-policy.js";
+import { belongsToDay, windowForDay } from "./attendance-window.js";
 
 const tenantId = () => getTenantContext()?.tenantId ?? "";
 export const attendanceRangeSchema = z.object({ from: z.iso.date(), to: z.iso.date(), employeeId: z.string().optional(),
@@ -178,14 +180,19 @@ export async function attendanceDetail(access: Access, dayId: string) {
   const activeLock = await tenantPrisma.periodLock.findFirst({ where: { kind: "attendance", reopenedAt: null,
     OR: [{ legalEntityId: placement.entityId }, { legalEntityId: null }],
     periodStart: { lte: day.date }, periodEnd: { gte: day.date } }, select: { id: true } });
-  const from = schedule.startAt ? new Date(Date.parse(schedule.startAt) - 4 * 3600000) : new Date(day.date.getTime() - 12 * 3600000);
-  const to = schedule.endAt ? new Date(Date.parse(schedule.endAt) + 6 * 3600000) : new Date(day.date.getTime() + 36 * 3600000);
-  const punches = await tenantPrisma.punchLog.findMany({ where: { employeeId: day.employeeId, punchedAt: { gte: from, lt: to } }, orderBy: { punchedAt: "asc" },
-    include: { location: true, reviews: { orderBy: { reviewedAt: "desc" } } } });
+  // The punches of this workday as the processing attributed them: the workday each punch recorded, else the day's window.
+  const date = day.date.toISOString().slice(0, 10);
+  let rules: Awaited<ReturnType<typeof attendanceRulesFor>>["config"] | null = null;
+  try { rules = (await attendanceRulesFor(day.employeeId, date)).config; } catch (error) { if (!(error instanceof AppError && error.code === "POLICY_NOT_CONFIGURED")) throw error; }
+  const { window } = windowForDay(schedule, rules);
+  const punches = (await tenantPrisma.punchLog.findMany({ where: { employeeId: day.employeeId, punchedAt: { gte: new Date(day.date.getTime() - 2 * 86400000), lt: new Date(day.date.getTime() + 3 * 86400000) } },
+    orderBy: { punchedAt: "asc" }, include: { location: true, reviews: { orderBy: { reviewedAt: "desc" } } } })).filter((row) => belongsToDay(row, window));
   const maySeeLocation = access.employeeId === day.employeeId || (!access.owner && can(access, "attendance:read-location") !== "none" &&
     await canReachHistoricalAttendance(access, "attendance:read-location", day.employeeId, day.date.toISOString().slice(0, 10)));
   return { dayId: day.id, zone: schedule.zone, locked: Boolean(activeLock), punches: punches.map((row) => ({ id: row.id, at: row.punchedAt.toISOString(), direction: row.direction,
     source: row.source, flags: row.reviewFlags, distanceBand: row.distanceBand, reviewed: row.reviews.length > 0,
+    // A system clock-out: the deadline it closed the session at, and when the closure actually ran. Not working time.
+    ...(row.source === "system" ? { automatic: true, closure: { scheduledAt: row.punchedAt.toISOString(), executedAt: row.receivedAt.toISOString() } } : {}),
     ...(maySeeLocation && row.location ? { location: { latitude: row.location.latitude, longitude: row.location.longitude,
       accuracyMeters: row.location.accuracyMeters } } : {}) })) };
 }

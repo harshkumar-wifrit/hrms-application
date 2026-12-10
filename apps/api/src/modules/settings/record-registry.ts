@@ -476,6 +476,16 @@ registerRecordType({
   ),
 });
 
+// The automatic clock-out writes its system punch's id (`attendance.auto_clock_out`).
+registerRecordType({
+  type: "PunchLog",
+  label: "Attendance punch",
+  names: lookup(
+    (ids) => tenantPrisma.punchLog.findMany({ where: { id: { in: ids } }, select: { id: true, punchedAt: true, employee: { select: { name: true, code: true } } } }),
+    (row) => [row.id, `${row.employee ? `${row.employee.name} (${row.employee.code}) · ` : ""}automatic clock out at ${row.punchedAt.toISOString()}`],
+  ),
+});
+
 // `audit.export` rows record the export's correlation id; there is no row behind it to look up.
 registerRecordType({
   type: "AuditLog",

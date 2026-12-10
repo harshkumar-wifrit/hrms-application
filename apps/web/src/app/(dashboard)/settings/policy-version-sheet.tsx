@@ -723,6 +723,12 @@ function CyclePreview({ cycle, effectiveFrom }: { cycle: AttendancePeriodPreview
   );
 }
 
+const isSet = (value: unknown): boolean => value !== null && value !== undefined && value !== "";
+
+/** A compared value as people read it: durations in hours and minutes (30 → "30 min"), everything else as before. */
+const changeText = (policyType: string, field: string, value: unknown): string =>
+  isDurationField(policyType, field) && typeof value === "number" ? minutesText(value) : describeValue(value);
+
 /** A plain-language summary of the rules being published, read from the form values (display only). */
 function RulesSummary({ config, scopeLabel, effectiveFrom }: { config: Record<string, unknown>; scopeLabel: string; effectiveFrom: string }) {
   const weekdays = Array.isArray(config.weeklyOffDays) ? config.weeklyOffDays.map((day) => optionLabel(String(day))).join(", ") : "";
@@ -750,6 +756,10 @@ function RulesSummary({ config, scopeLabel, effectiveFrom }: { config: Record<st
     [
       "Punch settings",
       `Single punch ${config.singlePunchHandling === "half_day" ? "counts as half day" : "counts as absent"} · web punch ${config.webPunchEnabled === true ? "on" : "off"} · location check ${config.geofenceMode === "flag" ? "on" : "off"} · offline limit ${config.maxOfflineHours} h`,
+    ],
+    [
+      "Clock in & clock out",
+      `Clock In opens ${isSet(config.earlyClockInMinutes) ? `${minutesText(config.earlyClockInMinutes)} before shift start` : "any time (not configured)"} · automatic clock out ${isSet(config.autoClockOutMinutes) ? `${minutesText(config.autoClockOutMinutes)} after shift end` : "off (not configured)"}`,
     ],
   ];
   return (
@@ -843,9 +853,9 @@ function PreviewPanel({
               <li key={change.field} className="flex flex-wrap items-center gap-x-3 gap-y-1 p-3">
                 <span className="text-sm font-medium">{labelOfField(schema, change.field)}</span>
                 <span className="flex items-center gap-1.5 text-sm">
-                  <Badge variant="outline">{describeValue(change.from)}</Badge>
+                  <Badge variant="outline">{changeText(policyType, change.field, change.from)}</Badge>
                   <ArrowRight className="size-3.5 text-muted-foreground" aria-hidden />
-                  <Badge variant="secondary">{describeValue(change.to)}</Badge>
+                  <Badge variant="secondary">{changeText(policyType, change.field, change.to)}</Badge>
                 </span>
               </li>
             ))}

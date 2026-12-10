@@ -2,7 +2,7 @@ import { Router, type Request } from "express";
 import { z } from "zod";
 import { AppError } from "../../lib/errors.js";
 import { withTenant } from "../../middleware/with-tenant.js";
-import { myAttendance, myAttendanceEligibility, submitPunch } from "./punch-service.js";
+import { myAttendance, myAttendanceEligibility, provisionalDaysFor, submitPunch } from "./punch-service.js";
 import { acknowledgeLocationNotice, getLocationSettings, locationEligibility, locationSettingsSchema, noticeSchema, publishLocationNotice, updateLocationSettings } from "./location-service.js";
 import { listPunchReviews, markPunchReviewed, punchReviewDetail, reviewFilterSchema } from "./punch-review.js";
 import { resolveVisibleEmployeeIds } from "../../lib/access/scope.js";
@@ -189,8 +189,14 @@ attendanceRouter.get("/me/days", selfReadGuard(async (req, res) => {
   if (!req.tenant!.access.employeeId) throw new AppError(403, "FORBIDDEN", "An employee account is required");
   const input = attendanceRangeSchema.safeParse(req.query);
   if (!input.success) throw new AppError(400, "VALIDATION_ERROR", "Choose attendance dates");
-  const [days, calendar] = await Promise.all([listAttendance(req.tenant!.access, input.data, true), selfCalendarContext(req.tenant!.access.employeeId!)]);
-  res.json({ ...days, calendar });
+  const employeeId = req.tenant!.access.employeeId!;
+  const { from, to } = input.data;
+  const [days, calendar, processed] = await Promise.all([listAttendance(req.tenant!.access, input.data, true), selfCalendarContext(employeeId),
+    tenantPrisma.attendanceDay.findMany({ where: { employeeId, date: { gte: new Date(`${from}T00:00:00Z`), lte: new Date(`${to}T00:00:00Z`) } }, select: { date: true } })]);
+  // Saved punches with no processed day yet (in progress, pending processing, or blocked). A status or flag filter shows processed days only.
+  const filtered = Boolean(input.data.status || input.data.flag);
+  const provisional = filtered ? [] : await provisionalDaysFor(employeeId, from, to, new Set(processed.map((row) => row.date.toISOString().slice(0, 10))));
+  res.json({ ...days, calendar, provisional });
 }));
 attendanceRouter.get("/days/:id", selfReadGuard(async (req, res) => res.json(await attendanceDetail(req.tenant!.access, String(req.params.id)))));
 attendanceRouter.patch("/days/:id", correctionGuard(async (req, res) => {

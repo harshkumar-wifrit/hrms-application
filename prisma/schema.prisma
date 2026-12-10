@@ -76,6 +76,8 @@ enum PunchSource {
   mobile
   device
   import
+  /// Appended by the server itself (the automatic clock-out). Never an employee's own punch.
+  system
 }
 
 enum LeaveStatus {
@@ -1496,6 +1498,10 @@ model ShiftVersion {
   graceOutMinutes       Int?
   halfDayMinutes        Int?
   fullDayMinutes        Int?
+  /// Minutes before the shift start from which Clock In is accepted. Null inherits the attendance rules; 0 = not before the start.
+  earlyClockInMinutes   Int?
+  /// Minutes after the shift end at which an open session is closed automatically. Null inherits; 0 = at the shift end.
+  autoClockOutMinutes   Int?
   changeReason          String?
   createdBy             String
   createdAt             DateTime  @default(now())

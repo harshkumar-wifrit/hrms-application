@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attendanceDisplay, unprocessedLabel, type LiveAttendance } from "./attendance-display";
+import { attendanceDisplay, offlineConflictOutcome, pendingPunchesKey, provisionalDayLabel, readPendingPunches, readUnrecordedPunches, unprocessedLabel, unrecordedPunchesKey, type LiveAttendance, type ProvisionalDay } from "./attendance-display";
 
 const live = (over: Partial<LiveAttendance>): LiveAttendance => ({
   activity: "clocked_in", activityLabel: "Clocked In", state: "on_time", stateLabel: "On Time",
@@ -60,5 +60,77 @@ describe("unprocessedLabel (employee history: dates with no processed day)", () 
   });
   it("falls back to the neutral label until the API has answered", () => {
     expect(unprocessedLabel("2026-12-10", null, null)).toBe("Not processed");
+  });
+});
+
+describe("provisionalDayLabel (saved punches awaiting processing)", () => {
+  const day = (over: Partial<ProvisionalDay>): ProvisionalDay => ({ date: "2026-12-09", state: "pending_processing", stateLabel: "Pending Processing", reason: null,
+    firstInAt: "2026-12-09T03:30:00.000Z", lastOutAt: "2026-12-09T12:30:00.000Z", workedMinutes: 540, netMinutes: 480, breakMinutes: 60,
+    shift: null, punches: [], provisional: true, ...over });
+  it("shows the server's processing state, never an attendance status", () => {
+    expect(provisionalDayLabel(day({}), 0)).toEqual({ label: "Pending Processing", state: "pending_processing", detail: null });
+    expect(provisionalDayLabel(day({ state: "in_progress", stateLabel: "In Progress" }), 0)?.label).toBe("In Progress");
+  });
+  it("a blocked day says why", () => {
+    expect(provisionalDayLabel(day({ state: "processing_blocked", stateLabel: "Processing Blocked", reason: "No published attendance rules policy applies on 2026-12-08." }), 0))
+      .toMatchObject({ label: "Processing Blocked", detail: "No published attendance rules policy applies on 2026-12-08." });
+  });
+  it("queued device punches are Pending Sync and never shown as server-confirmed", () => {
+    expect(provisionalDayLabel(undefined, 2)).toMatchObject({ label: "Pending Sync", state: "pending_sync" });
+    expect(provisionalDayLabel(day({ state: "in_progress", stateLabel: "In Progress" }), 1)).toMatchObject({ label: "In Progress", detail: "1 pending sync" });
+    expect(provisionalDayLabel(undefined, 0)).toBeNull();
+  });
+  it("reads the device queue defensively", () => {
+    expect(readPendingPunches(null)).toEqual([]);
+    expect(readPendingPunches("not json")).toEqual([]);
+    expect(readPendingPunches(JSON.stringify([{ kind: "in", capturedAt: "2026-12-10T03:00:00.000Z" }, { bad: true }]))).toHaveLength(1);
+    expect(pendingPunchesKey("t1", "e1")).toBe("attendance-pending:t1:e1");
+  });
+});
+
+describe("attendance lifecycle timing", () => {
+  it("shows a next-day time with its day, a same-day time as the clock time only", async () => {
+    const { momentLabel } = await import("./attendance-display");
+    const reference = new Date("2026-12-10T12:00:00Z");
+    expect(momentLabel("2026-12-10T18:00:00Z", "UTC", reference)).toMatch(/^6:00\sPM$/);
+    expect(momentLabel("2026-12-11T09:00:00Z", "UTC", reference)).toMatch(/^Fri,? 11 Dec, 9:00\sAM$/);
+  });
+
+  it("Clock In is closed before the early window opens and open from the exact boundary", async () => {
+    const { clockInNotYetOpen } = await import("./attendance-display");
+    const timing = { clockInOpensAt: "2026-12-10T07:00:00Z", autoClockOutAt: null };
+    expect(clockInNotYetOpen(timing, new Date("2026-12-10T06:59:59Z"))).toBe(true);
+    expect(clockInNotYetOpen(timing, new Date("2026-12-10T07:00:00Z"))).toBe(false);
+    expect(clockInNotYetOpen({ clockInOpensAt: null, autoClockOutAt: null }, new Date("2026-12-10T01:00:00Z"))).toBe(false);
+  });
+
+  it("an automatic clock-out reads as a warning, never as a finished day", () => {
+    expect(attendanceDisplay(view(live({ activity: "clocked_out", activityLabel: "Automatically Clocked Out", state: "auto_clock_out", stateLabel: "Pending Review" })), []).tone).toBe("warning");
+  });
+});
+
+describe("offlineConflictOutcome (a refused offline punch)", () => {
+  it("lets go only of a punch whose action is already recorded", () => {
+    expect(offlineConflictOutcome("in", "already_clocked_in")).toBe("duplicate");
+    expect(offlineConflictOutcome("break_start", "already_on_break")).toBe("duplicate");
+    expect(offlineConflictOutcome("in", "attendance_completed")).toBe("completed");
+    expect(offlineConflictOutcome("out", "attendance_completed")).toBe("completed");
+  });
+  it("keeps every punch that may be the only evidence of a real time", () => {
+    for (const reason of ["auto_clocked_out", "clock_out_deadline_passed", "clock_in_closed", "clock_in_not_open", "not_clocked_in", "before_clock_in", "request_key_reused", "something_new", undefined, null, 42]) {
+      expect(offlineConflictOutcome("out", reason)).toBe("keep");
+    }
+    expect(offlineConflictOutcome("in", "auto_clocked_out")).toBe("keep");
+    expect(offlineConflictOutcome("break_end", "not_on_break")).toBe("keep");
+  });
+});
+
+describe("readUnrecordedPunches", () => {
+  it("reads valid entries and ignores malformed storage", () => {
+    const item = { kind: "out", capturedAt: "2026-12-10T18:02:00Z", idempotencyKey: "k1", message: "closed automatically", reason: "auto_clocked_out" };
+    expect(readUnrecordedPunches(JSON.stringify([item, { kind: "teleport" }, null]))).toEqual([item]);
+    expect(readUnrecordedPunches("not json")).toEqual([]);
+    expect(readUnrecordedPunches(null)).toEqual([]);
+    expect(unrecordedPunchesKey("t", "e")).toBe("attendance-unrecorded:t:e");
   });
 });

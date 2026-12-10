@@ -17,6 +17,8 @@ export const MINUTES_PER_DAY = 24 * 60;
 export const MAX_SHIFT_MINUTES = MINUTES_PER_DAY - 1;
 export const MAX_BREAK_MINUTES = 720;
 export const MAX_THRESHOLD_MINUTES = 1440;
+/** Early Clock In and Automatic Clock Out durations: 0 to 24 hours, in minutes. */
+export const MAX_PUNCH_WINDOW_MINUTES = 1440;
 export const MAX_ROTATION_STEPS = 60;
 export const MAX_ROTATION_CYCLE_DAYS = 1000;
 
@@ -58,6 +60,9 @@ export type ShiftVersionFields = {
   graceOutMinutes?: number | null;
   halfDayMinutes?: number | null;
   fullDayMinutes?: number | null;
+  /** Null inherits the attendance rules; 0 is a real value (no early window / closure at the shift end). */
+  earlyClockInMinutes?: number | null;
+  autoClockOutMinutes?: number | null;
 };
 
 /**
@@ -139,6 +144,12 @@ export const shiftVersionIssues = (version: ShiftVersionFields, kind: ShiftKind)
   grace(version.graceInMinutes, "graceInMinutes");
   grace(version.graceOutMinutes, "graceOutMinutes");
 
+  const punchWindow = (value: number | null | undefined, field: string) => {
+    if (value != null && (!Number.isInteger(value) || value < 0 || value > MAX_PUNCH_WINDOW_MINUTES)) add(field, "Enter a duration between 0 and 24 hours");
+  };
+  punchWindow(version.earlyClockInMinutes, "earlyClockInMinutes");
+  punchWindow(version.autoClockOutMinutes, "autoClockOutMinutes");
+
   const threshold = (value: number | null | undefined, field: string) => {
     if (value != null && (!Number.isInteger(value) || value < 1 || value > MAX_THRESHOLD_MINUTES)) {
       add(field, "Enter a number of minutes between 1 and 1440");
@@ -212,6 +223,8 @@ const versionShape = {
   graceOutMinutes: z.number().int().min(0).max(240).nullable().optional(),
   halfDayMinutes: z.number().int().min(1).max(MAX_THRESHOLD_MINUTES).nullable().optional(),
   fullDayMinutes: z.number().int().min(1).max(MAX_THRESHOLD_MINUTES).nullable().optional(),
+  earlyClockInMinutes: z.number().int().min(0).max(MAX_PUNCH_WINDOW_MINUTES).nullable().optional(),
+  autoClockOutMinutes: z.number().int().min(0).max(MAX_PUNCH_WINDOW_MINUTES).nullable().optional(),
   changeReason: z.string().trim().max(300, "Keep the reason under 300 characters").optional(),
 };
 

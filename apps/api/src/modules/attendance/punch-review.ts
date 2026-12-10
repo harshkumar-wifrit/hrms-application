@@ -8,7 +8,7 @@ import { attendanceDateForPunch } from "./punch-date.js";
 import { getTenantContext, tenantPrisma, tenantTransaction } from "../../lib/tenant-scope.js";
 import type { Access } from "../../lib/access/rbac.js";
 
-const FLAGS = ["out_of_fence", "location_unavailable", "location_imprecise", "offline_sync", "clock_drift"] as const;
+const FLAGS = ["out_of_fence", "location_unavailable", "location_imprecise", "offline_sync", "clock_drift", "auto_clock_out"] as const;
 export const reviewFilterSchema = z.object({
   from: z.iso.date().optional(), to: z.iso.date().optional(), employeeId: z.string().optional(),
   branchId: z.string().optional(), departmentId: z.string().optional(), legalEntityId: z.string().optional(),
@@ -36,7 +36,7 @@ export async function listPunchReviews(access: Access, input: z.infer<typeof rev
   const scopeFor = await historicalScopeResolver();
   const placed = await Promise.all(rows.map(async (row) => {
     if (!row.employeeId) return null;
-    const date = await attendanceDateForPunch(row.employeeId, row.punchedAt, tenant?.timezone ?? "UTC");
+    const date = await attendanceDateForPunch(row.employeeId, row.punchedAt, tenant?.timezone ?? "UTC", undefined, row.clientMeta);
     if ((input.from && date < input.from) || (input.to && date > input.to)) return null;
     const scope = scopeFor(row.employeeId, date);
     if (!scope || !await canReachHistoricalAttendance(access, "attendance:approve", row.employeeId, date, tenantPrisma, scopeFor)) return null;
@@ -57,7 +57,7 @@ export async function listPunchReviews(access: Access, input: z.infer<typeof rev
   const departmentNames = new Map(departments.map((entry) => [entry.id, entry.name]));
   const canSeeLocation = !access.owner && can(access, "attendance:read-location") !== "none";
   const items = await Promise.all(pageRows.map(async ({ row, scope }) => {
-    const onDate = await attendanceDateForPunch(row.employeeId!, row.punchedAt, tenant?.timezone ?? "UTC");
+    const onDate = await attendanceDateForPunch(row.employeeId!, row.punchedAt, tenant?.timezone ?? "UTC", undefined, row.clientMeta);
     const locationAllowed = canSeeLocation && row.employeeId && await canReachHistoricalAttendance(access, "attendance:read-location", row.employeeId, onDate, tenantPrisma, scopeFor);
     return {
       id: row.id, employeeId: row.employeeId, employeeName: row.employee?.name ?? "Unmapped punch",
@@ -83,10 +83,10 @@ export async function punchReviewDetail(access: Access, punchId: string) {
 export async function markPunchReviewed(access: Access, punchId: string, note: string, reviewerUserId: string) {
   if (!note.trim()) throw new AppError(400, "VALIDATION_ERROR", "Enter a review note");
   return tenantTransaction(async (tx) => {
-    const punch = await tx.punchLog.findUnique({ where: { id: punchId }, select: { id: true, employeeId: true, punchedAt: true, reviewFlags: true } });
+    const punch = await tx.punchLog.findUnique({ where: { id: punchId }, select: { id: true, employeeId: true, punchedAt: true, reviewFlags: true, clientMeta: true } });
     const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId() }, select: { timezone: true } });
     if (!punch?.employeeId || !await canReachHistoricalAttendance(access, "attendance:approve", punch.employeeId,
-      await attendanceDateForPunch(punch.employeeId, punch.punchedAt, tenant.timezone, tx), tx)) throw new AppError(404, "NOT_FOUND", "Punch not found");
+      await attendanceDateForPunch(punch.employeeId, punch.punchedAt, tenant.timezone, tx, punch.clientMeta), tx)) throw new AppError(404, "NOT_FOUND", "Punch not found");
     if (!punch.reviewFlags.some((flag) => FLAGS.includes(flag as typeof FLAGS[number]))) throw new AppError(409, "CONFLICT", "This punch has no review flag");
     // PunchLog is append-only (no UPDATE privilege, so no row lock on it): serialize reviews on the punch's employee instead,
     // the same lock the other attendance writers take, so two concurrent reviews cannot both create a PunchReview.

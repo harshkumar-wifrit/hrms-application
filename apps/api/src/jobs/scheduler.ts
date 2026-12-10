@@ -69,3 +69,55 @@ export const runSchedulerTick = async (now: Date = new Date()): Promise<Schedule
   }
   return result;
 };
+
+/**
+ * How far back a missed-slot search looks for a due minute. A daily schedule's latest missed slot is always within a day of
+ * now, so two days also covers a schedule whose tenant timezone differs from the worker's.
+ */
+const MISSED_SEARCH_MINUTES = 2 * 24 * 60;
+
+/**
+ * Recovers schedules whose due slot passed while no worker was running (worker down, or restarted after the slot). The
+ * regular tick only fires a slot within `SCHEDULER_LOOKBACK_MINUTES` of it, so a slot that passed earlier is found here: the
+ * newest due minute before that window that is later than `lastRunAt` (or `createdAt` for a schedule never run). One job
+ * is queued for that slot, keyed by it, and `lastRunAt` moves to it in the same locked transaction, so overlapping workers
+ * and repeated checks queue it once. Several missed slots collapse into this one job, which catches up the history itself.
+ * Only the schedule types named in `types` are touched.
+ */
+export const runMissedScheduleRecovery = async (types: readonly string[], now: Date = new Date()): Promise<{ recovered: number; failures: { scheduleId: string; message: string }[] }> => {
+  const schedules = await platformPrisma.jobSchedule.findMany({ where: { enabled: true, type: { in: [...types] } }, select: { id: true } });
+  const result: { recovered: number; failures: { scheduleId: string; message: string }[] } = { recovered: 0, failures: [] };
+  for (const { id } of schedules) {
+    try {
+      if (await recoverIfMissed(id, now, types)) result.recovered += 1;
+    } catch (err) {
+      result.failures.push({ scheduleId: id, message: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return result;
+};
+
+const recoverIfMissed = async (scheduleId: string, now: Date, types: readonly string[]): Promise<boolean> =>
+  platformPrisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "JobSchedule" WHERE "id" = ${scheduleId} AND "enabled" = true FOR UPDATE SKIP LOCKED`;
+    if (locked.length === 0) return false;
+
+    const schedule = await tx.jobSchedule.findUnique({ where: { id: scheduleId } });
+    if (!schedule || !types.includes(schedule.type)) return false;
+
+    const cron = parseCron(schedule.cron);
+    const baseline = (schedule.lastRunAt ?? schedule.createdAt).getTime();
+    // The regular tick owns the last few minutes; anything older that is still unrecorded was missed.
+    const newest = startOfMinute(now).getTime() - SCHEDULER_LOOKBACK_MINUTES * MS_PER_MINUTE;
+    const oldest = Math.max(baseline + MS_PER_MINUTE, newest - (MISSED_SEARCH_MINUTES - 1) * MS_PER_MINUTE);
+    let missed: Date | null = null;
+    for (let minute = newest; minute >= oldest; minute -= MS_PER_MINUTE) {
+      if (cronMatches(cron, new Date(minute), schedule.timezone)) { missed = new Date(minute); break; }
+    }
+    if (!missed) return false;
+
+    await enqueue(tx, { type: schedule.type, payload: {}, tenantId: schedule.tenantId, runAt: now, idempotencyKey: `${schedule.type}:recovery:${minuteKey(missed)}` });
+    await tx.jobSchedule.update({ where: { id: schedule.id }, data: { lastRunAt: missed } });
+    return true;
+  });

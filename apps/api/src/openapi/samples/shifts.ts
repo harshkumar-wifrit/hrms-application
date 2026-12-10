@@ -32,6 +32,8 @@ const versionOf = (seed: string, kind: ShiftKind, effectiveFrom: string, effecti
   graceOutMinutes: null,
   halfDayMinutes: timing.halfDayMinutes,
   fullDayMinutes: null,
+  earlyClockInMinutes: null,
+  autoClockOutMinutes: null,
   changeReason,
   createdBy: HR,
   createdAt: CREATED_AT,
@@ -143,6 +145,7 @@ const schedule = {
   timing: { startTime: "09:00", endTime: "18:00", crossesMidnight: false },
   startAt: "2026-12-02T03:30:00.000Z", endAt: "2026-12-02T12:30:00.000Z", flexible: null, hours: generalV1.hours,
   thresholds: { graceInMinutes: 15, graceOutMinutes: null, halfDayMinutes: 240, fullDayMinutes: null, inheritedFields: ["graceOutMinutes", "fullDayMinutes"] },
+  punchWindow: { earlyClockInMinutes: null, autoClockOutMinutes: null },
   holiday: { date: "2026-12-02", kind: "none", name: null, holidayId: null, calendarId: cuid("holiday-calendar:noida-2026"), calendarSource: "default" },
 };
 

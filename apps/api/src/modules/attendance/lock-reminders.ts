@@ -36,14 +36,14 @@ export async function sendAttendanceLockReminders(now = new Date()) {
       const [punches, requests] = await Promise.all([
         tenantPrisma.punchLog.findMany({ where: {
           punchedAt: { gte: new Date(`${period.start}T00:00:00Z`), lt: new Date(Date.parse(`${period.end}T00:00:00Z`) + 2 * 86400000) },
-          reviewFlags: { hasSome: ["out_of_fence", "location_unavailable", "location_imprecise", "offline_sync", "clock_drift"] } },
-          select: { employeeId: true, punchedAt: true, reviews: { take: 1, select: { id: true } } } }),
+          reviewFlags: { hasSome: ["out_of_fence", "location_unavailable", "location_imprecise", "offline_sync", "clock_drift", "auto_clock_out"] } },
+          select: { employeeId: true, punchedAt: true, clientMeta: true, reviews: { take: 1, select: { id: true } } } }),
         tenantPrisma.attendanceRegularization.findMany({ where: { status: { in: ["pending", "sent_back"] },
           date: { gte: new Date(`${period.start}T00:00:00Z`), lte: new Date(`${period.end}T00:00:00Z`) } }, select: { employeeId: true, date: true } }),
       ]);
       const scopeFor = await historicalScopeResolver();
       const punchItems = await Promise.all(punches.filter((punch) => punch.employeeId && punch.reviews.length === 0).map(async (punch) => ({
-        employeeId: punch.employeeId!, date: await attendanceDateForPunch(punch.employeeId!, punch.punchedAt, tenant.timezone) })));
+        employeeId: punch.employeeId!, date: await attendanceDateForPunch(punch.employeeId!, punch.punchedAt, tenant.timezone, undefined, punch.clientMeta) })));
       const openItems = [
         ...punchItems,
         ...requests.map((request) => ({ employeeId: request.employeeId, date: request.date.toISOString().slice(0, 10) })),

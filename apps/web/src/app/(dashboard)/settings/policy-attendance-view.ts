@@ -22,6 +22,7 @@ export const RULE_SECTIONS: Array<{ title: string; fields: string[] }> = [
   { title: "Weekly Offs", fields: ["weeklyOffMode", "weeklyOffDays", "monthlyOffPatterns"] },
   { title: "Rounding", fields: ["roundingMode", "roundingIntervalMinutes"] },
   { title: "Punch Settings", fields: ["singlePunchHandling", "webPunchEnabled", "geofenceMode", "maxOfflineHours"] },
+  { title: "Clock In & Clock Out", fields: ["earlyClockInMinutes", "autoClockOutMinutes"] },
 ];
 
 export function policyFieldSections(type: string, fields: PolicyField[]): FieldSection[] {
@@ -52,7 +53,8 @@ export function isVisiblePolicyField(type: string, name: string, values: PolicyF
   return true;
 }
 
-export const isDurationField = (type: string, name: string): boolean => type === "attendance_rules" && (name === "fullDayMinutes" || name === "halfDayMinutes");
+const DURATION_FIELDS: readonly string[] = ["fullDayMinutes", "halfDayMinutes", "earlyClockInMinutes", "autoClockOutMinutes"];
+export const isDurationField = (type: string, name: string): boolean => type === "attendance_rules" && DURATION_FIELDS.includes(name);
 
 /** Plain-language labels for stored option values. Unknown values are title-cased, never shown raw. */
 export const optionLabel = (value: string, fieldName?: string): string => {
@@ -84,13 +86,14 @@ export const optionLabel = (value: string, fieldName?: string): string => {
   return value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 };
 
-/** Minutes as hours for display, e.g. 480 → "8 h", 270 → "4 h 30 min". Non-numbers show a dash. */
+/** Minutes as hours for display, e.g. 480 → "8 h", 270 → "4 h 30 min", 30 → "30 min", 0 → "0 min". Non-numbers show a dash. */
 export const minutesText = (total: unknown): string => {
   if (total === "" || total === null || total === undefined) return "—";
   const value = Number(total);
   if (!Number.isFinite(value)) return "—";
   const hours = Math.floor(value / 60);
   const rest = value % 60;
+  if (hours === 0) return `${rest} min`;
   return `${hours} h${rest ? ` ${rest} min` : ""}`;
 };
 

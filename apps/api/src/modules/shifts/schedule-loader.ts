@@ -126,6 +126,8 @@ export const loadScheduleContext = async (
       graceOutMinutes: row.graceOutMinutes,
       halfDayMinutes: row.halfDayMinutes,
       fullDayMinutes: row.fullDayMinutes,
+      earlyClockInMinutes: row.earlyClockInMinutes,
+      autoClockOutMinutes: row.autoClockOutMinutes,
     };
     versionsByShift.set(shiftId, [...(versionsByShift.get(shiftId) ?? []), mapped]);
   }

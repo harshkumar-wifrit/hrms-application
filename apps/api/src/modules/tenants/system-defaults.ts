@@ -28,6 +28,7 @@ import { onboardingTaskScanSchedule } from "../onboarding/onboarding-schedules.j
 import { locationRetentionSchedule } from "../attendance/location-retention.js";
 import { ATTENDANCE_PROCESS_JOB, attendanceProcessSchedule } from "../attendance/processing-job.js";
 import { missingPunchNoticeSchedule } from "../attendance/missing-punch-notice.js";
+import { autoClockOutSchedule } from "../attendance/auto-clock-out.js";
 import { attendanceLockReminderSchedule } from "../attendance/lock-reminders.js";
 
 type ScheduleRow = { type: string; cron: string; timezone: string; enabled: boolean };
@@ -46,6 +47,7 @@ export const systemJobSchedules = (tenantId: string, timezone: string): SystemJo
   attendanceProcessSchedule(tenantId, timezone), // attendance: nightly processing
   missingPunchNoticeSchedule(tenantId, timezone), // attendance: missing-punch notices
   attendanceLockReminderSchedule(tenantId, timezone), // attendance: pre-lock reminders
+  autoClockOutSchedule(tenantId, timezone), // attendance: automatic clock-out of sessions past their deadline
 ];
 
 /**

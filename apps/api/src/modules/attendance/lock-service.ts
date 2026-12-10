@@ -57,8 +57,8 @@ async function checklist(tx: TenantTransactionClient, legalEntityId: string, sta
     tx.leaveRequest.findMany({ where: { status: "pending", fromDate: { lte: date(end) }, toDate: { gte: date(start) } },
       select: { id: true, employeeId: true, fromDate: true, toDate: true } }),
     tx.punchLog.findMany({ where: { punchedAt: { gte: date(start), lt: new Date(date(end).getTime() + 2 * 86400000) },
-      reviewFlags: { hasSome: ["out_of_fence", "location_unavailable", "location_imprecise", "offline_sync", "clock_drift"] } },
-      select: { id: true, employeeId: true, punchedAt: true, reviews: { select: { id: true }, take: 1 } } }),
+      reviewFlags: { hasSome: ["out_of_fence", "location_unavailable", "location_imprecise", "offline_sync", "clock_drift", "auto_clock_out"] } },
+      select: { id: true, employeeId: true, punchedAt: true, clientMeta: true, reviews: { select: { id: true }, take: 1 } } }),
     tx.job.findMany({ where: { type: "attendance.process", status: { in: ["queued", "running", "failed"] } }, select: { payload: true } }),
     tx.tenant.findUnique({ where: { id: id() }, select: { timezone: true } }),
   ]);
@@ -102,7 +102,7 @@ async function checklist(tx: TenantTransactionClient, legalEntityId: string, sta
   }
   for (const punch of flagged) {
     if (!punch.employeeId || punch.reviews.length) continue;
-    const onDate = await attendanceDateForPunch(punch.employeeId, punch.punchedAt, tenant?.timezone ?? "UTC", tx);
+    const onDate = await attendanceDateForPunch(punch.employeeId, punch.punchedAt, tenant?.timezone ?? "UTC", tx, punch.clientMeta);
     if (onDate < start || onDate > end) continue;
     if ((await scopeAt(punch.employeeId, onDate)).entityId === legalEntityId) add("unreviewed_punch", punch.employeeId, onDate, "Manager or HR", punch.id);
   }
