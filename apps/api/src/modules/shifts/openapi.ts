@@ -25,7 +25,10 @@ const version = row({
   id: z.string(), effectiveFrom: day, effectiveTo: day.nullable(), startTime: time, endTime: time, crossesMidnight: z.boolean(),
   scheduledBreakMinutes: int, breakPaid: z.boolean(), breakStart: time.nullable(), breakEnd: time.nullable(), requiredMinutes: int.nullable(),
   coreStart: time.nullable(), coreEnd: time.nullable(), graceInMinutes: int.nullable(), graceOutMinutes: int.nullable(),
-  halfDayMinutes: int.nullable(), fullDayMinutes: int.nullable(), changeReason: z.string().nullable(), createdBy: z.string(), createdAt: isoTimestamp, hours,
+  halfDayMinutes: int.nullable(), fullDayMinutes: int.nullable(),
+  earlyClockInMinutes: int.nullable().meta({ description: "Minutes before the shift start from which Clock In is accepted. Null inherits the attendance rules; 0 = not before the start." }),
+  autoClockOutMinutes: int.nullable().meta({ description: "Minutes after the shift end at which an open session is closed automatically for review. Null inherits; 0 = at the shift end." }),
+  changeReason: z.string().nullable(), createdBy: z.string(), createdAt: isoTimestamp, hours,
 });
 const shiftItem = row({
   id: z.string(), code: z.string(), name: z.string(), kind: z.enum(SHIFT_KINDS), status: z.enum(SHIFT_STATUSES),
@@ -98,6 +101,7 @@ const schedule = row({
   flexible: row({ windowStartAt: isoTimestamp, windowEndAt: isoTimestamp, requiredMinutes: int, coreStartAt: isoTimestamp.nullable(), coreEndAt: isoTimestamp.nullable() }).nullable(),
   hours: hours.nullable(),
   thresholds: row({ graceInMinutes: threshold, graceOutMinutes: threshold, halfDayMinutes: threshold, fullDayMinutes: threshold, inheritedFields: z.array(z.string()) }),
+  punchWindow: row({ earlyClockInMinutes: int.nullable(), autoClockOutMinutes: int.nullable() }),
   holiday: row({ date: day, kind: holidayKind, name: z.string().nullable(), holidayId: z.string().nullable(), calendarId: z.string().nullable(), calendarSource: z.enum(["branch", "default"]).nullable() }).nullable(),
 });
 

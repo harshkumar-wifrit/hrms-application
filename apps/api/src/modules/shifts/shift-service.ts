@@ -31,6 +31,8 @@ export type ShiftVersionView = {
   graceOutMinutes: number | null;
   halfDayMinutes: number | null;
   fullDayMinutes: number | null;
+  earlyClockInMinutes: number | null;
+  autoClockOutMinutes: number | null;
   changeReason: string | null;
   createdBy: string;
   createdAt: string;
@@ -75,6 +77,8 @@ const toView = (row: VersionRecord, kind: ShiftKind): ShiftVersionView => {
     graceOutMinutes: row.graceOutMinutes,
     halfDayMinutes: row.halfDayMinutes,
     fullDayMinutes: row.fullDayMinutes,
+    earlyClockInMinutes: row.earlyClockInMinutes,
+    autoClockOutMinutes: row.autoClockOutMinutes,
     changeReason: row.changeReason,
     createdBy: row.createdBy,
     createdAt: row.createdAt.toISOString(),
@@ -83,7 +87,7 @@ const toView = (row: VersionRecord, kind: ShiftKind): ShiftVersionView => {
 };
 
 /** The timing fields a version is judged on, for the audit diff and the duplicate check. */
-const timingOf = (row: Pick<ShiftVersionView, "startTime" | "endTime" | "scheduledBreakMinutes" | "breakPaid" | "breakStart" | "breakEnd" | "requiredMinutes" | "coreStart" | "coreEnd" | "graceInMinutes" | "graceOutMinutes" | "halfDayMinutes" | "fullDayMinutes">) => ({
+const timingOf = (row: Pick<ShiftVersionView, "startTime" | "endTime" | "scheduledBreakMinutes" | "breakPaid" | "breakStart" | "breakEnd" | "requiredMinutes" | "coreStart" | "coreEnd" | "graceInMinutes" | "graceOutMinutes" | "halfDayMinutes" | "fullDayMinutes" | "earlyClockInMinutes" | "autoClockOutMinutes">) => ({
   startTime: row.startTime,
   endTime: row.endTime,
   scheduledBreakMinutes: row.scheduledBreakMinutes,
@@ -97,6 +101,8 @@ const timingOf = (row: Pick<ShiftVersionView, "startTime" | "endTime" | "schedul
   graceOutMinutes: row.graceOutMinutes,
   halfDayMinutes: row.halfDayMinutes,
   fullDayMinutes: row.fullDayMinutes,
+  earlyClockInMinutes: row.earlyClockInMinutes,
+  autoClockOutMinutes: row.autoClockOutMinutes,
 });
 
 const versionFields = (input: z.infer<typeof shiftVersionSchema>) => ({
@@ -114,6 +120,8 @@ const versionFields = (input: z.infer<typeof shiftVersionSchema>) => ({
   graceOutMinutes: input.graceOutMinutes ?? null,
   halfDayMinutes: input.halfDayMinutes ?? null,
   fullDayMinutes: input.fullDayMinutes ?? null,
+  earlyClockInMinutes: input.earlyClockInMinutes ?? null,
+  autoClockOutMinutes: input.autoClockOutMinutes ?? null,
 });
 
 const assertDay = (value: string, field: string): void => {

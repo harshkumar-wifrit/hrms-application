@@ -8,6 +8,7 @@ import { scheduleFor } from "../shifts/schedule-loader.js";
 import { addIsoDays } from "../shifts/zoned-time.js";
 import { attendanceRulesFor } from "./attendance-policy.js";
 import { evaluateDay, type AttendancePunch } from "./evaluate-day.js";
+import { belongsToDay, windowForDay } from "./attendance-window.js";
 
 export type ProcessReason = "nightly" | "reprocess" | "regularization" | "leave" | "policy_change" | "roster_change" | "holiday_change" | "mapping" | "unpin";
 const id = () => getTenantContext()?.tenantId ?? "";
@@ -39,16 +40,20 @@ export async function processEmployeeDay(employeeId: string, date: string, reaso
     await tx.$queryRaw`SELECT "id" FROM "LegalEntity" WHERE "id" = ${placement.entityId} AND "tenantId" = ${id()} FOR SHARE`;
     await tx.$queryRaw`SELECT "id" FROM "Employee" WHERE "id" = ${employeeId} AND "tenantId" = ${id()} FOR UPDATE`;
     if (await activeAttendanceLock(tx, placement.entityId, date)) return { changed: false, skipped: "locked" as const };
-    const [schedule, rules, raw, approvedRegularization, leave] = await Promise.all([
-      scheduleFor(employeeId, date, tx), attendanceRulesFor(employeeId, date, tx),
-      tx.punchLog.findMany({ where: { employeeId, punchedAt: { gte: new Date(`${addIsoDays(date, -1)}T00:00:00Z`), lt: new Date(`${addIsoDays(date, 2)}T00:00:00Z`) } }, orderBy: { punchedAt: "asc" }, select: { id: true, source: true, direction: true, punchedAt: true } }),
-      tx.attendanceRegularization.findFirst({ where: { employeeId, date: dayDate(date), status: "approved" }, orderBy: { updatedAt: "desc" } }),
-      tx.leaveRequest.findFirst({ where: { employeeId, status: "approved", fromDate: { lte: dayDate(date) }, toDate: { gte: dayDate(date) } } }),
-    ]);
-    if (schedule.endAt && Date.parse(schedule.endAt) + 6 * 3600000 > Date.now()) return { changed: false, skipped: "incomplete_shift" as const };
-    const from = schedule.startAt ? Date.parse(schedule.startAt) - 4 * 3600000 : Date.parse(`${date}T00:00:00Z`) - 12 * 3600000;
-    const to = schedule.endAt ? Date.parse(schedule.endAt) + 6 * 3600000 : from + 48 * 3600000;
-    const punches: AttendancePunch[] = raw.filter((punch) => punch.punchedAt.getTime() >= from && punch.punchedAt.getTime() <= to)
+    // One transaction takes its queries one at a time: the driver rejects overlapping queries on one transaction.
+    const schedule = await scheduleFor(employeeId, date, tx);
+    const rules = await attendanceRulesFor(employeeId, date, tx);
+    const raw = await tx.punchLog.findMany({ where: { employeeId, punchedAt: { gte: new Date(`${addIsoDays(date, -2)}T00:00:00Z`), lt: new Date(`${addIsoDays(date, 3)}T00:00:00Z`) } }, orderBy: { punchedAt: "asc" }, select: { id: true, source: true, direction: true, punchedAt: true, clientMeta: true } });
+    const approvedRegularization = await tx.attendanceRegularization.findFirst({ where: { employeeId, date: dayDate(date), status: "approved" }, orderBy: { updatedAt: "desc" } });
+    const leave = await tx.leaveRequest.findFirst({ where: { employeeId, status: "approved", fromDate: { lte: dayDate(date) }, toDate: { gte: dayDate(date) } } });
+    // The same workday window My Attendance and the punch route use: the day is complete once it no longer accepts punches.
+    const { window } = windowForDay(schedule, rules.config);
+    if (schedule.endAt && window.end > Date.now()) return { changed: false, skipped: "incomplete_shift" as const };
+    const dayPunches = raw.filter((punch) => belongsToDay(punch, window));
+    // A system (automatic) clock-out closes the session but is not working time: the day stays a missing clock-out, flagged
+    // for review, until HR corrects it or a regularization supplies the actual time.
+    const autoClosed = dayPunches.some((punch) => punch.source === "system" && punch.direction === "out");
+    const punches: AttendancePunch[] = dayPunches.filter((punch) => punch.source !== "system")
       .map((punch) => ({ id: punch.id, source: punch.source, direction: punch.direction, at: punch.punchedAt.toISOString() }));
     const amendedPunches = [...punches];
     if (approvedRegularization?.requestedInAt) {
@@ -69,6 +74,10 @@ export async function processEmployeeDay(employeeId: string, date: string, reaso
       punches: amendedPunches, leave: leave ? { approved: true, fraction: Number(leave.days) < 1 ? 0.5 : 1, name: leave.leaveType } : null,
       regularization: approvedRegularization?.kind === "on_duty" ? { approved: true, source: "employee", reason: approvedRegularization.reason,
         statusOverride: "present", workedMinutesOverride: schedule.hours?.scheduledMinutes ?? rules.config.fullDayMinutes } : null, rules });
+    if (autoClosed && !approvedRegularization) {
+      if (!evaluation.flags.includes("auto_clock_out")) evaluation.flags.push("auto_clock_out");
+      evaluation.explanation.detail.push("The session was closed by the automatic clock-out; the actual departure time needs review.");
+    }
     if (approvedRegularization) {
       evaluation.explanation.detail.push(`Approved regularization: ${approvedRegularization.kind.replaceAll("_", " ")}.`);
       // Every applied regularization marks the day (not only on-duty), so registers and filters can tell it apart.

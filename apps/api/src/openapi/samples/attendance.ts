@@ -52,6 +52,9 @@ const today = {
   webPunchEnabled: true,
   breakMode: "fixed",
   nextAction: "out" as const,
+  lifecycle: "clocked_in" as const,
+  timing: { earlyClockInMinutes: 120, autoClockOutMinutes: 240, clockInOpensAt: `${TODAY}T02:00:00.000Z`, autoClockOutAt: `${TODAY}T17:00:00.000Z`, acceptsPunchesUntil: `${TODAY}T17:00:00.000Z` },
+  autoClockOut: null,
   shift: { name: "Morning Shift", startAt: `${TODAY}T04:00:00.000Z`, endAt: `${TODAY}T13:00:00.000Z` },
   policy: { name: "Standard Attendance Policy", version: 3 },
   result: provisionalResult,
@@ -72,7 +75,7 @@ const ATTENDANCE_BASE_SAMPLES: Record<string, Record<string, ResponseSample>> = 
     "201": { example: today },
     "400": { example: apiError("VALIDATION_ERROR", "This attendance punch is older than the allowed 48 hours. Please request attendance regularization.") },
     "403": { example: apiError("FORBIDDEN", "Web attendance is disabled by your attendance policy") },
-    "409": { example: apiError("CONFLICT", "This request key has already been used") },
+    "409": { example: apiError("CONFLICT", "You are already clocked in.") },
     "429": { example: apiError("TOO_MANY_REQUESTS", "Too many attendance requests. Please try again shortly.") },
   },
 };

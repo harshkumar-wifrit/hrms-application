@@ -17,7 +17,8 @@ export const MONTHLY_OFF_PATTERNS = [
   "first_sunday", "second_sunday", "third_sunday", "fourth_sunday", "fifth_sunday",
 ] as const;
 
-const minutes = (label: string, max = 1440) => z.number().int(`${label} must be a whole number of minutes`).min(0).max(max);
+const minutes = (label: string, max = 1440) => z.number().int(`${label} must be a whole number of minutes`).min(0, `${label} cannot be negative`)
+  .max(max, max % 60 === 0 ? `${label} cannot be more than ${max / 60} hours` : `${label} cannot be more than ${max} minutes`);
 
 const scheduleMinutes = (startTime: string, endTime: string, crossesMidnight: boolean): number => {
   const toMinutes = (value: string): number => {
@@ -96,6 +97,11 @@ export const attendanceRulesSchema = z.strictObject({
   webPunchEnabled: z.boolean().meta({ title: "Web Punch" }),
   geofenceMode: z.enum(["off", "flag"]).meta({ title: "Location Check" }),
   maxOfflineHours: z.number().int().min(0).max(720).meta({ title: "Offline Limit", description: "Hours" }),
+  // Attendance lifecycle timing. Optional so versions published before these settings existed still parse; a missing or
+  // empty value means "not configured": Clock In is not restricted before the shift and no automatic clock-out happens.
+  // 0 is a real value (no early window; automatic clock-out exactly at the shift end). A shift may override both.
+  earlyClockInMinutes: minutes("Early Clock In").nullable().optional().meta({ title: "Early Clock In", description: "Before shift start" }),
+  autoClockOutMinutes: minutes("Automatic Clock Out").nullable().optional().meta({ title: "Automatic Clock Out", description: "After shift end" }),
 }).superRefine((value, ctx) => {
   if (value.halfDayMinutes > value.fullDayMinutes) {
     ctx.addIssue({ code: "custom", path: ["halfDayMinutes"], message: "Half-day hours must not exceed full-day hours" });
@@ -141,6 +147,8 @@ export const ATTENDANCE_RULES_DEFAULTS: AttendanceRules = {
   webPunchEnabled: true,
   geofenceMode: "off",
   maxOfflineHours: 48,
+  earlyClockInMinutes: null,
+  autoClockOutMinutes: null,
 };
 
 export const attendancePeriodSchema = z.strictObject({

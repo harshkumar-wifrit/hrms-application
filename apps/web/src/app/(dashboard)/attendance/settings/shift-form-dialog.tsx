@@ -51,7 +51,9 @@ export function ShiftFormDialog({ shift, today, onClose, onSaved }: { shift?: Sh
   const [graceOut, setGraceOut] = useState(base?.graceOutMinutes != null ? String(base.graceOutMinutes) : "");
   const [halfDay, setHalfDay] = useState(base?.halfDayMinutes != null ? String(base.halfDayMinutes) : "");
   const [fullDay, setFullDay] = useState(base?.fullDayMinutes != null ? String(base.fullDayMinutes) : "");
-  const hasAdvanced = [graceIn, graceOut, halfDay, fullDay].some((value) => value !== "");
+  const [earlyIn, setEarlyIn] = useState(base?.earlyClockInMinutes != null ? String(base.earlyClockInMinutes) : "");
+  const [autoOut, setAutoOut] = useState(base?.autoClockOutMinutes != null ? String(base.autoClockOutMinutes) : "");
+  const hasAdvanced = [graceIn, graceOut, halfDay, fullDay, earlyIn, autoOut].some((value) => value !== "");
   const [advancedOpen, setAdvancedOpen] = useState(hasAdvanced);
   const [effectiveFrom, setEffectiveFrom] = useState(today);
   const [reason, setReason] = useState("");
@@ -71,6 +73,8 @@ export function ShiftFormDialog({ shift, today, onClose, onSaved }: { shift?: Sh
     graceOutMinutes: optionalInt(graceOut),
     halfDayMinutes: optionalInt(halfDay),
     fullDayMinutes: optionalInt(fullDay),
+    earlyClockInMinutes: optionalInt(earlyIn),
+    autoClockOutMinutes: optionalInt(autoOut),
   };
   const hours = useMemo(() => {
     if (!/^\d{2}:\d{2}$/.test(startTime) || !/^\d{2}:\d{2}$/.test(endTime) || startTime === endTime) return null;
@@ -180,6 +184,8 @@ export function ShiftFormDialog({ shift, today, onClose, onSaved }: { shift?: Sh
                   <DurationField id="shift-grace-out" label="Early departure grace" value={graceOut} onChange={setGraceOut} error={errors.graceOutMinutes} />
                   <DurationField id="shift-half" label="Minimum half-day hours" value={halfDay} onChange={setHalfDay} error={errors.halfDayMinutes} />
                   <DurationField id="shift-full" label="Minimum full-day hours" value={fullDay} onChange={setFullDay} error={errors.fullDayMinutes} />
+                  <DurationField id="shift-early-in" label="Early Clock In" hint="Before shift start" value={earlyIn} onChange={setEarlyIn} error={errors.earlyClockInMinutes} />
+                  <DurationField id="shift-auto-out" label="Automatic Clock Out" hint="After shift end" value={autoOut} onChange={setAutoOut} error={errors.autoClockOutMinutes} />
                 </div>
               </div>
             )}

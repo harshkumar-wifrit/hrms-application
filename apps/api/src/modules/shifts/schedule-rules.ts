@@ -27,6 +27,9 @@ export type VersionRow = {
   graceOutMinutes: number | null;
   halfDayMinutes: number | null;
   fullDayMinutes: number | null;
+  /** Shift overrides of the attendance timing; null (or absent) inherits the attendance rules policy. */
+  earlyClockInMinutes?: number | null;
+  autoClockOutMinutes?: number | null;
 };
 
 export type AssignmentRow = {
@@ -99,6 +102,8 @@ export type ScheduleResult = {
     fullDayMinutes: number | null;
     inheritedFields: ("graceInMinutes" | "graceOutMinutes" | "halfDayMinutes" | "fullDayMinutes")[];
   };
+  /** The shift's own Early Clock In / Automatic Clock Out durations. Null inherits the attendance rules policy; 0 is a value. */
+  punchWindow: { earlyClockInMinutes: number | null; autoClockOutMinutes: number | null };
 };
 
 const covers = (from: string, to: string | null, date: string): boolean => from <= date && (to === null || date <= to);
@@ -133,6 +138,7 @@ const buildResult = (
   hours: null,
   breakPaid: false,
   thresholds: { graceInMinutes: null, graceOutMinutes: null, halfDayMinutes: null, fullDayMinutes: null, inheritedFields: [] },
+  punchWindow: { earlyClockInMinutes: null, autoClockOutMinutes: null },
   ...base,
   ...partial,
 });
@@ -192,6 +198,7 @@ const withShift = (
       fullDayMinutes: threshold(version.fullDayMinutes, "fullDayMinutes"),
       inheritedFields: inherited,
     },
+    punchWindow: { earlyClockInMinutes: version.earlyClockInMinutes ?? null, autoClockOutMinutes: version.autoClockOutMinutes ?? null },
   });
 };
 

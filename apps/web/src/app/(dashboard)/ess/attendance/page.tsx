@@ -9,5 +9,5 @@ export default async function EmployeeAttendanceRoute() {
   if (!result.ok) return <ForbiddenState variant="platform-admin" />;
   if (!result.session.enabledModules.includes(ModuleCode.Attendance)) return <ModuleLockedState />;
   if (!result.session.user.employeeId || !hasAny(result.session, ["attendance:read", "attendance:check-in"])) return <ForbiddenState variant="employees-only" />;
-  return <EmployeeAttendancePage employeeId={result.session.user.employeeId} canRegularize={hasPermission(result.session, "attendance:regularize")} />;
+  return <EmployeeAttendancePage tenantId={result.session.tenant!.id} employeeId={result.session.user.employeeId} canRegularize={hasPermission(result.session, "attendance:regularize")} />;
 }

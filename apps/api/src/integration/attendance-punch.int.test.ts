@@ -57,29 +57,37 @@ describe("Spec 51 employee punches", { timeout: 120_000 }, () => {
     expect(out.body.live).toMatchObject({ activity: "clocked_out", state: "day_result" });
     const laterReplay = await client.post("/api/attendance/punches", { kind: "in", idempotencyKey });
     expect(laterReplay.body).toEqual(first.body);
+    // One Clock In and one Clock Out per workday: a new Clock In after the day is completed is refused, and nothing is written.
+    const again = await client.post<{ error: { message: string } }>("/api/attendance/punches", { kind: "in", idempotencyKey: randomUUID() });
+    expect(again.status, again.text).toBe(409);
+    expect(again.body.error.message).toMatch(/already completed/);
+    expect(await ownerPrisma.punchLog.count({ where: { tenantId: tenant.id, employeeId: employee!.id } })).toBe(2);
+    // The scenarios below each need a workday with no Clock In yet, so each uses its own employee.
+    const freshClient = async () => createClient(server.baseUrl, tokenFor((await createUser(tenant, Role.Employee)).user));
 
     const duplicateKey = randomUUID();
-    const duplicates = await Promise.all(Array.from({ length: 3 }, () => client.post("/api/attendance/punches", { kind: "in", idempotencyKey: duplicateKey })));
+    const duplicateClient = await freshClient();
+    const duplicates = await Promise.all(Array.from({ length: 3 }, () => duplicateClient.post("/api/attendance/punches", { kind: "in", idempotencyKey: duplicateKey })));
     expect(duplicates.every((response) => response.status === 201)).toBe(true);
     expect(duplicates[1]!.body).toEqual(duplicates[0]!.body);
     expect(await ownerPrisma.punchLog.count({ where: { tenantId: tenant.id, idempotencyKey: duplicateKey } })).toBe(1);
 
     const offlineKey = randomUUID();
     const capturedAt = new Date(Date.now() - 3 * 3_600_000).toISOString();
-    const offline = await client.post("/api/attendance/punches", { kind: "in", idempotencyKey: offlineKey, capturedAt });
+    const offline = await (await freshClient()).post("/api/attendance/punches", { kind: "in", idempotencyKey: offlineKey, capturedAt });
     expect(offline.status, offline.text).toBe(201);
     const offlineRow = await ownerPrisma.punchLog.findFirstOrThrow({ where: { tenantId: tenant.id, idempotencyKey: offlineKey } });
     expect(offlineRow.punchedAt.toISOString()).toBe(capturedAt);
     expect(offlineRow.reviewFlags).toContain("offline_sync");
 
     const futureKey = randomUUID();
-    const future = await client.post("/api/attendance/punches", { kind: "in", idempotencyKey: futureKey, capturedAt: new Date(Date.now() + 3_600_000).toISOString() });
+    const future = await (await freshClient()).post("/api/attendance/punches", { kind: "in", idempotencyKey: futureKey, capturedAt: new Date(Date.now() + 3_600_000).toISOString() });
     expect(future.status, future.text).toBe(201);
     const futureRow = await ownerPrisma.punchLog.findFirstOrThrow({ where: { tenantId: tenant.id, idempotencyKey: futureKey } });
     expect(futureRow.reviewFlags).toContain("clock_drift");
     expect(Math.abs(futureRow.punchedAt.getTime() - Date.now())).toBeLessThan(60_000);
 
-    const tooOld = await client.post<{ error: { message: string } }>("/api/attendance/punches", { kind: "in", idempotencyKey: randomUUID(), capturedAt: new Date(Date.now() - 49 * 3_600_000).toISOString() });
+    const tooOld = await (await freshClient()).post<{ error: { message: string } }>("/api/attendance/punches", { kind: "in", idempotencyKey: randomUUID(), capturedAt: new Date(Date.now() - 49 * 3_600_000).toISOString() });
     expect(tooOld.status, tooOld.text).toBe(400);
     expect(tooOld.body.error.message).toMatch(/48 hours.*regularization/i);
 
@@ -90,7 +98,7 @@ describe("Spec 51 employee punches", { timeout: 120_000 }, () => {
     }
     expect(await ownerPrisma.punchLog.count({ where: { tenantId: tenant.id, employeeId: other.employee!.id, direction: { in: ["break_start", "break_end"] } } })).toBe(2);
     const mobileKey = randomUUID();
-    const mobile = await otherClient.post("/api/attendance/punches", { kind: "in", idempotencyKey: mobileKey }, { headers: { "user-agent": "Spec51 iPhone test" } });
+    const mobile = await (await freshClient()).post("/api/attendance/punches", { kind: "in", idempotencyKey: mobileKey }, { headers: { "user-agent": "Spec51 iPhone test" } });
     expect(mobile.status, mobile.text).toBe(201);
     expect((await ownerPrisma.punchLog.findFirstOrThrow({ where: { tenantId: tenant.id, idempotencyKey: mobileKey } })).source).toBe("mobile");
   });

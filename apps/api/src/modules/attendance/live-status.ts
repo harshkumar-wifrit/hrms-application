@@ -6,7 +6,7 @@ import type { AttendanceSchedule, DayStatus, EvaluateDayResult } from "./evaluat
 // stays in the response next to this.
 
 export type LiveActivity = "not_clocked_in" | "clocked_in" | "on_break" | "clocked_out";
-export type LiveState = "on_time" | "late" | "missing_clock_out" | "not_clocked_in" | "no_shift" | "day_result";
+export type LiveState = "on_time" | "late" | "missing_clock_out" | "not_clocked_in" | "no_shift" | "day_result" | "auto_clock_out";
 
 export type LiveAttendance = {
   activity: LiveActivity;
@@ -29,13 +29,17 @@ export type LiveAttendanceInput = {
   schedule: Pick<AttendanceSchedule, "status" | "zone" | "startAt" | "endAt" | "flexible" | "thresholds"> & { shift: { kind: "fixed" | "flexible" } | null };
   lateGraceMinutes: number;
   now: Date;
+  /** The session was closed by the automatic clock-out (its system punch), not by the employee. */
+  autoClockedOut?: { at: string } | null;
+  /** While clocked in: when the session will be closed automatically, if a deadline applies. */
+  autoClockOutAt?: string | null;
 };
 
 const ACTIVITY_LABEL: Record<LiveActivity, string> = {
   not_clocked_in: "Not Clocked In",
   clocked_in: "Clocked In",
   on_break: "On Break",
-  clocked_out: "Clocked Out",
+  clocked_out: "Attendance Completed",
 };
 
 const DAY_LABEL: Record<DayStatus, string> = {
@@ -53,7 +57,10 @@ const DAY_LABEL: Record<DayStatus, string> = {
 /** Days whose meaning does not depend on the clock: leave, holidays, weekly offs and HR corrections speak for themselves. */
 const SETTLED_DAY: ReadonlySet<DayStatus> = new Set(["on_leave", "holiday", "weekly_off", "corrected"]);
 
+const AUTO_CLOCK_OUT_REASON = "You were clocked out automatically. HR will review the actual departure time.";
+
 const REVIEW_REASON: Record<string, string> = {
+  auto_clock_out: AUTO_CLOCK_OUT_REASON,
   offline_sync: "A punch was recorded offline. HR will review it.",
   clock_drift: "Your device clock did not match. The server time was used and HR will review it.",
 };
@@ -103,6 +110,15 @@ export const liveAttendance = (input: LiveAttendanceInput): LiveAttendance => {
   if (SETTLED_DAY.has(result.status)) {
     return { ...base, state: "day_result", stateLabel: DAY_LABEL[result.status], explanation: result.explanation.primary };
   }
+  if (activity === "clocked_out" && input.autoClockedOut) {
+    // The system closed the session: the employee's departure time is unknown, so no day status is claimed.
+    const end = shiftEnd(schedule);
+    return {
+      ...base, activityLabel: "Automatically Clocked Out", state: "auto_clock_out", stateLabel: "Pending Review",
+      review: { required: true, reasons: [...new Set([...review.reasons, AUTO_CLOCK_OUT_REASON])] },
+      explanation: `No clock-out was recorded${end ? ` after your shift ended at ${time(end, schedule.zone)}` : ""}, so the system closed your attendance at ${time(input.autoClockedOut.at, schedule.zone)}. This is not counted as your working time until HR reviews it. If your departure time was different, request a correction from Attendance History.`,
+    };
+  }
   if (activity === "clocked_out") {
     return { ...base, state: "day_result", stateLabel: DAY_LABEL[result.status], explanation: result.explanation.primary };
   }
@@ -117,7 +133,7 @@ export const liveAttendance = (input: LiveAttendanceInput): LiveAttendance => {
   if (end && now.getTime() > Date.parse(end)) {
     return {
       ...base, state: "missing_clock_out", stateLabel: "Missing Clock Out", attention: true,
-      explanation: `Your shift ended at ${time(end, schedule.zone)}. Please clock out, or ask HR to correct your attendance.`,
+      explanation: `Your shift ended at ${time(end, schedule.zone)}. Please clock out${input.autoClockOutAt ? ` before ${time(input.autoClockOutAt, schedule.zone)}, when you will be clocked out automatically for HR review` : ", or ask HR to correct your attendance"}.`,
     };
   }
   if (result.flags.includes("late")) {

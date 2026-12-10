@@ -11,14 +11,15 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { apiClient, uploadToStorage } from "@/lib/api-client";
-import { type CalendarContext, type Provisional } from "@/lib/attendance-display";
+import { pendingPunchesKey, provisionalDayLabel, readPendingPunches, type CalendarContext, type PendingPunch, type ProvisionalDay } from "@/lib/attendance-display";
 import { cn } from "@/lib/utils";
 
 type Day = { id: string; date: string; status: string; firstInAt: string | null; lastOutAt: string | null; netMinutes: number | null;
   breakMinutes: number | null; lateMinutes: number | null; earlyExitMinutes: number | null; flags: string[]; corrected: boolean;
   correctionReason: string | null; payableFraction: number; explanation: { primary?: string; detail?: string[] } | null;
   policyVersionId: string | null; shiftVersionId: string | null };
-type Punch = { id: string; at: string; direction: string; flags: string[]; location?: { latitude: number; longitude: number; accuracyMeters: number } };
+type Punch = { id: string; at: string; direction: string; flags: string[]; location?: { latitude: number; longitude: number; accuracyMeters: number };
+  automatic?: boolean; closure?: { scheduledAt: string; executedAt: string } };
 type Regularization = { id: string; date: string; kind: string; status: string; approvalRequestId: string | null };
 type ErrorReport = { id: string; date: string; status: string; reason: string; resolutionReason: string | null };
 
@@ -38,6 +39,7 @@ const dateLabel = (date: string) => new Intl.DateTimeFormat("en-GB", { weekday: 
   .format(new Date(`${date}T00:00:00Z`));
 const weekdayShort = (date: string) => new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
 const PUNCH_LABEL: Record<string, string> = { in: "Clock in", out: "Clock out", break_start: "Break start", break_end: "Break end", unknown: "Unrecognised" };
+const punchLabel = (punch: { direction: string; automatic?: boolean }) => punch.automatic ? "Automatic clock out" : PUNCH_LABEL[punch.direction] ?? label(punch.direction);
 
 // Presentation only: the statuses and flags are the canonical attendance vocabulary, the colours are a view of them.
 type Tone = "success" | "late" | "half" | "danger" | "leave" | "holiday" | "grey" | "neutral" | "upcoming" | "provisional" | "primary";
@@ -77,24 +79,40 @@ const OUTCOME: Record<string, Presentation> = {
 };
 const outcomeFor = (status: string): Presentation => OUTCOME[status] ?? { label: label(status), tone: "neutral", icon: CircleDashed };
 
-type DateKind = "outcome" | "today" | "pending" | "upcoming" | "before" | "unknown";
-type DateState = { kind: DateKind; presentation: Presentation; detail: string | null };
-type Context = { calendar: CalendarContext | null; provisional: Provisional | null };
+type DateKind = "outcome" | "provisional" | "today" | "pending" | "upcoming" | "before" | "unknown";
+type DateState = { kind: DateKind; presentation: Presentation; detail: string | null; saved?: ProvisionalDay };
+type Context = { calendar: CalendarContext | null; provisional: ReadonlyMap<string, ProvisionalDay>; pendingByDate: ReadonlyMap<string, number> };
+
+// A saved day's processing state; never an attendance status (the day is not finalized).
+const PROVISIONAL_LOOK: Record<string, Pick<Presentation, "tone" | "icon">> = {
+  in_progress: { tone: "provisional", icon: Activity },
+  pending_processing: { tone: "neutral", icon: Hourglass },
+  processing_blocked: { tone: "late", icon: TriangleAlert },
+  auto_clocked_out: { tone: "late", icon: TriangleAlert },
+  pending_sync: { tone: "upcoming", icon: CircleDashed },
+};
 
 /** The state of one calendar date. Only a processed day carries an outcome; everything else says why it has none. */
-function dateState(date: string, day: Day | undefined, { calendar, provisional }: Context): DateState {
-  if (day) return { kind: "outcome", presentation: outcomeFor(day.status), detail: null };
+function dateState(date: string, day: Day | undefined, { calendar, provisional, pendingByDate }: Context): DateState {
+  if (day) {
+    // The system closed the session: the departure time is unknown until HR reviews it or a correction is approved.
+    if (day.flags.includes("auto_clock_out") && !day.corrected) return { kind: "outcome", presentation: { label: "Auto clocked out", tone: "late", icon: TriangleAlert }, detail: "Pending review" };
+    return { kind: "outcome", presentation: outcomeFor(day.status), detail: day.flags.includes("regularization_approved") ? "Regularized" : null };
+  }
   if (!calendar) return { kind: "unknown", presentation: { label: "Not processed", tone: "neutral", icon: CircleDashed }, detail: null };
+  // Punches the server saved (or the device still queues) are shown before any "why there is nothing" label.
+  const saved = provisional.get(date);
+  const reading = provisionalDayLabel(saved, pendingByDate.get(date) ?? 0);
+  if (reading) return { kind: "provisional", presentation: { label: reading.label, ...PROVISIONAL_LOOK[reading.state]! }, detail: reading.detail, saved };
   if (calendar.joinedOn && date < calendar.joinedOn) return { kind: "before", presentation: { label: "Before joining", tone: "neutral", icon: CircleDashed }, detail: null };
   if (date > calendar.today) return { kind: "upcoming", presentation: { label: "Upcoming", tone: "upcoming", icon: CalendarClock }, detail: null };
-  if (date === calendar.today) {
-    const live = provisional?.date === date ? provisional.live : undefined;
-    // Provisional, never absent: no punches yet is not an absence until the day is processed.
-    return { kind: "today", presentation: { label: "Provisional", tone: "provisional", icon: Activity },
-      detail: live ? live.stateLabel || live.activityLabel : "Not yet processed" };
-  }
+  // Provisional, never absent: no punches yet is not an absence until the day is processed.
+  if (date === calendar.today) return { kind: "today", presentation: { label: "Provisional", tone: "provisional", icon: Activity }, detail: "No punches yet" };
   return { kind: "pending", presentation: { label: "Pending processing", tone: "neutral", icon: Hourglass }, detail: null };
 }
+
+/** The company-calendar date of an instant (the device queue stores instants). */
+const dateInZone = (iso: string, zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
 
 function StatePill({ presentation }: { presentation: Presentation }) {
   const Icon = presentation.icon;
@@ -111,6 +129,16 @@ function FlagList({ flags, limit = 2 }: { flags: string[]; limit?: number }) {
 
 type CellProps = { date: string; day: Day | undefined; state: DateState; zone?: string; today: boolean; onOpen: (day: Day) => void };
 
+/** Clock in – clock out · net hours, from the processed day or, before processing, from the saved punches. */
+function TimesLine({ day, saved, zone, className }: { day: Day | undefined; saved: ProvisionalDay | undefined; zone?: string; className: string }) {
+  const times = day ?? saved;
+  if (!times) return null;
+  // Closed by the system and not processed yet: the departure is unknown, so no hours are claimed.
+  const auto = !day && saved?.reviewRequired;
+  return <span className={className}>{clockLabel(times.firstInAt, zone)} – {auto ? "auto" : <>{clockLabel(times.lastOutAt, zone)} · {durationLabel(times.netMinutes)}</>}
+    {!day && saved?.shift && <span className="block truncate">{saved.shift.name}</span>}</span>;
+}
+
 function CalendarCell({ date, day, state, zone, today, onOpen }: CellProps) {
   const body = <>
     <span className="flex items-center justify-between gap-1">
@@ -118,7 +146,7 @@ function CalendarCell({ date, day, state, zone, today, onOpen }: CellProps) {
       {day?.corrected && <span className={cn(PILL, TONE_CLASS.grey)}><Pencil className="size-2.5" aria-hidden />Corrected</span>}
     </span>
     <StatePill presentation={state.presentation} />
-    {day && <span className="text-[11px] tabular-nums text-muted-foreground">{clockLabel(day.firstInAt, zone)} – {clockLabel(day.lastOutAt, zone)} · {durationLabel(day.netMinutes)}</span>}
+    <TimesLine day={day} saved={state.saved} zone={zone} className="text-[11px] tabular-nums text-muted-foreground" />
     {state.detail && <span className="text-[11px] text-muted-foreground">{state.detail}</span>}
     {day && <FlagList flags={day.flags} />}
   </>;
@@ -140,7 +168,7 @@ function DayRow({ date, day, state, zone, today, onOpen }: CellProps) {
         {day?.corrected && <span className={cn(PILL, TONE_CLASS.grey)}>Corrected</span>}
         {state.detail && <span className="text-[11px] text-muted-foreground">{state.detail}</span>}
       </span>
-      {day && <span className="block text-xs tabular-nums text-muted-foreground">{clockLabel(day.firstInAt, zone)} – {clockLabel(day.lastOutAt, zone)} · {durationLabel(day.netMinutes)}</span>}
+      <TimesLine day={day} saved={state.saved} zone={zone} className="block text-xs tabular-nums text-muted-foreground" />
       {day && <FlagList flags={day.flags} />}
     </span>
     {day && <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
@@ -154,13 +182,16 @@ function DayRow({ date, day, state, zone, today, onOpen }: CellProps) {
 const SUMMARY_TONE: Record<string, Tone> = { present: "success", late: "late", halfDay: "half", absent: "danger", onLeave: "leave", holidays: "holiday",
   weeklyOffs: "grey", payableDays: "primary", attention: "late" };
 
-export function EmployeeAttendancePage({ employeeId, canRegularize }: { employeeId: string; canRegularize: boolean }) {
+export function EmployeeAttendancePage({ tenantId, employeeId, canRegularize }: { tenantId: string; employeeId: string; canRegularize: boolean }) {
   const browserToday = new Date().toISOString().slice(0, 10);
   const [month, setMonth] = useState(() => browserToday.slice(0, 7));
   // Until the user picks a month, the first view follows the company's date (from the server), not the browser's.
   const userPickedMonth = useRef(false);
-  const [days, setDays] = useState<Day[] | null>(null);
-  const [calendar, setCalendar] = useState<CalendarContext | null>(null); const [provisional, setProvisional] = useState<Provisional | null>(null);
+  const [days, setDays] = useState<Day[] | null>(null); const [loading, setLoading] = useState(false);
+  const [calendar, setCalendar] = useState<CalendarContext | null>(null);
+  // Saved punches not processed yet (server), and punches still queued on this device (never server-confirmed).
+  const [provisional, setProvisional] = useState<ReadonlyMap<string, ProvisionalDay>>(new Map());
+  const [pendingPunches, setPendingPunches] = useState<PendingPunch[]>([]);
   const [selected, setSelected] = useState<Day | null>(null); const [punches, setPunches] = useState<Punch[] | null>(null);
   const [branchZone, setBranchZone] = useState<string | null>(null); const [locked, setLocked] = useState(false);
   const [regularizations, setRegularizations] = useState<Regularization[]>([]);
@@ -186,22 +217,36 @@ export function EmployeeAttendancePage({ employeeId, canRegularize }: { employee
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Evidence could not be uploaded."); }
     finally { setBusy(false); }
   };
-  const load = useCallback(async () => { const range = monthRange(month);
+  const load = useCallback(async () => { const range = monthRange(month); setLoading(true);
     try { const query = new URLSearchParams({ from: range.start, to: range.end });
       const [data, requests, reports] = await Promise.all([
-        apiClient<{ items: Day[]; calendar?: CalendarContext }>(`/api/attendance/me/days?${query}`),
+        apiClient<{ items: Day[]; provisional?: ProvisionalDay[]; calendar?: CalendarContext }>(`/api/attendance/me/days?${query}`),
         canRegularize ? apiClient<{ items: Regularization[] }>(`/api/attendance/me/regularizations?${query}`) : Promise.resolve({ items: [] as Regularization[] }),
         apiClient<{ items: ErrorReport[] }>(`/api/attendance/me/error-reports?${query}`),
       ]);
       // First view: move to the company's current month (its timezone), then load that month.
       const companyMonth = data.calendar?.today.slice(0, 7);
       if (!userPickedMonth.current && companyMonth && companyMonth !== month) { setMonth(companyMonth); return; }
-      setDays(data.items); setCalendar(data.calendar ?? null); setRegularizations(requests.items); setErrorReports(reports.items); setError(null);
-      // Today's provisional reading comes from the live view; it is shown as provisional, never as a processed day. Web punch
-      // turned off or no policy: the calendar just says "provisional" without a reading.
-      apiClient<Provisional>("/api/attendance/me").then(setProvisional).catch(() => setProvisional(null)); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "Attendance could not be loaded."); } }, [month, canRegularize]);
+      // Processed days and saved-but-unprocessed punches come from one response, so they never disagree or duplicate a date.
+      setDays(data.items); setProvisional(new Map((data.provisional ?? []).map((day) => [day.date, day])));
+      setCalendar(data.calendar ?? null); setRegularizations(requests.items); setErrorReports(reports.items); setError(null); }
+    // A failed refresh keeps what was last confirmed on screen and offers a retry.
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Attendance could not be loaded."); }
+    finally { setLoading(false); } }, [month, canRegularize]);
   useEffect(() => { queueMicrotask(() => void load()); }, [load]);
+  // A punch saved from My Attendance (this or another tab) or a returning tab refreshes the history at once.
+  useEffect(() => {
+    const queueKey = pendingPunchesKey(tenantId, employeeId);
+    const viewKey = `attendance-view:${tenantId}:${employeeId}`;
+    queueMicrotask(() => setPendingPunches(readPendingPunches(localStorage.getItem(queueKey))));
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === queueKey) setPendingPunches(readPendingPunches(event.newValue));
+      if (event.key === queueKey || event.key === viewKey) void load();
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") void load(); };
+    window.addEventListener("storage", onStorage); document.addEventListener("visibilitychange", onVisible);
+    return () => { window.removeEventListener("storage", onStorage); document.removeEventListener("visibilitychange", onVisible); };
+  }, [tenantId, employeeId, load]);
   const chooseMonth = (value: string) => { userPickedMonth.current = true; setMonth(value); };
   const open = async (day: Day) => { setSelected(day); setPunches(null); setBranchZone(null); setLocked(false); setShowErrorForm(false); setShowRegularize(false);
     try { const data = await apiClient<{ punches: Punch[]; zone: string; locked: boolean }>(`/api/attendance/days/${day.id}`);
@@ -243,9 +288,13 @@ export function EmployeeAttendancePage({ employeeId, canRegularize }: { employee
   const calendarDates = Array.from({ length: Number(range.end.slice(8)) }, (_, index) => `${month}-${pad(index + 1)}`);
   const daysByDate = new Map(days?.map((day) => [day.date, day]) ?? []);
   const leadingBlanks = new Date(`${range.start}T00:00:00Z`).getUTCDay();
-  const context: Context = { calendar, provisional };
+  const pendingByDate = new Map<string, number>();
+  if (calendar) for (const punch of pendingPunches) { const date = dateInZone(punch.capturedAt, calendar.timezone); pendingByDate.set(date, (pendingByDate.get(date) ?? 0) + 1); }
+  const context: Context = { calendar, provisional, pendingByDate };
   const states = new Map(calendarDates.map((date) => [date, dateState(date, daysByDate.get(date), context)]));
   const pendingDates = calendarDates.filter((date) => states.get(date)?.kind === "pending").length;
+  const savedAwaiting = calendarDates.filter((date) => states.get(date)?.saved?.state === "pending_processing").length;
+  const blocked = calendarDates.map((date) => states.get(date)?.saved).filter((saved) => saved?.state === "processing_blocked");
   const zone = branchZone ?? calendar?.timezone ?? undefined;
   const todayMonth = (calendar?.today ?? browserToday).slice(0, 7);
   const baseYear = Number(todayMonth.slice(0, 4));
@@ -255,6 +304,8 @@ export function EmployeeAttendancePage({ employeeId, canRegularize }: { employee
   // Status line: one banner at most, and never an empty state while attendance exists.
   let notice: { tone: "info" | "warning"; text: string } | null = null;
   if (days && !calendar) notice = { tone: "warning", text: "Attendance calendar is not configured for your account yet." };
+  else if (days && blocked.length > 0) notice = { tone: "warning", text: `Your punches are saved, but ${blocked.length} ${blocked.length === 1 ? "date" : "dates"} cannot be processed until HR completes the attendance configuration${blocked[0]?.reason ? ` (${blocked[0].reason})` : ""}.` };
+  else if (days && savedAwaiting > 0) notice = { tone: "info", text: `Your punches are saved. ${savedAwaiting} ${savedAwaiting === 1 ? "date is" : "dates are"} awaiting processing; final status is shown once processed.` };
   else if (days && pendingDates > 0) notice = { tone: "info", text: `Attendance for this period is awaiting processing (${pendingDates} past ${pendingDates === 1 ? "date" : "dates"} not processed yet).` };
   else if (days && days.length === 0) notice = { tone: "info", text: "No attendance records for this period." };
 
@@ -287,6 +338,7 @@ export function EmployeeAttendancePage({ employeeId, canRegularize }: { employee
       {notice.tone === "warning" ? <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden /> : <Info className="mt-0.5 size-4 shrink-0" aria-hidden />}
       <span>{notice.text}</span></div>}
     {days === null && !error && <p role="status" className="text-sm text-muted-foreground">Loading attendance…</p>}
+    {days !== null && loading && <p role="status" className="text-xs text-muted-foreground">Refreshing…</p>}
 
     <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 xl:grid-cols-9" aria-label="Attendance summary">
       {summaryCards.map((card) => { const Icon = card.icon; const tone = SUMMARY_TONE[card.key] ?? "grey"; return (
@@ -314,7 +366,7 @@ export function EmployeeAttendancePage({ employeeId, canRegularize }: { employee
 
     <ul className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-muted-foreground" aria-label="Attendance legend">
       {[["Present", "success"], ["Late", "late"], ["Half day", "half"], ["Absent", "danger"], ["Missing punch", "danger"], ["On leave", "leave"],
-        ["Holiday", "holiday"], ["Weekly off", "grey"], ["Pending processing", "neutral"], ["Upcoming", "upcoming"], ["Provisional", "provisional"]]
+        ["Holiday", "holiday"], ["Weekly off", "grey"], ["Pending processing", "neutral"], ["Processing blocked", "late"], ["Auto clocked out", "late"], ["Upcoming", "upcoming"], ["Provisional / In progress", "provisional"]]
         .map(([text, tone]) => <li key={text} className="flex items-center gap-1.5"><span className={cn("size-2 rounded-full", DOT_CLASS[tone as Tone])} aria-hidden />{text}</li>)}
     </ul>
 
@@ -349,9 +401,10 @@ export function EmployeeAttendancePage({ employeeId, canRegularize }: { employee
             <h3 className="text-sm font-medium">Raw punches</h3>
             {punches === null ? <p className="text-sm text-muted-foreground">Loading punches…</p> : punches.length ? <ul className="divide-y rounded-md border text-sm">
               {punches.map((punch) => <li key={punch.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 px-2.5 py-1.5">
-                <span className="font-medium">{PUNCH_LABEL[punch.direction] ?? label(punch.direction)}</span>
+                <span className="font-medium">{punchLabel(punch)}</span>
                 <span className="tabular-nums text-muted-foreground">{new Intl.DateTimeFormat("en-GB", { timeZone: zone, dateStyle: "medium", timeStyle: "short" }).format(new Date(punch.at))}</span>
                 {punch.flags.length > 0 && <span className="w-full text-xs text-amber-700 dark:text-amber-400">{punch.flags.map(label).join(", ")}</span>}
+                {punch.closure && <span className="w-full text-xs text-muted-foreground">System-generated, not confirmed working time. Scheduled closure {new Intl.DateTimeFormat("en-GB", { timeZone: zone, dateStyle: "medium", timeStyle: "short" }).format(new Date(punch.closure.scheduledAt))}; ran {new Intl.DateTimeFormat("en-GB", { timeZone: zone, dateStyle: "medium", timeStyle: "short" }).format(new Date(punch.closure.executedAt))}.</span>}
                 {punch.location && <span className="w-full text-xs text-muted-foreground tabular-nums">{punch.location.latitude}, {punch.location.longitude}</span>}
               </li>)}</ul> : <p className="text-sm text-muted-foreground">No punches recorded.</p>}
           </section>

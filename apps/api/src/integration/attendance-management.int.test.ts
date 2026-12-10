@@ -97,8 +97,8 @@ describe("Specs 52-56 attendance management", { timeout: 300_000 }, () => {
         expect((await person.client.post("/api/attendance/me/location-notice/acknowledge", { version })).status).toBe(200);
       }
 
-      const punch = (person: { client: Client }, location: object) =>
-        person.client.post<{ punches: { id: string; reviewFlags: string[] }[] }>("/api/attendance/punches", { kind: "in", idempotencyKey: randomUUID(), location });
+      const punch = (person: { client: Client }, location: object, kind: "in" | "out" = "in") =>
+        person.client.post<{ punches: { id: string; reviewFlags: string[] }[] }>("/api/attendance/punches", { kind, idempotencyKey: randomUUID(), location });
       const insidePunch = await punch(inside, INSIDE);
       const outsidePunch = await punch(outside, OUTSIDE);
       const silentPunch = await punch(silent, OUTSIDE);
@@ -124,7 +124,9 @@ describe("Specs 52-56 attendance management", { timeout: 300_000 }, () => {
       const again = await org.hrClient.post<{ reviewId: string }>(`/api/attendance/review/${outsideId}`, { note: "Second look" });
       expect(again.body.reviewId).toBe(first.body.reviewId);
       // Concurrent reviews of a fresh flagged punch serialize: one PunchReview row, one audit row.
-      const racePunch = await punch(outside, OUTSIDE);
+      // (Its Clock Out: one Clock In per workday, so the second flagged punch of the day is the Clock Out.)
+      const racePunch = await punch(outside, OUTSIDE, "out");
+      expect(racePunch.status, racePunch.text).toBe(201);
       const raceId = racePunch.body.punches.at(-1)!.id;
       const racing = await Promise.all([1, 2, 3].map(() => org.hrClient.post<{ reviewId: string }>(`/api/attendance/review/${raceId}`, { note: "Race" })));
       expect(racing.map((response) => response.status)).toEqual([200, 200, 200]);

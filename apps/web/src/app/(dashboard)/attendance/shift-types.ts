@@ -15,6 +15,9 @@ export type ShiftVersion = {
   coreEnd: string | null;
   graceInMinutes: number | null;
   graceOutMinutes: number | null;
+  /** Null inherits the company attendance rules; 0 is a value. */
+  earlyClockInMinutes?: number | null;
+  autoClockOutMinutes?: number | null;
   halfDayMinutes: number | null;
   fullDayMinutes: number | null;
   changeReason: string | null;

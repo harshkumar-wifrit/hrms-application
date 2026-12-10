@@ -22,7 +22,8 @@ export type DayFlag =
   | "leave_on_non_working_day"
   | "partial_leave"
   | "hr_corrected"
-  | "regularization_approved";
+  | "regularization_approved"
+  | "auto_clock_out";
 
 export type AttendancePunch = {
   id?: string;

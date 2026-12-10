@@ -29,6 +29,7 @@ import { ATTENDANCE_PROCESS_JOB, attendanceProcessPayload, runAttendanceProcess,
 import { onRosterChanged } from "../modules/shifts/roster-events.js";
 import { onHolidayChanged } from "../modules/holidays/holiday-events.js";
 import { MISSING_PUNCH_NOTICE_JOB, sendMissingPunchNotices } from "../modules/attendance/missing-punch-notice.js";
+import { AUTO_CLOCK_OUT_JOB, autoClockOutPayload, runAutoClockOutJob } from "../modules/attendance/auto-clock-out.js";
 import { ATTENDANCE_LOCK_REMINDER_JOB, sendAttendanceLockReminders } from "../modules/attendance/lock-reminders.js";
 import { MAX_JOB_TIMEOUT_MS, registerJob } from "./registry.js";
 
@@ -198,6 +199,14 @@ export const registerJobHandlers = (): void => {
   // Section 14: attendance work serves the attendance module, so a suspended attendance module does not process or notify.
   registerJob(ATTENDANCE_PROCESS_JOB, { schema: attendanceProcessPayload, idempotent: true, timeoutMs: MAX_JOB_TIMEOUT_MS, module: ModuleCode.Attendance,
     handler: async (payload) => { await runAttendanceProcess(payload); } });
+  // Automatic clock-out: closes sessions open past their recorded deadline. Idempotent (one closure per Clock In, by key).
+  // The scheduled run (`{}`) also queues the day's history sweep; a pass stopped at a bound queues its own continuation.
+  registerJob(AUTO_CLOCK_OUT_JOB, { schema: autoClockOutPayload, idempotent: true, timeoutMs: 5 * 60_000, module: ModuleCode.Attendance,
+    handler: async (payload) => {
+      const outcome = await runAutoClockOutJob(payload);
+      if (outcome.closed > 0) console.log(`[attendance.auto-clock-out] ${outcome.mode}: closed ${outcome.closed} session(s) for review`);
+      if (outcome.nextCursor) console.log(`[attendance.auto-clock-out] ${outcome.mode} paused at ${outcome.nextCursor.at}; a continuation is queued`);
+    } });
   registerJob(MISSING_PUNCH_NOTICE_JOB, { schema: z.object({}), idempotent: true, timeoutMs: 5 * 60_000, module: ModuleCode.Attendance,
     handler: async () => { await sendMissingPunchNotices(); } });
   registerJob(ATTENDANCE_LOCK_REMINDER_JOB, { schema: z.object({}), idempotent: true, timeoutMs: 5 * 60_000, module: ModuleCode.Attendance,

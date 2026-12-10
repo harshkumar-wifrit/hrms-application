@@ -96,6 +96,8 @@ describe("plain-language labels", () => {
   it("shows minutes as hours and minutes", () => {
     expect(minutesText(480)).toBe("8 h");
     expect(minutesText(270)).toBe("4 h 30 min");
+    expect(minutesText(30)).toBe("30 min");
+    expect(minutesText(0)).toBe("0 min");
     expect(minutesText("")).toBe("—");
   });
 });

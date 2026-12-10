@@ -16,11 +16,18 @@ const selfGuard = { kind: "tenant" as const, module: "attendance" as const, perm
 const view = z.looseObject({
   date: z.string(), zone: z.string(), provisional: z.literal(true), webPunchEnabled: z.boolean(),
   nextAction: z.enum(["in", "out", "break_start", "break_end"]),
+  lifecycle: z.enum(["not_clocked_in", "clocked_in", "completed", "auto_clocked_out"]).optional()
+    .meta({ description: "One Clock In and one Clock Out per attendance workday. `completed` and `auto_clocked_out` accept no further punch for this workday." }),
+  timing: z.looseObject({ earlyClockInMinutes: z.number().nullable(), autoClockOutMinutes: z.number().nullable(), clockInOpensAt: z.string().nullable(),
+    autoClockOutAt: z.string().nullable(), acceptsPunchesUntil: z.string().nullable() }).optional()
+    .meta({ description: "When this workday accepts Clock In (null = not restricted) and when an open session is closed automatically (null = no automatic clock-out)." }),
+  autoClockOut: z.looseObject({ scheduledAt: z.string(), executedAt: z.string() }).nullable().optional()
+    .meta({ description: "Set when the system closed the session: the deadline it closed at, and when the closure ran. Not working time." }),
   punches: z.array(z.looseObject({ id: z.string(), kind: z.string(), punchedAt: z.string(), reviewFlags: z.array(z.string()) })),
   // `result` is the Spec 50 evaluation of the day so far; `live` reads it for a workday still in progress.
   live: z.object({
     activity: z.enum(["not_clocked_in", "clocked_in", "on_break", "clocked_out"]), activityLabel: z.string(),
-    state: z.enum(["on_time", "late", "missing_clock_out", "not_clocked_in", "no_shift", "day_result"]), stateLabel: z.string(),
+    state: z.enum(["on_time", "late", "missing_clock_out", "not_clocked_in", "no_shift", "day_result", "auto_clock_out"]), stateLabel: z.string(),
     explanation: z.string(), attention: z.boolean(),
     review: z.object({ required: z.boolean(), reasons: z.array(z.string()) }), provisional: z.literal(true),
   }).optional().meta({ description: "Current activity and on-time / late reading of the day in progress. Absent only in the replay of a punch stored before this field existed." }),
@@ -33,7 +40,7 @@ describeRoute({ method: "get", path: "/api/attendance/me/eligibility", operation
   description: "Resolves the employee's current workday and attendance policy only (no punches, no day evaluation). `available` decides whether My Attendance and the history are offered; `webPunchEnabled` only decides whether clock-in is offered. The punch route re-checks the policy on every punch.",
   responses: { 200: { description: "Whether the employee's own attendance is available, and whether web clock-in is on.", schema: z.object({ available: z.boolean(), reason: z.enum(["policy_not_configured"]).nullable(), webPunchEnabled: z.boolean() }) } } });
 describeRoute({ method: "post", path: "/api/attendance/punches", operationId: "attendance.punch", summary: "Clock in, clock out or record a tracked break", tag: "attendance", guard,
-  description: "The server stamps the punch with its own time at receipt; the device clock is never trusted for a live punch. A `capturedAt` more than a minute old marks an offline punch (`offline_sync`); one ahead of the server is stored at the server time (`clock_drift`). The employee comes from the session, never the body. Repeating the same `idempotencyKey` returns the first response and writes nothing.",
+  description: "The server stamps the punch with its own time at receipt; the device clock is never trusted for a live punch. A `capturedAt` more than a minute old marks an offline punch (`offline_sync`); one ahead of the server is stored at the server time (`clock_drift`). The employee comes from the session, never the body. Repeating the same `idempotencyKey` returns the first response and writes nothing. One Clock In and one Clock Out per attendance workday: a repeated Clock In or Clock Out, a Clock Out without an open Clock In, a punch after the workday is completed, a Clock In before the configured Early Clock In window, and a Clock Out after the session's automatic clock-out deadline are refused with 409. Concurrent punches of one employee are decided one after the other.",
   request: { body: z.object({ kind: z.enum(["in", "out", "break_start", "break_end"]), idempotencyKey: z.uuid(), capturedAt: z.iso.datetime({ offset: true }).optional(), location: z.unknown().optional() }), example: { kind: "in", idempotencyKey: "550e8400-e29b-41d4-a716-446655440000" } },
   responses: { 201: { description: "The provisional day after this punch. An idempotent retry returns the same body.", schema: view } }, errors: [400, 409, 429] });
 
@@ -80,9 +87,12 @@ describeRoute({ method: "post", path: "/api/attendance/me/regularizations/:id/wi
   responses: { 200: { description: "Approval request withdrawn.", schema: z.looseObject({ requestId: z.string() }) } }, errors: [404, 409] });
 for (const [path, operationId, summary, guard] of [
   ["/api/attendance/days", "attendance.daysList", "Attendance register", readGuard],
-  ["/api/attendance/me/days", "attendance.daysMine", "My processed attendance", selfReadGuard],
+  ["/api/attendance/me/days", "attendance.daysMine", "My attendance days and provisional punches", selfReadGuard],
 ] as const) describeRoute({ method: "get", path, operationId, summary, tag: "attendance", guard,
-  request: { query: attendanceRangeSchema }, responses: { 200: { description: "Scoped attendance days.", schema: z.looseObject({ items: z.array(item), total: z.number(), page: z.number() }) } }, errors: [400, 404] });
+  request: { query: attendanceRangeSchema }, responses: { 200: { description: "Scoped attendance days.", schema: path === "/api/attendance/me/days"
+    ? z.looseObject({ items: z.array(item), total: z.number(), page: z.number(), calendar: z.looseObject({}),
+      provisional: z.array(z.looseObject({ date: z.string(), state: z.enum(["in_progress", "pending_processing", "processing_blocked", "auto_clocked_out"]), stateLabel: z.string(), reason: z.string().nullable(), provisional: z.literal(true) })) })
+    : z.looseObject({ items: z.array(item), total: z.number(), page: z.number() }) } }, errors: [400, 404] });
 describeRoute({ method: "get", path: "/api/attendance/live", operationId: "attendance.live", summary: "Today's provisional attendance", tag: "attendance", guard: readGuard,
   description: "Today's provisional reading for every employee the caller may read: the same workday, shift, attendance policy, evaluation and live state the employee sees on My Attendance. Read-only and never the processed register. An employee whose attendance configuration is missing is listed with `configured: false` and the reason. Rows are paged (50); the summary counts everyone in reach from today's raw punches.",
   request: { query: z.object({ page: z.coerce.number().int().min(1).optional() }) }, errors: [400],

@@ -26,9 +26,9 @@ const PAGE_SIZE = 50;
 
 const directionLabel = (direction: string) => direction === "in" ? "Clock in" : direction === "out" ? "Clock out" : direction.replaceAll("_", " ");
 
-export function PunchReviewPage({ timezone = "UTC" }: { timezone?: string }) {
-  const [from, setFrom] = useState(""); const [to, setTo] = useState(""); const [employeeId, setEmployeeId] = useState("");
-  const [flag, setFlag] = useState(""); const [status, setStatus] = useState(""); const [page, setPage] = useState(1);
+export function PunchReviewPage({ timezone = "UTC", initialFlag = "", initialEmployeeId = "" }: { timezone?: string; initialFlag?: string; initialEmployeeId?: string }) {
+  const [from, setFrom] = useState(""); const [to, setTo] = useState(""); const [employeeId, setEmployeeId] = useState(initialEmployeeId);
+  const [flag, setFlag] = useState((REVIEW_FLAGS as readonly string[]).includes(initialFlag) ? initialFlag : ""); const [status, setStatus] = useState(""); const [page, setPage] = useState(1);
   const [legalEntityId, setLegalEntityId] = useState(""); const [branchId, setBranchId] = useState("");
   const [departmentId, setDepartmentId] = useState(""); const [filtersOpen, setFiltersOpen] = useState(false);
   const [options, setOptions] = useState<FilterOptions | null>(null); const [optionsError, setOptionsError] = useState<string | null>(null);
@@ -166,7 +166,7 @@ export function PunchReviewPage({ timezone = "UTC" }: { timezone?: string }) {
         <div className="max-h-[65vh] overflow-auto rounded-xl border bg-card">
           <table className="w-full min-w-[900px] border-separate border-spacing-0 text-left text-sm">
             <caption className="sr-only">Flagged punches</caption>
-            <thead><tr>{["Employee", "Department", "Branch", "Punch date and time", "Punch type", "Location flag", "Distance", "Review status", ""].map((heading) => <th scope="col" key={heading} className="sticky top-0 z-10 border-b bg-muted px-3 py-2.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{heading}</th>)}</tr></thead>
+            <thead><tr>{["Employee", "Department", "Branch", "Punch date and time", "Punch type", "Review flag", "Distance", "Review status", ""].map((heading) => <th scope="col" key={heading} className="sticky top-0 z-10 border-b bg-muted px-3 py-2.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{heading}</th>)}</tr></thead>
             <tbody>{result.items.map((row) => <tr key={row.id} className="align-middle hover:bg-muted/40">
               <td className="border-b px-3 py-2.5"><EmployeeCell name={row.employeeName} code={null} /></td>
               <td className="border-b px-3 py-2.5">{row.department ?? "—"}</td>
@@ -215,7 +215,7 @@ export function PunchReviewPage({ timezone = "UTC" }: { timezone?: string }) {
           </DialogSection>
           <DialogSection title="Flags">
             {selected.flags.length ? <div className="flex flex-wrap gap-1.5">{[...new Set(selected.flags)].map((value) => <span key={value} className="rounded-md border bg-muted/50 px-2 py-0.5 text-xs">{flagLabel(value)}</span>)}</div>
-              : <p className="text-sm text-muted-foreground">No location flags.</p>}
+              : <p className="text-sm text-muted-foreground">No review flags.</p>}
           </DialogSection>
           <DialogSection title="Review history">
             {selected.history.length ? <ul className="space-y-1.5 text-sm">{selected.history.map((entry) => <li key={entry.id} className="rounded-md border bg-muted/30 p-2.5">
