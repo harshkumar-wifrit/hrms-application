@@ -9,7 +9,11 @@ import { runWithTenantContext } from "../lib/tenant-scope.js";
 import { retryDelayMs } from "./backoff.js";
 import { claimJobs, describeError, markDead, markFailed, markSkipped, markSucceeded } from "./queue.js";
 import { DEFAULT_LOCK_TIMEOUT_MS, getJobDefinition, type JobContext, type RegisteredJob } from "./registry.js";
-import { runSchedulerTick } from "./scheduler.js";
+import { runMissedScheduleRecovery, runSchedulerTick } from "./scheduler.js";
+import { ATTENDANCE_PROCESS_JOB } from "../modules/attendance/processing-job.js";
+
+/** How often a worker looks for attendance slots that passed while no worker ran. The first tick after start always looks. */
+const MISSED_SCHEDULE_CHECK_MS = 10 * 60 * 1000;
 import { deriveModuleStatus, type ModuleCode, type SubStatus } from "@hrms/shared";
 
 import type { Prisma } from "../generated/prisma/client.js";
@@ -196,10 +200,19 @@ export const createJobRunner = (options: JobRunnerOptions = {}): JobRunner => {
     return jobs.length;
   };
 
+  let lastMissedCheckAt = 0;
   const tick = async (): Promise<void> => {
     const now = new Date();
     const result = await runSchedulerTick(now);
     for (const failure of result.failures) logProblem(`schedule ${failure.scheduleId} could not be fired`, failure.message);
+
+    // Attendance only: a missed nightly run is queued on the first tick after a restart, not at the next night's slot.
+    if (now.getTime() - lastMissedCheckAt >= MISSED_SCHEDULE_CHECK_MS) {
+      lastMissedCheckAt = now.getTime();
+      const recovery = await runMissedScheduleRecovery([ATTENDANCE_PROCESS_JOB], now);
+      if (recovery.recovered > 0) console.log(`[worker] queued ${recovery.recovered} missed attendance run(s)`);
+      for (const failure of recovery.failures) logProblem(`missed schedule ${failure.scheduleId} could not be recovered`, failure.message);
+    }
 
     await platformPrisma.workerHeartbeat.upsert({
       where: { workerId },
