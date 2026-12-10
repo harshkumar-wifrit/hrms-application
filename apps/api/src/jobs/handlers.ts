@@ -198,7 +198,15 @@ export const registerJobHandlers = (): void => {
     handler: async () => { await purgePunchLocations(); } });
   // Section 14: attendance work serves the attendance module, so a suspended attendance module does not process or notify.
   registerJob(ATTENDANCE_PROCESS_JOB, { schema: attendanceProcessPayload, idempotent: true, timeoutMs: MAX_JOB_TIMEOUT_MS, module: ModuleCode.Attendance,
-    handler: async (payload) => { await runAttendanceProcess(payload); } });
+    handler: async (payload) => {
+      const outcome = await runAttendanceProcess(payload);
+      // The runner keeps no handler result, so a blocked run is reported here by count (no names, no values). Its days stay
+      // unprocessed; the catch-up re-checks them while a policy covers them, and the history shows them as "Processing blocked".
+      const blocked = (outcome.window?.blocked ?? 0) + (outcome.catchUp?.blocked ?? 0);
+      if (blocked > 0) console.warn(`[attendance.process] ${blocked} employee-day(s) blocked by missing attendance policy; they stay unprocessed until it is published`);
+      // A run that did not reach the end of the history says so: the continuation is queued, so the result is not final yet.
+      if (outcome.catchUp?.nextCursor) console.log(`[attendance.process] catch-up paused at ${outcome.catchUp.nextCursor}; a continuation is queued`);
+    } });
   // Automatic clock-out: closes sessions open past their recorded deadline. Idempotent (one closure per Clock In, by key).
   // The scheduled run (`{}`) also queues the day's history sweep; a pass stopped at a bound queues its own continuation.
   registerJob(AUTO_CLOCK_OUT_JOB, { schema: autoClockOutPayload, idempotent: true, timeoutMs: 5 * 60_000, module: ModuleCode.Attendance,
