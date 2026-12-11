@@ -1,6 +1,6 @@
 import { ModuleCode } from "@hrms/shared";
 import { ForbiddenState, ModuleLockedState } from "@/components/states";
-import { hasPermission } from "@/lib/access";
+import { hasPermission, reachesOthers } from "@/lib/access";
 import { requireTenantSession } from "@/lib/require-session";
 import { AttendanceRegisterPage } from "./register-page";
 
@@ -12,7 +12,9 @@ export default async function AttendanceRoute({ searchParams }: { searchParams: 
   const result = await requireTenantSession("/attendance");
   if (!result.ok) return <ForbiddenState variant="platform-admin" />;
   if (!result.session.enabledModules.includes(ModuleCode.Attendance)) return <ModuleLockedState />;
-  if (!hasPermission(result.session, "attendance:read")) return <ForbiddenState variant="role" />;
+  // The register is HR's and managers' (spec 55); a `self` grant alone is one's own history at /ess/attendance, and the API
+  // refuses the register's employee picker to it.
+  if (!reachesOthers(result.session, "attendance:read")) return <ForbiddenState variant="role" />;
   return <AttendanceRegisterPage timezone={result.session.tenant?.timezone ?? "UTC"} canCorrect={hasPermission(result.session, "attendance:correct")}
     canOverride={hasPermission(result.session, "attendance:lock")}
     initial={{ view: ["live", "matrix", "daily", "exceptions"].includes(params.view ?? "") ? params.view as "live" | "matrix" | "daily" | "exceptions" : undefined,

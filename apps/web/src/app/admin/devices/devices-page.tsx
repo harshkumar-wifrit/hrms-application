@@ -21,6 +21,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { apiClient, ApiError } from "@/lib/api-client";
 import { env } from "@/lib/env";
+import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { DeviceDialog } from "./device-dialog";
 import { formatDateTime, formatLastSeen } from "./device-format";
 
@@ -63,17 +64,12 @@ export function DevicesPage() {
   const [unknownError, setUnknownError] = useState<string | null>(null);
   const [tenants, setTenants] = useState<TenantListItem[] | null>(null);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search.trim(), 300);
   const [tenantFilter, setTenantFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<DeviceHealth | "all">("all");
   const [dialog, setDialog] = useState<DialogTarget | null>(null);
 
   const serverUrl = `${env.NEXT_PUBLIC_API_URL.replace(/\/+$/, "")}/iclock/`;
-
-  useEffect(() => {
-    const handle = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(handle);
-  }, [search]);
 
   // The manual-trigger counterparts of the effects below (retry buttons, refresh after a save) —
   // plain setState calls from event handlers, not setState calls from inside an effect.

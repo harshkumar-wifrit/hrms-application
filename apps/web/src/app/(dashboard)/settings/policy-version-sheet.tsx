@@ -33,6 +33,7 @@ import {
   type PolicyField,
 } from "./policy-format";
 import { ReasonField } from "./reason-field";
+import { LeaveRuleEditor, type LeaveConfig } from "./leave-rule-editor";
 import { reasonError } from "./settings-format";
 import {
   ATTENDANCE_NOUN,
@@ -88,6 +89,8 @@ export function PolicyVersionSheet({
   });
   const [effectiveFrom, setEffectiveFrom] = useState(draft?.effectiveFrom ?? replacing?.effectiveFrom ?? nextMonthStart(detail.today));
   const [values, setValues] = useState<PolicyFormValues>(() => toFormValues(fields, draft?.config ?? replacing?.config ?? copyFrom?.config ?? startingConfig(detail, "none")));
+  const leave = detail.type.type === "leave_rules";
+  const [leaveConfig, setLeaveConfig] = useState<LeaveConfig>(() => (draft?.config ?? replacing?.config ?? copyFrom?.config ?? detail.defaults) as LeaveConfig);
   const [reason, setReason] = useState(draft?.changeReason ?? "");
   const [step, setStep] = useState<"edit" | "review">("edit");
   const [preview, setPreview] = useState<PolicyPreviewResponse | null>(null);
@@ -102,22 +105,22 @@ export function PolicyVersionSheet({
   const [saved, setSaved] = useState(false);
 
   const { scopeType, scopeId } = parseScopeValue(scope);
-  const config = () => buildConfig(detail.jsonSchema, fields, values);
+  const config = (): Record<string, unknown> => leave ? leaveConfig as unknown as Record<string, unknown> : buildConfig(detail.jsonSchema, fields, values);
 
   // What the form held when it opened. Anything different from it is unsaved (attendance pages warn before leaving).
-  const snapshot = JSON.stringify({ scope, effectiveFrom, values, reason });
+  const snapshot = JSON.stringify({ scope, effectiveFrom, values, leaveConfig, reason });
   const [initialSnapshot] = useState(snapshot);
   const dirty = !saved && snapshot !== initialSnapshot;
 
   useEffect(() => {
-    if (!attendance || !dirty) return;
+    if (!(attendance || leave) || !dirty) return;
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [attendance, dirty]);
+  }, [attendance, leave, dirty]);
 
   /** Server errors about one setting land under its input; everything else is the form's sentence. */
   function showServerError(err: unknown): void {
@@ -165,7 +168,7 @@ export function PolicyVersionSheet({
     let ignore = false;
     apiClient<PolicyPreviewResponse>(`/api/settings/policies/${detail.type.type}/preview`, {
       method: "POST",
-      body: { scopeType, scopeId, effectiveFrom, config: buildConfig(detail.jsonSchema, fields, values), replacingId: replacing?.id ?? null },
+      body: { scopeType, scopeId, effectiveFrom, config: config(), replacingId: replacing?.id ?? null },
     })
       .then((result) => {
         if (ignore) return;
@@ -311,6 +314,7 @@ export function PolicyVersionSheet({
           const nextScope = String(next);
           setScope(nextScope);
           setValues(toFormValues(fields, startingConfig(detail, nextScope)));
+          if (leave) setLeaveConfig(startingConfig(detail, nextScope) as unknown as LeaveConfig);
           setFieldErrors({});
         }}
       >
@@ -459,7 +463,9 @@ export function PolicyVersionSheet({
     );
   });
 
-  const editBody = attendance ? (
+  const editBody = leave ? (
+    <div className="space-y-5">{scopeField}{dateField}<LeaveRuleEditor value={leaveConfig} onChange={(next) => { setLeaveConfig(next); setFieldErrors({}); }} errors={fieldErrors} /><ReasonField id="pv-reason" value={reason} onChange={setReason} error={reasonMessage} hint="Required. Kept with this version and in the audit log." /></div>
+  ) : attendance ? (
     <>
       {detail.type.type === "attendance_rules" && !isDraftEdit && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/40 p-3">
@@ -552,9 +558,9 @@ export function PolicyVersionSheet({
         ? isReplacing ? `Replaces version ${replacing?.version}, which has not started. That version is cancelled and kept in the history.` : copyFrom ? `Copied from version ${copyFrom.version}. Nothing changes until you save or publish.` : null
         : "A new version never rewrites an earlier one: it takes over from the date you choose.";
 
-  if (attendance) {
+  if (attendance || leave) {
     // Centered dialog: the header and footer stay put, and only the form body scrolls inside the available height.
-    const width = detail.type.type === "attendance_rules" ? "sm:max-w-[880px]" : "sm:max-w-[560px]";
+    const width = detail.type.type === "attendance_rules" || leave ? "sm:max-w-[880px]" : "sm:max-w-[560px]";
     return (
       <>
         <Dialog open onOpenChange={(open) => !open && !working && requestClose()}>
@@ -810,7 +816,7 @@ function PreviewPanel({
           <dd>
             {preview.replaces
               ? `Version ${preview.replaces.version} stays in force and ends on ${formatDay(preview.replaces.closesOn)}.`
-              : "The built-in defaults apply, as they do today."}
+              : policyType === "leave_rules" ? "No leave policy applies before this date." : "The built-in defaults apply, as they do today."}
           </dd>
         </dl>
       )}
@@ -851,11 +857,11 @@ function PreviewPanel({
           <ul className="divide-y rounded-lg border">
             {preview.changes.map((change) => (
               <li key={change.field} className="flex flex-wrap items-center gap-x-3 gap-y-1 p-3">
-                <span className="text-sm font-medium">{labelOfField(schema, change.field)}</span>
+                <span className="text-sm font-medium">{policyType === "leave_rules" && change.field === "rules" ? "Leave type rules" : labelOfField(schema, change.field)}</span>
                 <span className="flex items-center gap-1.5 text-sm">
-                  <Badge variant="outline">{changeText(policyType, change.field, change.from)}</Badge>
+                  <Badge variant="outline">{policyType === "leave_rules" && change.field === "rules" ? `${Array.isArray(change.from) ? change.from.length : 0} type(s)` : changeText(policyType, change.field, change.from)}</Badge>
                   <ArrowRight className="size-3.5 text-muted-foreground" aria-hidden />
-                  <Badge variant="secondary">{changeText(policyType, change.field, change.to)}</Badge>
+                  <Badge variant="secondary">{policyType === "leave_rules" && change.field === "rules" ? `${Array.isArray(change.to) ? change.to.length : 0} type(s)` : changeText(policyType, change.field, change.to)}</Badge>
                 </span>
               </li>
             ))}

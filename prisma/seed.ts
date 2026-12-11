@@ -15,6 +15,27 @@ const prisma = new PrismaClient({ adapter });
 const SALT_ROUNDS = 12;
 const DEMO_PASSWORD = "Demo@1234"; // seed-only fixture data, not a real credential
 
+async function seedLeaveTypes(tenantId: string) {
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) throw new Error("DATABASE_URL (the hrms_app connection) must be set to seed demo leave types");
+  const appPrisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+  try {
+    await appPrisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+      for (const item of [
+        { code: "CL", name: "Casual Leave", category: "casual", paid: true, unit: "day" },
+        { code: "SL", name: "Sick Leave", category: "sick", paid: true, unit: "day" },
+        { code: "EL", name: "Earned Leave", category: "earned", paid: true, unit: "day" },
+        { code: "UL", name: "Unpaid Leave", category: "unpaid", paid: false, unit: "day" },
+      ]) {
+        await tx.leaveType.upsert({ where: { tenantId_code: { tenantId, code: item.code } }, create: { tenantId, ...item }, update: {} });
+      }
+    });
+  } finally {
+    await appPrisma.$disconnect();
+  }
+}
+
 const MODULES: { code: ModuleCode; name: string; description: string }[] = [
   { code: ModuleCode.CoreHr, name: "Core HR", description: "Employees, departments, designations" },
   { code: ModuleCode.Attendance, name: "Attendance", description: "Device punches, attendance register" },
@@ -73,10 +94,10 @@ async function seedPlatformAdmin() {
   // tenantId is null for platform_admin, and Postgres does not treat two NULLs as
   // duplicates under a unique index — upsert on the compound key can't detect
   // an existing row, so look it up manually to stay idempotent.
+  // An existing platform admin keeps the email and password it has: re-running the seed (`npm run db:seed`, documented as
+  // idempotent) must never reset a sign-in. SEED_PLATFORM_ADMIN_* only create the account the first time.
   const existing = await prisma.user.findFirst({ where: { tenantId: null, role: Role.PlatformAdmin } });
-  if (existing) {
-    await prisma.user.update({ where: { id: existing.id }, data: { email, password: passwordHash } });
-  } else {
+  if (!existing) {
     await prisma.user.create({ data: { tenantId: null, email, password: passwordHash, role: Role.PlatformAdmin, status: "active" } });
   }
 }
@@ -375,6 +396,7 @@ async function main() {
   await seedOwner(tenant.id);
   await seedSystemDefaults(tenant.id);
   await seedShift(tenant.id);
+  await seedLeaveTypes(tenant.id);
 
   console.log("Seed complete.");
 }

@@ -16,6 +16,7 @@ import { AttendanceExceptionsList } from "./exceptions-list";
 import { LiveAttendance } from "./live-attendance";
 import { AttendanceMatrix, type RegisterDay } from "./register-matrix";
 import { EMPTY_FILTERS, RegisterToolbar, activeFilterLabels, type FilterOptions, type RegisterFilters } from "./register-filters";
+import type { EmployeeChoice } from "@/components/attendance/employee-choice-combobox";
 
 type Result = { items: RegisterDay[]; total: number; page: number; timezone?: string; summary?: { employeeDays: number; present: number; late: number; missingPunch: number; absent: number } };
 type Punch = { id: string; at: string; direction: string; source: string; flags: string[]; distanceBand: string | null; reviewed: boolean;
@@ -38,7 +39,9 @@ export function AttendanceRegisterPage({ canCorrect, canOverride, timezone = "UT
   const [to, setTo] = useState(() => initial.to ?? todayIn(timezone));
   const [dailyDate, setDailyDate] = useState(() => initial.from ?? todayIn(timezone));
   const [filters, setFilters] = useState<RegisterFilters>(() => ({ ...EMPTY_FILTERS, employeeId: initial.employeeId ?? "" }));
-  const [search, setSearch] = useState(""); const [filtersOpen, setFiltersOpen] = useState(false);
+  // The picked employee, kept so its name survives a reload of the choices. The filter itself is `filters.employeeId`.
+  const [employee, setEmployee] = useState<EmployeeChoice | null>(null); const [filtersOpen, setFiltersOpen] = useState(false);
+  const initialEmployeeId = initial.employeeId ?? "";
   const [page, setPage] = useState(1);
   const [options, setOptions] = useState<FilterOptions | null>(null); const [optionsError, setOptionsError] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null); const [loading, setLoading] = useState(false); const [error, setError] = useState<string | null>(null);
@@ -53,7 +56,9 @@ export function AttendanceRegisterPage({ canCorrect, canOverride, timezone = "UT
   const range = view === "daily" ? { from: dailyDate, to: dailyDate } : { from, to };
   const tableView = view === "matrix" || view === "daily";
   const scope = { status: tableView, flag: tableView };
-  const chipCount = activeFilterLabels(filters, options, scope).length + (search.trim() ? 1 : 0);
+  // The chosen employee, or the options' copy of it when the page opened on a linked employee (no pick yet).
+  const employeeValue = employee?.id === filters.employeeId ? employee : (options?.employees.find((item) => item.id === filters.employeeId) ?? null);
+  const chipCount = activeFilterLabels(filters, options, scope, employeeValue).length;
 
   const load = useCallback(async () => {
     if (!tableView) return;
@@ -67,16 +72,16 @@ export function AttendanceRegisterPage({ canCorrect, canOverride, timezone = "UT
   }, [range.from, range.to, tableView, page, filters]);
   useEffect(() => { queueMicrotask(() => void load()); }, [load]);
 
+  // Organization choices, plus the linked employee (if the page opened on one) so its chip can be named.
   useEffect(() => { if (view === "live") return; const query = new URLSearchParams({ from: range.from, to: range.to });
+    if (initialEmployeeId) query.set("employeeId", initialEmployeeId);
     apiClient<FilterOptions>(`/api/attendance/filter-options?${query}`).then((value) => { setOptions(value); setOptionsError(null); })
       .catch((cause: unknown) => { setOptions(null); setOptionsError(cause instanceof Error ? cause.message : "Filter choices could not be loaded."); }); },
-  [range.from, range.to, view]);
-
-  const needle = search.trim().toLowerCase();
-  const employeeChoices = (options?.employees ?? []).filter((item) => !needle || item.name.toLowerCase().includes(needle) || item.code.toLowerCase().includes(needle) || item.id === filters.employeeId);
+  [range.from, range.to, view, initialEmployeeId]);
 
   const changeView = (next: View) => { setView(next); setPage(1); setFiltersOpen(false); };
   const changeFilters = (next: RegisterFilters) => { setFilters(next); setPage(1); };
+  const pickEmployee = (choice: EmployeeChoice | null) => { setEmployee(choice); changeFilters({ ...filters, employeeId: choice?.id ?? "" }); };
 
   const open = async (day: RegisterDay) => { setSelected(day); setCorrectionStatus(day.status); setPunches(null); setBranchZone(null); setSelectedLocked(false);
     setPayableFraction(["absent", "missing_punch"].includes(day.status) ? "0" : day.status === "half_day" ? "0.5" : "1");
@@ -146,8 +151,9 @@ export function AttendanceRegisterPage({ canCorrect, canOverride, timezone = "UT
       </TabsList></div>
     </Tabs>
 
-    {view !== "live" && <RegisterToolbar search={search} onSearch={setSearch} dateFields={dateFields} filters={filters} onFilters={changeFilters}
-      options={options} optionsError={optionsError} scope={scope} open={filtersOpen} onOpenChange={setFiltersOpen} employeeChoices={employeeChoices} />}
+    {view !== "live" && <RegisterToolbar dateFields={dateFields} filters={filters} onFilters={changeFilters}
+      options={options} optionsError={optionsError} scope={scope} open={filtersOpen} onOpenChange={setFiltersOpen}
+      range={range} employee={employeeValue} onEmployee={pickEmployee} />}
 
     {view === "live" && <LiveAttendance />}
 

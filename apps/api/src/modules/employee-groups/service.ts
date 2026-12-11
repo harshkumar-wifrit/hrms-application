@@ -356,15 +356,15 @@ export const policyScopeFor = async (
   const tenantId = getTenantContext()?.tenantId;
   if (!tenantId) throw new Error("policyScopeFor must run inside a tenant's context");
   const day = dateOfIso(date);
-  const [employee, events, membership] = await Promise.all([
-    db.employee.findUnique({ where: { id: employeeId }, select: { id: true, tenantId: true, legalEntityId: true, branchId: true, departmentId: true, designationId: true, managerId: true, status: true } }),
-    db.employmentEvent.findMany({ where: { employeeId }, select: { id: true, type: true, effectiveDate: true, changes: true, createdAt: true } }),
-    db.employeeGroupMembership.findFirst({
-      where: { employeeId, cancelledAt: null, effectiveFrom: { lte: day }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: day } }] },
-      orderBy: { effectiveFrom: "desc" },
-      select: { groupId: true },
-    }),
-  ]);
+  // Sequential: `db` is often a caller's transaction (leave postings, attendance processing) — one connection, on which
+  // pg refuses overlapping queries (deprecated, removed in pg 9).
+  const employee = await db.employee.findUnique({ where: { id: employeeId }, select: { id: true, tenantId: true, legalEntityId: true, branchId: true, departmentId: true, designationId: true, managerId: true, status: true } });
+  const events = await db.employmentEvent.findMany({ where: { employeeId }, select: { id: true, type: true, effectiveDate: true, changes: true, createdAt: true } });
+  const membership = await db.employeeGroupMembership.findFirst({
+    where: { employeeId, cancelledAt: null, effectiveFrom: { lte: day }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: day } }] },
+    orderBy: { effectiveFrom: "desc" },
+    select: { groupId: true },
+  });
   if (!employee || employee.tenantId !== tenantId) throw new AppError(404, "NOT_FOUND", "Employee not found");
   const projection: Projection = {
     legalEntityId: employee.legalEntityId,

@@ -119,6 +119,54 @@ describe("overnight attribution", () => {
   });
 });
 
+describe("today's workday after a completed earlier day (view)", () => {
+  // Day shift 10 Dec 09:00–18:00 (Early Clock In 60 min, Automatic Clock Out 180 min), recorded as worked on 10 Dec.
+  const dayShift10 = (punches: SessionPunch[]) => candidate(schedule("2026-12-10", "2026-12-10T09:00:00.000Z", "2026-12-10T18:00:00.000Z"), 60, 180, punches);
+  const worked10 = [
+    punch("in", "2026-12-10T09:00:00.000Z", { clientMeta: { attendanceDate: "2026-12-10" } }),
+    punch("out", "2026-12-10T17:47:00.000Z", { clientMeta: { attendanceDate: "2026-12-10" } }),
+  ];
+  const autoClosed10 = [
+    punch("in", "2026-12-10T09:00:00.000Z", { clientMeta: { attendanceDate: "2026-12-10" } }),
+    punch("out", "2026-12-10T21:00:00.000Z", { source: "system", clientMeta: { attendanceDate: "2026-12-10" } }),
+  ];
+  // Night shift 11 Dec 18:00 → 12 Dec 05:00; its Clock In window opens 17:00 on 11 Dec.
+  const night11 = candidate(schedule("2026-12-11", "2026-12-11T18:00:00.000Z", "2026-12-12T05:00:00.000Z"), 60, 180);
+
+  it("completed yesterday and the next workday's window not yet open: the view is today's workday, not yesterday", () => {
+    const at = Date.parse("2026-12-11T15:00:00.000Z");
+    expect(chooseWorkday([dayShift10(worked10), night11], at, "view", "2026-12-11")?.date).toBe("2026-12-11");
+  });
+
+  it("the same state for the Clock In route: today's workday, whose window the caller then refuses as not yet open", () => {
+    const at = Date.parse("2026-12-11T15:00:00.000Z");
+    expect(chooseWorkday([dayShift10(worked10), night11], at, "in", "2026-12-11")?.date).toBe("2026-12-11");
+  });
+
+  it("a morning shift before its Clock In window: today's workday, not the completed day before", () => {
+    const today = candidate(schedule("2026-12-11", "2026-12-11T09:00:00.000Z", "2026-12-11T18:00:00.000Z"), 60, 180);
+    const at = Date.parse("2026-12-11T07:00:00.000Z");
+    expect(chooseWorkday([dayShift10(worked10), today], at, "view", "2026-12-11")?.date).toBe("2026-12-11");
+  });
+
+  it("an earlier day closed automatically and pending review stays the view until it is reviewed", () => {
+    const at = Date.parse("2026-12-11T15:00:00.000Z");
+    expect(chooseWorkday([dayShift10(autoClosed10), night11], at, "view", "2026-12-11")?.date).toBe("2026-12-10");
+  });
+
+  it("a next day that is not today does not replace the completed day (no change between workdays)", () => {
+    const tomorrow = candidate(schedule("2026-12-12", "2026-12-12T09:00:00.000Z", "2026-12-12T18:00:00.000Z"), 60, 180);
+    const at = Date.parse("2026-12-10T20:00:00.000Z");
+    expect(chooseWorkday([dayShift10(worked10), tomorrow], at, "view", "2026-12-10")?.date).toBe("2026-12-10");
+  });
+
+  it("an open session still wins over today's upcoming workday", () => {
+    const at = Date.parse("2026-12-10T12:00:00.000Z");
+    const openDay = dayShift10([worked10[0]!]);
+    expect(chooseWorkday([openDay, night11], at, "view", "2026-12-10")?.date).toBe("2026-12-10");
+  });
+});
+
 describe("single Clock In and Clock Out (punchRejection)", () => {
   const day = (punches: SessionPunch[] = [], early: number | null = 120, auto: number | null = 240) =>
     candidate(schedule("2026-12-10", "2026-12-10T09:00:00.000Z", "2026-12-10T18:00:00.000Z"), early, auto, punches);

@@ -11,6 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { StatusBadge } from "@/components/status-badge";
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { apiClient, ApiError } from "@/lib/api-client";
+import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { NewTenantSheet } from "./new-tenant-sheet";
 
 const STATUS_FILTERS: { value: TenantStatus | "all"; label: string }[] = [
@@ -51,14 +52,9 @@ export function TenantsPage() {
   const [tenants, setTenants] = useState<TenantListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search.trim(), 300);
   const [status, setStatus] = useState<TenantStatus | "all">("all");
   const [sheetOpen, setSheetOpen] = useState(false);
-
-  useEffect(() => {
-    const handle = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(handle);
-  }, [search]);
 
   // The manual-trigger counterpart of the effect below (retry button, post-create refresh) — a
   // plain setState call from an event handler, not a setState call from inside an effect.

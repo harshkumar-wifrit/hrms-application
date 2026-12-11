@@ -58,6 +58,25 @@ In Progress — **implemented and locally verified 2026-12-10; not committed, no
 
 <!-- Any extra notes -->
 
+### Specs 57 and 58 implementation handover (2026-12-11)
+
+Spec 57 leave types and policies: implementation inspected; configuration, gender/tenure/probation eligibility, day/hour units, group/branch/entity scopes, version dates and precedence are present. No functional checks were run in this implementation pass. Employment type is not an Employee attribute or a Spec 57 policy field; department is not a direct Spec 57 policy scope. A product and data-model decision is needed before either becomes a separate eligibility dimension. Spec 59 accrual execution and Spec 60 requests remain out of scope.
+
+Spec 58 leave ledger: implementation inspected; append-only database protection, Decimal sums, audit reasons, tenant-scoped posting, overdraft locks and per-row import keys are present. This pass added commit-time duplicate-pair enforcement, narrowed the managerial self-read exception to an effective team grant, included the manager's own record in the leave employee picker, and made the mobile tab list scrollable with a visible cue. Existing local changes are preserved on `feature/attendance-lifecycle`; no branch, migration, commit, functional test or database write was performed. The authorized local `hrms_dev` migration status is up to date. Cross-batch duplicate semantics remain undecided in `decisions-made.md`.
+
+### Specs 57 and 58 stabilization (2026-12-11)
+
+Status: **implemented and locally verified; not committed, not owner-approved, not run on Neon.** Branch `feature/attendance-lifecycle` (existing uncommitted work preserved). Decisions OB-1 … WRK-1 in `decisions-made.md` ("Specs 57–58 stabilization").
+
+- Opening balances: one per employee, leave type and date across batches (OB-1); another date refused provisionally (OB-2, owner to decide); preview and commit both check, the commit after `lockLeaveBalance`; no unique index because the local database holds the QA duplicate (OB-3, rows kept).
+- Probation history (G-08): `probationStatusOn` reconstructs a past date from join/rejoin and confirmation events and the audit trail of set/extended/cleared end dates (G08-R1); `checkEligibility` uses it. Automatic completion vs explicit confirmation stays open (G08-R2).
+- Leave self-service: own leave record readable with `leave:read` at any scope + `leave:apply` at self (LV-SELF-1), replacing the team-only exception. `leave:adjust` is Deny-only (LV-ADJ-1). Overdraft checked against the allowance in force on every later date (LV-OD-1).
+- Owner leave balances page no longer requests `/api/leave/me/balances` (`useApiResource` accepts `null`).
+- Attendance filter-options: `self`-only grant is 403 (ATT-PICK-1); the register page refuses such a session; the "4 instead of 3" test failure was a fixture defect.
+- pg concurrent-query warning removed from the leave paths (PG-SEQ-1; other modules listed). `schema.prisma` aligned with the leave ledger migration's constraint names (MIG-1); back-fill reviewed (MIG-2).
+- Tests: `leave-stabilization.int.test.ts` (13), `attendance-employee-search.int.test.ts` (9, fixture fixed + 3 regressions), `leave-verification.int.test.ts` (adapted to OB-1), `override-policy.test.ts` (LV-ADJ-1).
+- Worker crash (WRK-1): Two-worker runs (the config default, `maxWorkers: 2`) crashed in 1 of 75 files (`documents`, fresh database) and then 2 of 75 (`attendance-management`, `audit-completeness`), exit `3221226505` = `0xC0000409`, every time in a different file that passes alone, and with no assertion failure. `--report-on-fatalerror` wrote no report, so it is not a V8 fatal error (heap exhaustion would write one): it is a native fail-fast below V8 in the forked worker. Serial run (`--maxWorkers=1`): **75/75 files, 2,805 passed, 34 todo, 0 failed, 0 errors** (1,411 s). No orphaned Postgres was left by any run. Conditions: Node 24.15.0 on Windows, Vitest 5.0.3 forks pool, about 2.3 GB of 15.3 GB RAM free with three duplicate `npm run dev` stacks running (not stopped: not started by this session). Root cause not determined; reduced concurrency is a reliable workaround, not a fix. Matches the earlier records (spec 42, spec 48: `isolation`, `rls`, `audit`, `module-gating`). Suggested next steps: run on Linux CI, try another Node 24 patch or Node 22 LTS, run with the duplicate dev stacks stopped.
+
 ## History
 
 <!-- Keep this updated. Earliest to latest -->

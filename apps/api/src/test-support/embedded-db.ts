@@ -138,26 +138,78 @@ const recoverFromPreviousRun = async (port: number, dataDir: string): Promise<vo
     console.log(`[integration] stopping the test Postgres left behind by a previous run (port ${candidate})`);
     await pgCtlStop(dataDir);
   }
+  // A postmaster that no longer answers (hung, or left by a run that was killed) keeps its io_worker and backend children
+  // alive. It is ended with its whole process tree, and only when its command line names this data directory.
+  const leftover = pidFilePid(dataDir);
+  if (leftover !== null && ownsDataDir(leftover, dataDir)) {
+    console.log(`[integration] ending the test Postgres left behind by a previous run (pid ${leftover}) and its child processes`);
+    endProcessTree(leftover);
+  }
   // Nothing answers on its port, so any postmaster.pid left is stale.
   removeStalePidFile(dataDir);
   if (await canConnect(port)) throw new Error(portBusyMessage(port));
 };
 
-/** Synchronous last resort for `process.on("exit")`: no async work is allowed there. */
-const killByPidFileSync = (dataDir: string): void => {
-  let pid: number;
+/** The postmaster pid a data directory recorded (line 1 of its postmaster.pid), or null. */
+const pidFilePid = (dataDir: string): number | null => {
   try {
-    pid = Number(fs.readFileSync(path.join(dataDir, "postmaster.pid"), "utf8").split(/\r?\n/)[0]);
+    const pid = Number(fs.readFileSync(path.join(dataDir, "postmaster.pid"), "utf8").split(/\r?\n/)[0]);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
   } catch {
-    return;
+    return null;
   }
-  if (!Number.isInteger(pid) || pid <= 0) return;
+};
+
+const normalisePath = (value: string): string => value.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+
+/**
+ * Whether a process command line names `dataDir` as a whole path and is a postgres process. Pure: the match ends at a quote,
+ * whitespace or the end of the line, so `.test-db-verify-1` never matches `.test-db`, and `.dev-db` never matches either.
+ */
+export const commandLineNamesDataDir = (commandLine: string, dataDir: string): boolean => {
+  const line = normalisePath(commandLine);
+  const target = normalisePath(dataDir);
+  if (!line.includes("postgres") || !target) return false;
+  const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`${escaped}(?=["'\\s]|$)`).test(line);
+};
+
+/**
+ * Whether the live process `pid` is a postgres started on exactly `dataDir`: its command line names that directory as a
+ * whole path (so `.test-db-verify-1` never matches `.test-db`, and the development database never matches). A pid that
+ * no longer exists, or whose command line cannot be read, is not ours.
+ */
+const ownsDataDir = (pid: number, dataDir: string): boolean => {
+  let commandLine = "";
   try {
-    if (process.platform === "win32") execFileSync("taskkill", ["/pid", String(pid), "/f", "/t"], { stdio: "ignore" });
-    else process.kill(pid, "SIGINT");
+    commandLine = process.platform === "win32"
+      ? execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+          `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+      : execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return false;
+  }
+  return commandLineNamesDataDir(commandLine, dataDir);
+};
+
+/**
+ * Ends a postmaster together with its child processes (io_worker, checkpointer, backends…). On Windows `taskkill /t` walks
+ * the process tree; children are reaped only while their parent is still alive, which is why this runs on the postmaster
+ * before anything else.
+ */
+const endProcessTree = (pid: number): void => {
+  try {
+    if (process.platform === "win32") execFileSync("taskkill", ["/pid", String(pid), "/t", "/f"], { stdio: "ignore" });
+    else process.kill(pid, "SIGKILL");
   } catch {
     // already gone
   }
+};
+
+/** Synchronous last resort for `process.on("exit")`: no async work is allowed there. */
+const killByPidFileSync = (dataDir: string): void => {
+  const pid = pidFilePid(dataDir);
+  if (pid !== null && ownsDataDir(pid, dataDir)) endProcessTree(pid);
 };
 
 let started: EmbeddedServer | null = null;
@@ -214,7 +266,10 @@ ${logTail}
     started = null;
     process.off("exit", onExit);
     await server.stop();
-    // The package ends the process by force on Windows, which leaves its lock file behind; the server is gone by now.
+    // A clean stop removes the lock file. If the postmaster is still alive after it (a failed stop), end its tree here,
+    // so no io_worker outlives this run. The package ends the process by force on Windows, which leaves its lock file behind.
+    const leftover = pidFilePid(databaseDir);
+    if (leftover !== null && ownsDataDir(leftover, databaseDir)) endProcessTree(leftover);
     fs.rmSync(path.join(databaseDir, "postmaster.pid"), { force: true });
   };
   // If the runner dies without reaching teardown (uncaught exception, process.exit), this still reaps the

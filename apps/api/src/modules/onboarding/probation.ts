@@ -102,3 +102,89 @@ export const clearProbationOnConfirmation = async (tx: Tx, params: { tenantId: s
     diff: { probationEndDate: { from: employee.probationEndDate ? isoDateOf(employee.probationEndDate) : null, to: null } },
   });
 };
+
+// ─── Probation status on a date (G-08 historical reconstruction) ───────────────────────────────────────────────────
+
+/**
+ * What the records say about probation on one date, for any reader that needs history (leave eligibility now; accrual in
+ * Spec 59). Only authoritative records are used, nothing is inferred:
+ * - the employment spell: the last `join`/`rejoin` event on or before the date (else `Employee.joinedAt`);
+ * - the confirmation: the spell's most recently recorded `confirmation` event (a correction is a new event, spec 35);
+ * - the probation end date: the current `Employee.probationEndDate`, or — once a confirmation cleared it — the dates the
+ *   append-only audit trail recorded when it was set, extended (HR typed a new date) or cleared (`employee.probation_set`,
+ *   `employee.probation_cleared`). There is no separate extension event: an extension is a newer end date.
+ *
+ * `scheduled_end_passed` (the end date is behind the date and no confirmation has taken effect) and `end_unknown` (a later
+ * confirmation shows a probation existed, but no record says when it was due to end) are reported, not resolved: whether
+ * probation completes automatically on its end date or only by a confirmation is decision G-08, not made here.
+ */
+export type ProbationStatus = "not_employed" | "no_probation" | "on_probation" | "scheduled_end_passed" | "confirmed" | "end_unknown";
+
+export type ProbationStatusOn = {
+  status: ProbationStatus;
+  /** First day of the employment spell the date falls in. */
+  spellStart: string | null;
+  /** The recorded last day of probation for that spell, when one is known. */
+  probationEndDate: string | null;
+  endDateSource: "employee" | "audit" | null;
+  /** Effective date of the spell's confirmation (it may be after `onDate`). */
+  confirmedOn: string | null;
+};
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const recordedDate = (value: unknown): string | null => (typeof value === "string" && ISO_DATE.test(value) ? value : null);
+
+type ProbationReader = Pick<TenantTransactionClient, "employee" | "employmentEvent" | "auditLog">;
+
+export const probationStatusOn = async (db: ProbationReader, employeeId: string, onDate: string): Promise<ProbationStatusOn> => {
+  // One query at a time: `db` may be one transaction connection.
+  const employee = await db.employee.findUnique({ where: { id: employeeId }, select: { joinedAt: true, probationEndDate: true } });
+  if (!employee) return { status: "not_employed", spellStart: null, probationEndDate: null, endDateSource: null, confirmedOn: null };
+  const events = await db.employmentEvent.findMany({
+    where: { employeeId, type: { in: ["join", "rejoin", "confirmation"] } },
+    orderBy: [{ effectiveDate: "asc" }, { createdAt: "asc" }],
+    select: { type: true, effectiveDate: true, createdAt: true },
+  });
+  const starts = events.filter((event) => event.type === "join" || event.type === "rejoin").map((event) => isoDateOf(event.effectiveDate));
+  const spellStart = starts.length ? [...starts].reverse().find((start) => start <= onDate) ?? null : isoDateOf(employee.joinedAt) <= onDate ? isoDateOf(employee.joinedAt) : null;
+  if (spellStart === null) return { status: "not_employed", spellStart: null, probationEndDate: null, endDateSource: null, confirmedOn: null };
+  const nextSpell = starts.find((start) => start > spellStart) ?? null;
+  const inSpell = (date: string) => date >= spellStart && (nextSpell === null || date < nextSpell);
+
+  const confirmation = events
+    .filter((event) => event.type === "confirmation" && inSpell(isoDateOf(event.effectiveDate)))
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+    .at(-1);
+  const confirmedOn = confirmation ? isoDateOf(confirmation.effectiveDate) : null;
+
+  let probationEndDate: string | null = null;
+  let endDateSource: ProbationStatusOn["endDateSource"] = null;
+  const current = employee.probationEndDate ? isoDateOf(employee.probationEndDate) : null;
+  if (current && inSpell(current)) {
+    probationEndDate = current;
+    endDateSource = "employee";
+  } else if (current === null && !(confirmedOn !== null && confirmedOn <= onDate)) {
+    // The current row was cleared (a confirmation, or HR removing the date): the audit trail keeps what it said.
+    const rows = await db.auditLog.findMany({
+      where: { recordType: "Employee", recordId: employeeId, action: { in: ["employee.probation_set", "employee.probation_cleared"] } },
+      orderBy: { createdAt: "asc" },
+      select: { action: true, diff: true },
+    });
+    let known: string | null = null;
+    for (const row of rows) {
+      const change = (row.diff as { probationEndDate?: { from?: unknown; to?: unknown } } | null)?.probationEndDate;
+      if (!change) continue;
+      if (row.action === "employee.probation_cleared") known = recordedDate(change.from) ?? known;
+      else known = change.to === null ? null : recordedDate(change.to) ?? known;
+    }
+    if (known && inSpell(known)) {
+      probationEndDate = known;
+      endDateSource = "audit";
+    }
+  }
+
+  const base = { spellStart, probationEndDate, endDateSource, confirmedOn };
+  if (confirmedOn !== null && confirmedOn <= onDate) return { status: "confirmed", ...base };
+  if (probationEndDate !== null) return { status: onDate <= probationEndDate ? "on_probation" : "scheduled_end_passed", ...base };
+  return { status: confirmedOn !== null ? "end_unknown" : "no_probation", ...base };
+};

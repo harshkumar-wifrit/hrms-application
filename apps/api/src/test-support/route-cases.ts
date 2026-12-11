@@ -395,6 +395,7 @@ const org = (kind: "department" | "designation", base: string, module: ModuleCod
 const CORE_HR = "/api/core-hr";
 const SETTINGS = "/api/settings";
 const ATTENDANCE = "/api/attendance";
+const LEAVE = "/api/leave";
 const DOCUMENTS = "/api/documents";
 const APPROVALS = "/api/approvals";
 
@@ -566,7 +567,46 @@ const importBatchPath = async (ctx: IsolationContext, suffix = ""): Promise<stri
   return `${CORE_HR}/imports/${batch.id}${suffix}`;
 };
 
+const leaveBatchPath = async (ctx: IsolationContext, suffix = "", foreign = false): Promise<string> => {
+  const tenant = foreign ? ctx.b.tenant : ctx.a.tenant;
+  const user = foreign ? ctx.b.rows.user : ctx.a.admin;
+  const batch = await ownerPrisma.importBatch.create({ data: { tenantId: tenant.id, uploadedBy: user.id,
+    kind: "leave_opening_balance", status: "validated", fileName: "leave.csv", fileHash: randomUUID() } });
+  return `${LEAVE}/imports/${batch.id}${suffix}`;
+};
+
 export const ROUTE_CASES: Record<string, RouteCase> = {
+  [`GET ${LEAVE}/me/balances`]: { kind: "tenant", module: "attendance", permission: "leave:read", own: () => ({ path: `${LEAVE}/me/balances`, status: 200 }) },
+  [`GET ${LEAVE}/me/ledger`]: { kind: "tenant", module: "attendance", permission: "leave:read", own: () => ({ path: `${LEAVE}/me/ledger`, status: 200 }) },
+  [`GET ${LEAVE}/employees`]: { kind: "tenant", module: "attendance", permission: "leave:read", own: () => ({ path: `${LEAVE}/employees`, status: 200 }) },
+  [`GET ${LEAVE}/employees/:id/balances`]: { kind: "tenant", module: "attendance", permission: "leave:read",
+    foreign: (ctx) => ({ path: `${LEAVE}/employees/${ctx.b.rows.employee.id}/balances` }),
+    own: (ctx) => ({ path: `${LEAVE}/employees/${ctx.a.rows.employee.id}/balances`, status: 200 }) },
+  [`GET ${LEAVE}/employees/:id/ledger`]: { kind: "tenant", module: "attendance", permission: "leave:read",
+    foreign: (ctx) => ({ path: `${LEAVE}/employees/${ctx.b.rows.employee.id}/ledger` }),
+    own: (ctx) => ({ path: `${LEAVE}/employees/${ctx.a.rows.employee.id}/ledger`, status: 200 }) },
+  [`GET ${LEAVE}/locked/ledger`]: { kind: "tenant", module: "attendance", permission: "attendance:read-locked",
+    own: (ctx) => ({ path: `${LEAVE}/locked/ledger?employeeId=${ctx.a.rows.employee.id}&from=2025-01-01&to=2025-01-31`, status: 200 }) },
+  [`POST ${LEAVE}/adjustments`]: { kind: "tenant", module: "attendance", permission: "leave:adjust", smuggledInputStatus: { body: 400 },
+    foreignRefs: (ctx) => [{ path: `${LEAVE}/adjustments`, body: { employeeId: ctx.b.rows.employee.id, leaveTypeId: ctx.a.rows.leaveType.id,
+      direction: "credit", quantity: "1.00", reason: "Probe", idempotencyKey: randomUUID() } },
+      { path: `${LEAVE}/adjustments`, body: { employeeId: ctx.a.rows.employee.id, leaveTypeId: ctx.b.rows.leaveType.id,
+        direction: "credit", quantity: "1.00", reason: "Probe", idempotencyKey: randomUUID() } }],
+    own: (ctx) => ({ path: `${LEAVE}/adjustments`, body: { employeeId: ctx.a.rows.employee.id, leaveTypeId: ctx.a.rows.leaveType.id,
+      direction: "credit", quantity: "1.00", reason: "Probe", idempotencyKey: randomUUID() }, status: 409 }) },
+  [`GET ${LEAVE}/imports/template.csv`]: { kind: "tenant", module: "attendance", permission: "leave:adjust", own: () => ({ path: `${LEAVE}/imports/template.csv`, status: 200 }) },
+  [`POST ${LEAVE}/imports`]: { kind: "tenant", module: "attendance", permission: "leave:adjust", own: () => ({ path: `${LEAVE}/imports`, body: {}, status: 400 }) },
+  ...Object.fromEntries(["", "/preview", "/results", "/errors.csv", "/reconciliation.csv"].map((suffix) => [
+    `GET ${LEAVE}/imports/:id${suffix}`, { kind: "tenant", module: "attendance", permission: "leave:adjust",
+      foreign: async (ctx: IsolationContext) => ({ path: await leaveBatchPath(ctx, suffix, true) }),
+      own: async (ctx: IsolationContext) => ({ path: await leaveBatchPath(ctx, suffix), status: 200 }) },
+  ])),
+  [`POST ${LEAVE}/imports/:id/commit`]: { kind: "tenant", module: "attendance", permission: "leave:adjust", smuggledInputStatus: { body: 400 },
+    foreign: async (ctx) => ({ path: await leaveBatchPath(ctx, "/commit", true), body: { mode: "all_or_nothing" } }),
+    own: async (ctx) => ({ path: await leaveBatchPath(ctx, "/commit"), body: { mode: "all_or_nothing" }, status: 202 }) },
+  [`DELETE ${LEAVE}/imports/:id`]: { kind: "tenant", module: "attendance", permission: "leave:adjust",
+    foreign: async (ctx) => ({ path: await leaveBatchPath(ctx, "", true) }),
+    own: async (ctx) => ({ path: await leaveBatchPath(ctx), status: 200 }) },
   // The sweep tenant has no published attendance rules; authorized access reaches that configuration gate.
   "GET /api/attendance/me": { kind: "tenant", module: "attendance", permission: ["attendance:read", "attendance:check-in"], own: () => ({ path: "/api/attendance/me", status: 409 }) },
   "GET /api/attendance/me/eligibility": { kind: "tenant", module: "attendance", permission: ["attendance:read", "attendance:check-in"], own: () => ({ path: "/api/attendance/me/eligibility", status: 200 }) },
@@ -1600,19 +1640,56 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
       return { path: `${SETTINGS}/employee-groups/${group.id}/members/${membership.id}/end`, body: { effectiveFrom: "2031-01-08", changeReason: "Isolation sweep membership end" }, status: 200 };
     },
   },
+  [`GET ${SETTINGS}/leave-types`]: {
+    kind: "tenant", permission: "leave:policy",
+    own: () => ({ path: `${SETTINGS}/leave-types`, status: 200 }),
+  },
+  [`GET ${SETTINGS}/leave-document-types`]: {
+    kind: "tenant", permission: "leave:policy",
+    own: () => ({ path: `${SETTINGS}/leave-document-types`, status: 200 }),
+  },
+  [`POST ${SETTINGS}/leave-types`]: {
+    kind: "tenant", permission: "leave:policy", smuggledInputStatus: { body: 400 },
+    own: (ctx) => ({ path: `${SETTINGS}/leave-types`, body: { code: ctx.unique("LV").replaceAll("-", "_").toUpperCase().slice(0, 32), name: "Study leave", category: "other", paid: true, unit: "day" }, status: 201 }),
+  },
+  [`PATCH ${SETTINGS}/leave-types/:id`]: {
+    kind: "tenant", permission: "leave:policy", smuggledInputStatus: { body: 400 },
+    // Tenant B's own leave type: created before the snapshot, so the probe itself changes nothing.
+    foreign: (ctx) => ({ path: `${SETTINGS}/leave-types/${ctx.b.rows.leaveType.id}`, body: { name: "Changed" } }),
+    own: async (ctx) => {
+      const item = await ownerPrisma.leaveType.create({ data: { tenantId: ctx.a.tenant.id, code: ctx.unique("L").replaceAll("-", "_").toUpperCase().slice(0, 32), name: "Study leave", category: "other", paid: true, unit: "day" } });
+      return { path: `${SETTINGS}/leave-types/${item.id}`, body: { name: "Updated study leave" }, status: 200 };
+    },
+  },
+  [`POST ${SETTINGS}/leave-types/:id/activate`]: {
+    kind: "tenant", permission: "leave:policy",
+    foreign: (ctx) => ({ path: `${SETTINGS}/leave-types/${ctx.b.rows.leaveType.id}/activate` }),
+    own: async (ctx) => {
+      const item = await ownerPrisma.leaveType.create({ data: { tenantId: ctx.a.tenant.id, code: ctx.unique("L").replaceAll("-", "_").toUpperCase().slice(0, 32), name: "Study leave", category: "other", paid: true, unit: "day", status: "inactive" } });
+      return { path: `${SETTINGS}/leave-types/${item.id}/activate`, status: 200 };
+    },
+  },
+  [`POST ${SETTINGS}/leave-types/:id/deactivate`]: {
+    kind: "tenant", permission: "leave:policy",
+    foreign: (ctx) => ({ path: `${SETTINGS}/leave-types/${ctx.b.rows.leaveType.id}/deactivate` }),
+    own: async (ctx) => {
+      const item = await ownerPrisma.leaveType.create({ data: { tenantId: ctx.a.tenant.id, code: ctx.unique("L").replaceAll("-", "_").toUpperCase().slice(0, 32), name: "Study leave", category: "other", paid: true, unit: "day" } });
+      return { path: `${SETTINGS}/leave-types/${item.id}/deactivate`, status: 200 };
+    },
+  },
   [`GET ${SETTINGS}/policies`]: {
     kind: "tenant",
-    permission: "policy:configure",
+    permission: ["policy:configure", "leave:policy"],
     own: () => ({ path: `${SETTINGS}/policies`, status: 200 }),
   },
   [`GET ${SETTINGS}/policies/:type`]: {
     kind: "tenant",
-    permission: "policy:configure",
+    permission: ["policy:configure", "leave:policy"],
     own: () => ({ path: `${SETTINGS}/policies/employee_id_format`, status: 200 }),
   },
   [`GET ${SETTINGS}/policies/versions/:id/end-impact`]: {
     kind: "tenant",
-    permission: "policy:configure",
+    permission: ["policy:configure", "leave:policy"],
     smuggledInputStatus: { query: 400 },
     foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}/end-impact?effectiveFrom=2031-01-01` }),
     own: async (ctx) => {
@@ -1629,7 +1706,7 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
   },
   [`POST ${SETTINGS}/policies/:type/preview`]: {
     kind: "tenant",
-    permission: "policy:configure",
+    permission: ["policy:configure", "leave:policy"],
     foreignRefs: (ctx) => [
       { path: `${SETTINGS}/policies/employee_id_format/preview`, body: policyBody(ctx, { scopeType: "entity", scopeId: ctx.b.rows.legalEntity.id }) },
       { path: `${SETTINGS}/policies/employee_id_format/preview`, body: policyBody(ctx, { scopeType: "branch", scopeId: ctx.b.rows.branch.id }) },
@@ -1638,7 +1715,7 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
   },
   [`POST ${SETTINGS}/policies/:type/drafts`]: {
     kind: "tenant",
-    permission: "policy:configure",
+    permission: ["policy:configure", "leave:policy"],
     foreignRefs: (ctx) => [
       { path: `${SETTINGS}/policies/employee_id_format/drafts`, body: policyBody(ctx, { scopeType: "entity", scopeId: ctx.b.rows.legalEntity.id }) },
       { path: `${SETTINGS}/policies/employee_id_format/drafts`, body: policyBody(ctx, { scopeType: "branch", scopeId: ctx.b.rows.branch.id }) },
@@ -1655,25 +1732,25 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
   },
   [`PATCH ${SETTINGS}/policies/versions/:id`]: {
     kind: "tenant",
-    permission: "policy:configure",
+    permission: ["policy:configure", "leave:policy"],
     foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}`, body: policyEditBody() }),
     own: async (ctx) => ({ path: `${SETTINGS}/policies/versions/${(await ctx.fresh.policyDraft()).id}`, body: policyEditBody(), status: 200 }),
   },
   [`DELETE ${SETTINGS}/policies/versions/:id`]: {
     kind: "tenant",
-    permission: "policy:configure",
+    permission: ["policy:configure", "leave:policy"],
     foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}` }),
     own: async (ctx) => ({ path: `${SETTINGS}/policies/versions/${(await ctx.fresh.policyDraft()).id}`, status: 200 }),
   },
   [`POST ${SETTINGS}/policies/versions/:id/publish`]: {
     kind: "tenant",
-    permission: "policy:configure",
+    permission: ["policy:configure", "leave:policy"],
     foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}/publish` }),
     own: async (ctx) => ({ path: `${SETTINGS}/policies/versions/${(await ctx.fresh.policyDraft()).id}/publish`, status: 200 }),
   },
   [`POST ${SETTINGS}/policies/versions/:id/deactivate`]: {
     kind: "tenant",
-    permission: "policy:configure",
+    permission: ["policy:configure", "leave:policy"],
     smuggledInputStatus: { body: 400 },
     foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}/deactivate`, body: { effectiveFrom: "2031-01-01", changeReason: "Isolation sweep deactivation" } }),
     own: async (ctx) => {
@@ -1690,7 +1767,7 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
   },
   [`POST ${SETTINGS}/policies/versions/:id/cancel`]: {
     kind: "tenant",
-    permission: "policy:configure",
+    permission: ["policy:configure", "leave:policy"],
     smuggledInputStatus: { body: 400 },
     foreign: (ctx) => ({ path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}/cancel`, body: { changeReason: "Isolation sweep cancellation" } }),
     own: async (ctx) => {
@@ -1707,7 +1784,7 @@ export const ROUTE_CASES: Record<string, RouteCase> = {
   },
   [`POST ${SETTINGS}/policies/versions/:id/replace`]: {
     kind: "tenant",
-    permission: "policy:configure",
+    permission: ["policy:configure", "leave:policy"],
     smuggledInputStatus: { body: 400 },
     foreign: (ctx) => ({
       path: `${SETTINGS}/policies/versions/${ctx.b.rows.policyVersion.id}/replace`,
@@ -2155,6 +2232,8 @@ export const PERMISSION_ROUTES: Record<Permission, PermissionRoute | null> = {
   "attendance:read-location": null,
   "attendance:check-in": null,
   "leave:apply": null,
+  "leave:read": { method: "GET", path: `${LEAVE}/employees`, selfStatus: 200 },
+  "leave:adjust": { method: "GET", path: `${LEAVE}/imports/template.csv`, selfStatus: 403 },
   "leave:approve": null,
   "leave:policy": null,
   "device:map-users": null,

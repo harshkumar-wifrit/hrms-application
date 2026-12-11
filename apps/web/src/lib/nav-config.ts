@@ -1,5 +1,6 @@
 import { JOINING_FORM_PATH, ModuleCode, Role, type ModuleCode as ModuleCodeType, type Session } from "@hrms/shared";
 import { hasAny, hasPermission, reachesOthers } from "./access";
+import { ADMIN_DEVICES_ENABLED } from "./platform-features";
 
 // Icons are resolved client-side (see NavList's ICONS map) — a component reference can't cross
 // the server/client boundary as a prop, so nav data only carries this string identifier.
@@ -39,6 +40,8 @@ export type NavItemDef = {
   module?: ModuleCodeType;
   /** Screens not in Increment 1 (or not built yet) render disabled with a "Coming soon" tooltip instead of linking out. */
   built: boolean;
+  /** Shows a "Coming Soon" badge beside a disabled (`built: false`) item. */
+  comingSoonBadge?: boolean;
   /** Links under a collapsible parent. A parent with no visible child is dropped. */
   children?: NavItemDef[];
 };
@@ -70,7 +73,7 @@ export const TENANT_NAV: NavGroupDef[] = [
       // Everyone has an inbox (spec 30): it holds only their own notifications, so it needs no permission and no module.
       { id: "requests", label: "Requests", href: "/requests", icon: "list-checks", visibleWhen: () => true, built: true },
       // Spec 48: the employee's own holiday calendar and optional picks (no permission: their own data only).
-      { id: "my-leave", label: "Holidays", href: "/ess/leave", icon: "plane", visibleWhen: (s) => !!s.user.employeeId, built: true },
+      { id: "my-leave", label: "My leave", href: "/ess/leave", icon: "plane", visibleWhen: (s) => !!s.user.employeeId, built: true },
       // Spec 49: the employee's own shift and roster (read only, their own data only).
       { id: "my-roster", label: "My Shift & Roster", href: "/ess/roster", icon: "clock", visibleWhen: (s) => !!s.user.employeeId, built: true },
       { id: "resignation", label: "Resignation", href: "/ess/resignation", icon: "file-text", visibleWhen: (s) => !!s.user.employeeId, built: true },
@@ -156,6 +159,7 @@ export const TENANT_NAV: NavGroupDef[] = [
       { id: "punch-review", label: "Punch review", href: "/attendance/review", icon: "calendar-check", visibleWhen: (s) => hasPermission(s, "attendance:approve"), built: true },
       { id: "attendance-lock", label: "Attendance lock", href: "/attendance/lock", icon: "calendar-check", visibleWhen: (s) => hasPermission(s, "attendance:lock"), built: true },
       { id: "locked-attendance", label: "Locked attendance", href: "/attendance/locked", icon: "calendar-check", visibleWhen: (s) => hasPermission(s, "attendance:read-locked"), built: true },
+      { id: "leave-balances", label: "Leave balances", href: "/attendance/leave-balances", icon: "plane", visibleWhen: (s) => reachesOthers(s, "leave:read"), built: true },
       { id: "leave", label: "Leave", href: "/leave", icon: "plane", visibleWhen: (s) => hasPermission(s, "leave:approve"), built: false },
       {
         id: "devices",
@@ -221,7 +225,9 @@ export const PLATFORM_NAV: NavGroupDef[] = [
         href: "/admin/devices",
         icon: "fingerprint",
         visibleWhen: (s) => s.user.role === Role.PlatformAdmin,
-        built: true,
+        // Temporarily disabled platform-wide: flip ADMIN_DEVICES_ENABLED in lib/platform-features.ts to re-enable.
+        built: ADMIN_DEVICES_ENABLED,
+        comingSoonBadge: !ADMIN_DEVICES_ENABLED,
       },
       {
         id: "admin-jobs",
@@ -270,9 +276,12 @@ export function visibleNavGroups(groups: NavGroupDef[], session: Session): NavGr
   const enabledModules = session.enabledModules;
   const isVisible = (item: NavItemDef): boolean => item.visibleWhen(session) && (!item.module || enabledModules.includes(item.module));
   const toNavItem = (item: NavItemDef): NavItem => {
-    const { id, label, href, icon, module, built, children } = item;
+    const { id, label, href, icon, module, built, comingSoonBadge, children } = item;
     const visibleChildren = children?.filter(isVisible).map(toNavItem);
-    return { id, label, href, icon, module, built, ...(visibleChildren ? { children: visibleChildren } : {}) };
+    return {
+      id, label, href, icon, module, built, ...(comingSoonBadge ? { comingSoonBadge } : {}),
+      ...(visibleChildren ? { children: visibleChildren } : {}),
+    };
   };
   return groups
     .filter((group) => !group.module || enabledModules.includes(group.module))

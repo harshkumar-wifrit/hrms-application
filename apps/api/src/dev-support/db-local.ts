@@ -13,7 +13,7 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { provisionRoles } from "../lib/provision-roles.js";
-import { assertResettable, type DevDatabase, resolveDevDatabase } from "./dev-db-config.js";
+import { assertNoPlaceholders, assertResettable, type DevDatabase, resolveDevDatabase } from "./dev-db-config.js";
 import {
   assertDataDirMajor,
   assertServerMajor,
@@ -163,7 +163,8 @@ const completeSetup = async (db: DevDatabase): Promise<void> => {
 };
 
 const start = async (): Promise<void> => {
-  // Before any file or connection: refuses anything that is not this machine.
+  // Before any file or connection: refuses placeholders and anything that is not this machine.
+  assertNoPlaceholders(process.env);
   const db = resolveDevDatabase(process.env);
   const server = serverOf(db);
   assertDataDirMajor(DEV_DATA_DIR, RESET_HINT);

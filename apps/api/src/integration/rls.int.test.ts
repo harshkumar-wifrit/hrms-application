@@ -46,7 +46,7 @@ const failureOf = async (client: pg.Client, sql: string, params: unknown[] = [])
 // Every table hrms_app can read, with the column its policy keys on.
 const TENANT_TABLES = [
   "User", "Employee", "Department", "Designation", "LegalEntity", "Branch", "CostCentre", "RoleDefinition", "RoleGrant", "UserRole",
-  "FieldGrant", "DeviceUserMap", "PunchLog", "AttendanceDay", "Shift", "LeaveRequest", "LeaveBalance", "AuditLog", "TenantModule", "Device", "Invoice",
+  "FieldGrant", "DeviceUserMap", "PunchLog", "AttendanceDay", "Shift", "LeaveRequest", "LeaveLedgerEntry", "LeaveType", "AuditLog", "TenantModule", "Device", "Invoice",
   "Job", "JobSchedule", "Notification", "NotificationPreference", "NotificationDelivery", "NotificationTemplateOverride",
   "NotificationUserSetting", "NotificationDigest",
   "PolicyVersion", "PeriodLock", "EmployeeGroup", "EmployeeGroupMembership",
@@ -228,7 +228,8 @@ describe("AC-01 / D-3 row-level security as hrms_app", () => {
         ["User", "email", rowsB.user.id],
         ["AttendanceDay", "status", rowsB.attendanceDay.id],
         ["LeaveRequest", "leaveType", rowsB.leaveRequest.id],
-        ["LeaveBalance", "leaveType", rowsB.leaveBalance.id],
+        ["LeaveLedgerEntry", "reason", rowsB.leaveLedgerEntry.id],
+        ["LeaveType", "name", rowsB.leaveType.id],
         ["DeviceUserMap", "deviceUserId", rowsB.deviceUserMap.id],
         ["PolicyVersion", "changeReason", rowsB.policyVersion.id],
         ["PeriodLock", "lockedBy", rowsB.periodLock.id],
@@ -255,12 +256,20 @@ describe("AC-01 / D-3 row-level security as hrms_app", () => {
         "ImportBatch", "ImportRow",
         // Spec 38: a delegation is ended or revoked, never deleted.
         "Delegation",
+        // Specs 57-58: a leave type is deactivated, and a ledger entry is append-only (no UPDATE or DELETE grant).
+        "LeaveType", "LeaveLedgerEntry",
       ]);
+      // Append-only: hrms_app holds no UPDATE on the ledger, so an UPDATE is refused, not matched to zero rows.
+      const appendOnly = new Set(["LeaveLedgerEntry"]);
       for (const [table, column, id] of targets) {
-        const update = column === "status"
-          ? await client.query(`UPDATE "${table}" SET "${column}" = 'absent' WHERE id = $1`, [id])
-          : await client.query(`UPDATE "${table}" SET "${column}" = 'hacked' WHERE id = $1`, [id]);
-        expect(update.rowCount, `UPDATE ${table}`).toBe(0);
+        if (appendOnly.has(table)) {
+          expect((await failureOf(client, `UPDATE "${table}" SET "${column}" = 'hacked' WHERE id = $1`, [id]))?.code, `UPDATE ${table}`).toBe("42501");
+        } else {
+          const update = column === "status"
+            ? await client.query(`UPDATE "${table}" SET "${column}" = 'absent' WHERE id = $1`, [id])
+            : await client.query(`UPDATE "${table}" SET "${column}" = 'hacked' WHERE id = $1`, [id]);
+          expect(update.rowCount, `UPDATE ${table}`).toBe(0);
+        }
         if (neverDeleted.has(table)) {
           expect((await failureOf(client, `DELETE FROM "${table}" WHERE id = $1`, [id]))?.code, `DELETE ${table}`).toBe("42501");
         } else {
@@ -362,9 +371,9 @@ describe("AC-01 / D-3 row-level security as hrms_app", () => {
   });
 
   // 5 — append-only ledgers, and read-only platform tables.
-  it("hrms_app cannot UPDATE or DELETE AuditLog or PunchLog — not even its own rows", async () => {
+  it("hrms_app cannot UPDATE or DELETE append-only ledgers — not even its own rows", async () => {
     await asApp(a.id, async (client) => {
-      for (const [table, id] of [["AuditLog", rowsA.auditLog.id], ["PunchLog", rowsA.punchLog.id]] as const) {
+      for (const [table, id] of [["AuditLog", rowsA.auditLog.id], ["PunchLog", rowsA.punchLog.id], ["LeaveLedgerEntry", rowsA.leaveLedgerEntry.id]] as const) {
         expect((await failureOf(client, `UPDATE "${table}" SET "tenantId" = "tenantId" WHERE id = $1`, [id]))?.code, `UPDATE ${table}`).toBe("42501");
         expect((await failureOf(client, `DELETE FROM "${table}" WHERE id = $1`, [id]))?.code, `DELETE ${table}`).toBe("42501");
         expect((await failureOf(client, `TRUNCATE "${table}"`))?.code, `TRUNCATE ${table}`).toBe("42501");

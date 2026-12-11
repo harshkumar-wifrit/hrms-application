@@ -16,7 +16,7 @@ import { resolveAccess } from "../../lib/access/access.js";
 import { can } from "../../lib/access/rbac.js";
 import { tenantPrisma } from "../../lib/tenant-scope.js";
 import type { DeadJobContext, JobContext } from "../../jobs/registry.js";
-import { commitEmployeeImport, commitHistoryImport, failImportBatch } from "./import-service.js";
+import { commitEmployeeImport, commitHistoryImport, commitLeaveOpeningImport, failImportBatch } from "./import-service.js";
 import { PERMISSION_REFUSAL, summarizeImportFailure, type ImportCommitJobPayload } from "./import-commit-failure.js";
 
 export { importCommitJobPayloadSchema } from "./import-commit-failure.js";
@@ -33,12 +33,13 @@ export const runImportCommitJob = async (payload: ImportCommitJobPayload, contex
     // Resolved now, not at request time: a role removed in between applies to the commit (fails closed).
     const user = await tenantPrisma.user.findUnique({ where: { id: payload.actorUserId }, select: { status: true } });
     const access = await resolveAccess(payload.actorUserId);
-    if (!user || user.status === "disabled" || can(access, "employee:import") === "none") {
+    if (!user || user.status === "disabled" || can(access, batch.kind === "leave_opening_balance" ? "leave:adjust" : "employee:import") === "none") {
       throw new AppError(403, "FORBIDDEN", PERMISSION_REFUSAL);
     }
     const ctx = { tenantId, actorUserId: payload.actorUserId, access };
     if (batch.kind === "employees") await commitEmployeeImport(payload.batchId, payload.mode, ctx);
-    else await commitHistoryImport(payload.batchId, payload.mode, ctx);
+    else if (batch.kind === "employment_history") await commitHistoryImport(payload.batchId, payload.mode, ctx);
+    else await commitLeaveOpeningImport(payload.batchId, payload.mode, ctx);
   } catch (err) {
     // A business refusal will not change on a retry: fail the batch now (the transaction already rolled back).
     if (err instanceof AppError && err.status < 500) {

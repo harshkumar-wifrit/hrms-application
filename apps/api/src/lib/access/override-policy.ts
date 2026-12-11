@@ -86,6 +86,9 @@ export const PERMISSION_OVERRIDE_POLICY: Readonly<Record<PermissionKey, Override
   "attendance:correct": both(OTHERS_ONLY),
   "attendance:check-in": both(SELF_ONLY),
   "leave:apply": allowOnly(SELF_ONLY),
+  "leave:read": both(EVERY_REACH),
+  // Changes an entitlement balance: an individual Deny can take it away, but granting it is a role decision (decision LV-ADJ-1).
+  "leave:adjust": denyOnly,
   "leave:approve": both(OTHERS_ONLY),
   "leave:policy": denyOnly,
   "device:map-users": denyOnly,

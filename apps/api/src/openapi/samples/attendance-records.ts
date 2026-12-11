@@ -77,7 +77,8 @@ export const ATTENDANCE_RECORD_SAMPLES: Record<string, Record<string, ResponseSa
     total: 1, page: 1, pageSize: 50, summary: { employees: 1, clockedIn: 1, onBreak: 0, clockedOut: 0, notClockedIn: 0 } } } },
   "attendance.filterOptions": {
     "200": { example: {
-      employees: [{ id: cuid("employee:vikram"), name: "Vikram Desai (EMP-0017)" }],
+      employees: [{ id: cuid("employee:vikram"), name: "Vikram Desai", code: "EMP-0017" }],
+      employeesTruncated: false,
       legalEntities: [{ id: cuid("legal-entity:acme"), name: "Acme Technologies" }],
       branches: [{ id: cuid("branch:bengaluru"), name: "Bengaluru" }],
       departments: [{ id: cuid("department:engineering"), name: "Engineering" }],
@@ -87,6 +88,7 @@ export const ATTENDANCE_RECORD_SAMPLES: Record<string, Record<string, ResponseSa
   "attendance.reviewDetail": { "200": { example: { id: cuid("punch:vikram:out"), history: [{ id: cuid("punch-review:1"), reviewerUserId: cuid("user:hr"), note: "Confirmed with employee", reviewedAt: `${TODAY}T13:00:00.000Z` }] } } },
   "attendance.reviewFilterOptions": { "200": { example: {
     employees: [{ id: cuid("employee:vikram"), name: "Vikram Desai", code: "EMP-0017" }],
+    employeesTruncated: false,
     legalEntities: [{ id: cuid("legal-entity:acme"), name: "Acme Technologies" }],
     branches: [{ id: cuid("branch:bengaluru"), name: "Bengaluru" }],
     departments: [{ id: cuid("department:engineering"), name: "Engineering" }],

@@ -37,9 +37,22 @@ import type { RouteGuard } from "../../lib/route-guard.js";
 import { EMPLOYEE_ID_FORMAT_DEFAULTS } from "../../lib/policy/types/employee-id-format.js";
 import { describeRoute } from "../../openapi/registry.js";
 import { isoTimestamp, itemOf, itemsOf, okBody, pageOf, row } from "../../openapi/common.js";
+import { leaveTypeInput, leaveTypeEdit, leaveTypeQuery } from "./leave-types-service.js";
 
 // The policy example is the only registered policy type's defaults: it is valid for that type by construction.
 const policyConfigExample = { config: EMPLOYEE_ID_FORMAT_DEFAULTS };
+const leaveDraftExample = {
+  scopeType: "none", scopeId: null, effectiveFrom: "2027-01-01", changeReason: "Introduce the reviewed leave policy",
+  config: { schemaVersion: 1, policyName: "Annual leave rules", rules: [{
+    leaveTypeId: "your-leave-type-id",
+    eligibility: { genders: null, minimumTenureDays: 0, probation: "allowed", probationCap: null },
+    application: { halfDayAllowed: true, minimumNoticeDays: 2, maximumBackdateDays: 0, maximumConsecutive: "10", documentThreshold: null, documentTypeId: null },
+    balance: { overdraftAllowed: false, maximumOverdraft: "0", insufficientBalance: "block" },
+    accrual: { frequency: "monthly", annualGrant: null, monthlyAmount: "1.75", monthlyDay: 1, proRata: "days", joiningDayCutoff: null, rounding: "none", probation: "accrue_unusable" },
+    leaveYearStartMonth: null,
+    carryForward: { cap: "5", expiryMonths: 12, excess: "lapse", maximumEncashable: null },
+  }] },
+};
 
 // Settings belongs to no module, so a tenant whose subscriptions have all lapsed can still reach it.
 const settingsGuard: RouteGuard = { kind: "tenant", permission: "settings:manage" };
@@ -844,7 +857,16 @@ describeRoute({ method: "post", path: "/api/settings/employee-groups/:id/members
 
 // ─── Policies (spec 33) ──────────────────────────────────────────────────────────────────────────
 
-const policyGuard: RouteGuard = { kind: "tenant", permission: "policy:configure" };
+const policyGuard: RouteGuard = { kind: "tenant", permission: ["policy:configure", "leave:policy"] };
+const leaveGuard: RouteGuard = { kind: "tenant", permission: "leave:policy" };
+const leaveType = row({ id: z.string(), code: z.string(), name: z.string(), category: leaveTypeInput.shape.category, paid: z.boolean(), unit: leaveTypeInput.shape.unit, status: z.enum(["active", "inactive"]), createdAt: isoTimestamp, updatedAt: isoTimestamp });
+
+describeRoute({ method: "get", path: "/api/settings/leave-types", operationId: "leaveTypes.list", summary: "List and search the company's leave types", tag: "policies", guard: leaveGuard, request: { query: leaveTypeQuery }, responses: { 200: { description: "Active and inactive leave types.", schema: itemsOf(leaveType) } } });
+describeRoute({ method: "get", path: "/api/settings/leave-document-types", operationId: "leaveDocumentTypes.list", summary: "Document types available for leave rules", description: "Returns active, non-sensitive document types only.", tag: "policies", guard: leaveGuard, responses: { 200: { description: "Available document types.", schema: itemsOf(row({ id: z.string(), name: z.string() })) } } });
+describeRoute({ method: "post", path: "/api/settings/leave-types", operationId: "leaveTypes.create", summary: "Create a leave type", description: "Codes are unique within this company. Unit and identity fields stay fixed after creation.", tag: "policies", guard: leaveGuard, request: { body: leaveTypeInput, fieldExamples: { code: "STUDY", name: "Study Leave", category: "other", paid: true, unit: "day" } }, responses: { 201: { description: "Leave type created.", schema: itemOf(leaveType) } }, errors: [400, 409] });
+describeRoute({ method: "patch", path: "/api/settings/leave-types/:id", operationId: "leaveTypes.update", summary: "Rename a leave type", tag: "policies", guard: leaveGuard, request: { params: { id: "The leave type id" }, body: leaveTypeEdit, fieldExamples: { name: "Study and Examination Leave" } }, responses: { 200: { description: "Leave type renamed.", schema: itemOf(leaveType) } }, errors: [400, 404] });
+describeRoute({ method: "post", path: "/api/settings/leave-types/:id/activate", operationId: "leaveTypes.activate", summary: "Reactivate a leave type", tag: "policies", guard: leaveGuard, request: { params: { id: "The leave type id" } }, responses: { 200: { description: "Leave type activated without altering history.", schema: itemOf(leaveType) } }, errors: [404] });
+describeRoute({ method: "post", path: "/api/settings/leave-types/:id/deactivate", operationId: "leaveTypes.deactivate", summary: "Deactivate a leave type", description: "The identity and historical policy references remain available.", tag: "policies", guard: leaveGuard, request: { params: { id: "The leave type id" } }, responses: { 200: { description: "Leave type deactivated.", schema: itemOf(leaveType) } }, errors: [404] });
 
 const policyScopeType = z.enum(["none", "entity", "branch", "group"]);
 
@@ -871,7 +893,7 @@ const policyTypeSummary = row({
   type: z.string(),
   label: z.string(),
   scopes: z.array(policyScopeType),
-  current: policyVersionItem.nullable().describe("The company-wide version in force today; null means the built-in defaults apply."),
+  current: policyVersionItem.nullable().describe("The company-wide version in force today; null means built-in defaults for most types, while leave rules require configuration."),
   summary: z.string(),
   upcoming: policyVersionItem.nullable().describe("The next company-wide version, published but not yet started."),
   versionCount: z.number().int().describe("Published versions across every scope."),
@@ -883,7 +905,7 @@ describeRoute({
   path: "/api/settings/policies",
   operationId: "policies.list",
   summary: "The policy types, each with the version in force today",
-  description: "Types are registered in code; Phase 1 has `employee_id_format` only. `today` is the date in the tenant's time zone.",
+  description: "Registered types include `leave_rules`. Holders of only `leave:policy` see the leave type alone. `today` is the date in the tenant's time zone.",
   tag: "policies",
   guard: policyGuard,
   responses: { 200: { description: "One row per policy type.", schema: z.object({ items: z.array(policyTypeSummary), today: z.string() }) } },
@@ -895,7 +917,7 @@ describeRoute({
   operationId: "policies.get",
   summary: "One policy type: its form, defaults and every version",
   description:
-    "`jsonSchema` is the type's config schema as JSON Schema; the New version form is built from it. `versions` covers every scope, newest effective date first, drafts included.",
+    "`jsonSchema` is the type's config schema as JSON Schema; the New version form is built from it. `versions` covers every scope, newest effective date first, drafts included. `leave:policy` alone grants access only to `leave_rules`.",
   tag: "policies",
   guard: policyGuard,
   request: { params: { type: "The policy type, e.g. `employee_id_format`" } },
@@ -998,7 +1020,7 @@ describeRoute({
     "The reason is required and kept on the audit row.",
   tag: "policies",
   guard: policyGuard,
-  request: { params: { type: "The policy type" }, body: policyDraftSchema, fieldExamples: policyConfigExample },
+  request: { params: { type: "The policy type" }, body: policyDraftSchema, example: leaveDraftExample },
   responses: { 201: { description: "Created.", schema: itemOf(policyVersionItem) } },
   errors: [409],
 });
@@ -1037,7 +1059,7 @@ describeRoute({
   description:
     "Makes the draft the version in force from its effective date and closes the scope's previous version the day before, in one transaction with a `policy.publish` audit row (old and new config, and the reason). " +
     "A date inside, or before the end of, a closed attendance or payroll period is refused with the period named (409), as is a date on or before the day the latest version already started. " +
-    "A future-dated publish leaves the current version in force until its date.",
+    "A future-dated publish leaves the current version in force until its date. `leave_rules` additionally requires `leave:policy`; other types keep `policy:configure`.",
   tag: "policies",
   guard: policyGuard,
   request: { params: { id: "The draft's id" } },

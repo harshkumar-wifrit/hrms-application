@@ -177,7 +177,9 @@ describe("PLT-004 permission matrix, generated from rbac.ts", () => {
 
       // HR Admin configures policies and their employee groups (`policy:configure`, specs 33 and 50);
       // the rest of Settings is Super Admin's.
-      const hrMayReach = (path: string): boolean => path.startsWith("/api/settings/policies") || path.startsWith("/api/settings/employee-groups");
+      // Leave types and their document options are HR Admin's too (`leave:policy`, spec 57).
+      const hrMayReach = (path: string): boolean => path.startsWith("/api/settings/policies") || path.startsWith("/api/settings/employee-groups")
+        || path.startsWith("/api/settings/leave-types") || path.startsWith("/api/settings/leave-document-types");
 
       await Promise.all(
         settingsRoutes.flatMap(({ route }) =>

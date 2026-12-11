@@ -29,6 +29,7 @@ import { essJoiningRouter, onboardingRouter, tasksRouter } from "./modules/onboa
 import { settingsRouter } from "./modules/settings/routes.js";
 import { tenantsRouter } from "./modules/tenants/routes.js";
 import { attendanceRouter } from "./modules/attendance/routes.js";
+import { leaveRouter } from "./modules/leave/routes.js";
 import { registerRegularizationSource } from "./modules/attendance/regularization-service.js";
 
 // The single list of mounted routers. createApp() iterates it, and the integration suite walks it to
@@ -53,6 +54,7 @@ export const API_MOUNTS: ReadonlyArray<readonly [string, Router]> = [
   ["/api/shifts", shiftsRouter],
   ["/api/roster", rosterRouter],
   ["/api/attendance", attendanceRouter],
+  ["/api/leave", leaveRouter],
   // Spec 46: onboarding templates and joinings, module tasks, and the joiner's own joining form.
   ["/api/onboarding", onboardingRouter],
   ["/api/tasks", tasksRouter],

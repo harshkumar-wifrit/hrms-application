@@ -34,6 +34,8 @@ const ONBOARDING = "onboarding.int.test.ts";
 const ONBOARDING_RESCHEDULE = "onboarding-reschedule.int.test.ts";
 const SHIFT_ROSTER = "shift-roster.int.test.ts";
 const ATTENDANCE_MANAGEMENT = "attendance-management.int.test.ts";
+const LEAVE_POLICY = "leave-policy.int.test.ts";
+const LEAVE_LEDGER = "leave-ledger.int.test.ts";
 
 export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
   "POST /api/attendance/punches": exempt("The append-only punch is the immutable attendance event; a separate audit row is unnecessary.", "Spec 51; PRD ATT-001"),
@@ -198,6 +200,15 @@ export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
   "POST /api/settings/access-review/overrides/:overrideId/confirm": audited("settings/user-permission-service", "access_review.confirm", "UserPermissionOverride", "user-permissions.int.test.ts"),
   "POST /api/settings/access-review/overrides/:overrideId/revoke": audited("settings/user-permission-service", "user_permission.revoke", "UserPermissionOverride", "user-permissions.int.test.ts"),
   // ── Policies (spec 33) ──
+  // ── Leave types, policy and ledger (specs 57-58) ──
+  "POST /api/settings/leave-types": audited("settings/leave-types-service", "leave_type.create", "LeaveType", LEAVE_POLICY),
+  "PATCH /api/settings/leave-types/:id": audited("settings/leave-types-service", "leave_type.update", "LeaveType", LEAVE_POLICY),
+  "POST /api/settings/leave-types/:id/activate": audited("settings/leave-types-service", "leave_type.active", "LeaveType", LEAVE_POLICY),
+  "POST /api/settings/leave-types/:id/deactivate": audited("settings/leave-types-service", "leave_type.inactive", "LeaveType", LEAVE_POLICY),
+  "POST /api/leave/adjustments": audited("leave/adjustment-service", "leave.adjust", "LeaveLedgerEntry", LEAVE_LEDGER),
+  "POST /api/leave/imports": audited("core-hr/import-service", "employee.import.upload", "ImportBatch", COMPLETENESS),
+  "POST /api/leave/imports/:id/commit": audited("core-hr/import-service", "leave.opening_import.commit", "ImportBatch", LEAVE_LEDGER),
+  "DELETE /api/leave/imports/:id": audited("core-hr/import-service", "employee.import.cancel", "ImportBatch", COMPLETENESS),
   "POST /api/settings/policies/:type/drafts": audited("settings/policy-service", "policy.draft_create", "PolicyVersion", "policy.int.test.ts"),
   "PATCH /api/settings/policies/versions/:id": audited("settings/policy-service", "policy.draft_update", "PolicyVersion", "policy.int.test.ts"),
   "DELETE /api/settings/policies/versions/:id": audited("settings/policy-service", "policy.discard", "PolicyVersion", "policy.int.test.ts"),
@@ -260,6 +271,8 @@ export const AUDIT_ROUTE_REVIEWS: Record<string, AuditRouteReview> = {
 
 /** Where each `service` above lives (relative to apps/api/src), so the test can check it really writes the action. */
 export const AUDIT_SERVICE_FILES: Record<string, string> = {
+  "settings/leave-types-service": "modules/settings/leave-types-service.ts",
+  "leave/adjustment-service": "modules/leave/adjustment-service.ts",
   "attendance/location-service": "modules/attendance/location-service.ts",
   "attendance/punch-review": "modules/attendance/punch-review.ts",
   "attendance/regularization-service": "modules/attendance/regularization-service.ts",

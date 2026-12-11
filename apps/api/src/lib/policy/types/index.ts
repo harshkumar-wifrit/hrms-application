@@ -5,3 +5,4 @@ import "./notice-period.js";
 import "./optional-holiday-eligibility.js";
 import "./attendance-rules.js";
 import "./regularization.js";
+import "./leave-rules.js";

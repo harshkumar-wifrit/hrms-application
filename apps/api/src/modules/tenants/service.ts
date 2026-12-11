@@ -195,14 +195,18 @@ export const createTenant = async (input: CreateTenantInput, actorUserId: string
     throw err;
   }
 
-  await sendFirstAdminInvite(created.tenant.id, created.adminId);
+  await sendFirstAdminInvite(created.tenant.id, created.adminId, actorUserId);
   return created.tenant;
 };
 
 const ADMIN_EMAIL_TAKEN = "A login with this email already exists";
 
-/** Emails the first Tenant Admin their invite link. A failure is logged, not thrown: the tenant is already created. */
-const sendFirstAdminInvite = async (tenantId: string, adminId: string): Promise<void> => {
+/**
+ * Emails the first Tenant Admin their invite link. A failure is not thrown (the tenant is already created), but it is
+ * recorded in the audit log so it is not silent. Recovery needs no new token: the admin's "Forgot password" on the
+ * sign-in page sends a fresh invite to an account still waiting for one.
+ */
+const sendFirstAdminInvite = async (tenantId: string, adminId: string, actorUserId: string): Promise<void> => {
   try {
     await inAuthTransaction(tenantId, async (scope) => {
       const admin = await scope.db.user.findUnique({
@@ -212,7 +216,20 @@ const sendFirstAdminInvite = async (tenantId: string, adminId: string): Promise<
       if (admin) await sendAuthLink(scope, admin, "invite");
     });
   } catch (err) {
-    console.error(`[tenants] could not send the first admin's invite for tenant ${tenantId}: ${err instanceof Error ? err.message : String(err)}`);
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[tenants] could not send the first admin's invite for tenant ${tenantId}: ${message}`);
+    await platformPrisma
+      .$transaction((tx) =>
+        writeAudit(tx, {
+          tenantId,
+          actorUserId,
+          action: "tenant.invite_failed",
+          recordType: "Tenant",
+          recordId: tenantId,
+          diff: { inviteError: { from: null, to: message.slice(0, 300) } },
+        }),
+      )
+      .catch((auditErr) => console.error(`[tenants] could not record the invite failure for tenant ${tenantId}: ${auditErr instanceof Error ? auditErr.message : String(auditErr)}`));
   }
 };
 

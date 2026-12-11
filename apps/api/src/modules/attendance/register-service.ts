@@ -91,7 +91,29 @@ export async function selfCalendarContext(employeeId: string) {
   return { today: todayInTimeZone(timezone), timezone, joinedOn: employee ? employee.joinedAt.toISOString().slice(0, 10) : null };
 }
 
-export async function attendanceFilterOptions(access: Access, from: string, to: string, permission: "attendance:read" | "attendance:approve" = "attendance:read") {
+/** Employee choices per response: a bounded page, never the directory. The server caps `limit` at the maximum. */
+export const EMPLOYEE_CHOICE_DEFAULT_LIMIT = 50;
+export const EMPLOYEE_CHOICE_MAX_LIMIT = 100;
+
+/** Query for both filter-option routes: the date range plus an optional bounded employee search. */
+export const employeeChoiceQuerySchema = z.object({
+  from: z.iso.date(),
+  to: z.iso.date(),
+  q: z.string().trim().max(100).optional(),
+  limit: z.coerce.number().int().min(1).max(EMPLOYEE_CHOICE_MAX_LIMIT).optional(),
+  employeeId: z.string().min(1).max(64).optional(),
+});
+
+export type EmployeeChoiceSearch = { q: string; limit: number; employeeId?: string };
+
+export const choiceSearchOf = (query: z.infer<typeof employeeChoiceQuerySchema>): EmployeeChoiceSearch => ({
+  q: query.q ?? "",
+  limit: query.limit ?? EMPLOYEE_CHOICE_DEFAULT_LIMIT,
+  employeeId: query.employeeId,
+});
+
+export async function attendanceFilterOptions(access: Access, from: string, to: string, permission: "attendance:read" | "attendance:approve" = "attendance:read",
+  search: EmployeeChoiceSearch = { q: "", limit: EMPLOYEE_CHOICE_DEFAULT_LIMIT }) {
   if (from > to || dateOfIso(to).getTime() - dateOfIso(from).getTime() > 92 * 86400000)
     throw new AppError(400, "VALIDATION_ERROR", "Choose at most 93 days");
   // Choices come from master data (every employee placed as of `to`), not only from days already processed: a company whose
@@ -113,15 +135,24 @@ export async function attendanceFilterOptions(access: Access, from: string, to: 
     if (scope) { entityIds.add(scope.entityId); if (scope.branchId) branchIds.add(scope.branchId);
       if (scope.departmentId) departmentIds.add(scope.departmentId); }
   }
+  // Employee choices: only the reach-checked set above, filtered by the search in the database and bounded by `limit`
+  // (one extra row tells the caller whether more matches exist). `employeeId` keeps a chosen employee visible on reload.
+  const term = search.q.trim();
+  const clauses = [
+    ...(term ? [{ name: { contains: term, mode: "insensitive" as const } }, { code: { contains: term, mode: "insensitive" as const } }] : []),
+    ...(search.employeeId ? [{ id: search.employeeId }] : []),
+  ];
+  const limit = Math.min(Math.max(search.limit, 1), EMPLOYEE_CHOICE_MAX_LIMIT);
   // Company-wide readers choose from the whole active organization.
   const everyUnit = grant.scope === "all";
-  const [employees, legalEntities, branches, departments] = await Promise.all([
-    tenantPrisma.employee.findMany({ where: { id: { in: [...visible] } }, select: { id: true, name: true, code: true }, orderBy: { name: "asc" } }),
+  const [matched, legalEntities, branches, departments] = await Promise.all([
+    tenantPrisma.employee.findMany({ where: { id: { in: [...visible] }, ...(clauses.length ? { OR: clauses } : {}) },
+      select: { id: true, name: true, code: true }, orderBy: [{ name: "asc" }, { id: "asc" }], take: limit + 1 }),
     tenantPrisma.legalEntity.findMany({ where: everyUnit ? { status: "active" } : { id: { in: [...entityIds] } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     tenantPrisma.branch.findMany({ where: everyUnit ? { status: "active" } : { id: { in: [...branchIds] } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     tenantPrisma.department.findMany({ where: everyUnit ? {} : { id: { in: [...departmentIds] } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
   ]);
-  return { employees, legalEntities, branches, departments };
+  return { employees: matched.slice(0, limit), employeesTruncated: matched.length > limit, legalEntities, branches, departments };
 }
 
 /** Administrative payroll view: return only days covered by an active finalized period. */

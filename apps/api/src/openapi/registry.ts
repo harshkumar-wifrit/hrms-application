@@ -36,6 +36,7 @@ export const TAGS = {
   shifts: "Shift master (spec 49): shifts and their effective-dated versions, rotation patterns, and the company and branch default shifts.",
   roster: "Roster (spec 49): the weekly and monthly roster, what an employee is scheduled to work on a date, shift assignments, one-day changes and bulk assignment.",
   attendance: "Employee self-service web attendance punches and provisional status (spec 51).",
+  leave: "Leave ledger balances, authorized adjustments and opening balance imports (spec 58).",
   tasks: "Module-generated tasks (TSK-006): the caller's own list, and completing one.",
 } as const;
 

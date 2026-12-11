@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Role } from "@hrms/shared";
 import { ATTENDANCE_RULES_DEFAULTS } from "../lib/policy/types/attendance-rules.js";
 import { cleanupCreated, createTenant, createUser, tokenFor } from "../test-support/factories.js";
@@ -9,9 +9,13 @@ import { ownerPrisma } from "../test-support/owner-prisma.js";
 describe("Spec 51 employee punches", { timeout: 120_000 }, () => {
   let server: TestServer;
   beforeAll(async () => { server = await startTestServer(); });
-  afterAll(async () => { await server?.close(); await cleanupCreated(); });
+  afterAll(async () => { vi.useRealTimers(); await server?.close(); await cleanupCreated(); });
 
   it("records one immutable punch, replays its first response, and ignores a body employeeId", async () => {
+    // Pinned to midday UTC: the next workday's legacy attribution margin (6 h before its shift) opens at 18:00 the evening
+    // before, so on the real clock a Clock In after 18:00 legitimately belongs to the next workday and the test would depend
+    // on the time of day it ran. Midday keeps the same workday for every punch below.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-11T12:00:00.000Z") });
     const tenant = await createTenant({ timezone: "UTC" });
     const { user, employee } = await createUser(tenant, Role.Employee);
     const other = await createUser(tenant, Role.Employee);

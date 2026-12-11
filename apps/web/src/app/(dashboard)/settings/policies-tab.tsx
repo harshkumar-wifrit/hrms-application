@@ -27,6 +27,7 @@ import { formatDay, VERSION_STATE_LABELS, versionRange, versionState, type Versi
 import { requestTypeTitle } from "./approvals/chain-format";
 import { layoutPolicyCategories, MOVED_TO_SIDEBAR_POLICY_TYPES, NOT_CONFIGURED_HINTS, type PolicyCardConfig } from "./policy-categories";
 import { PolicyVersionSheet } from "./policy-version-sheet";
+import { CancelDialog } from "./policy-cancel-dialog";
 import { isAttendancePolicyType } from "./policy-attendance-view";
 import { ReasonField } from "./reason-field";
 import { Field } from "./field";
@@ -330,22 +331,23 @@ function PolicyHistoryCard({ items: allItems, onOpen }: { items: PolicyTypeSumma
   );
 }
 
-type SheetState = { kind: "new" } | { kind: "edit"; draft: PolicyVersionItem; reviewFirst: boolean } | { kind: "copy"; version: PolicyVersionItem };
+type SheetState = { kind: "new" } | { kind: "edit"; draft: PolicyVersionItem; reviewFirst: boolean } | { kind: "copy"; version: PolicyVersionItem } | { kind: "replace"; version: PolicyVersionItem };
 
 // Tones come from the shared status map: a draft is a warning-toned "waiting", in force is success, upcoming is info. An ended
 // version is history, not a problem, so it is a plain outline badge instead.
 export const STATE_STATUS: Record<VersionState, string> = { draft: "invited", active: "active", upcoming: "queued", ended: "inactive", cancelled: "suspended" };
 
-function PolicyDetail({ type, onBack }: { type: string; onBack: () => void }) {
+export function PolicyDetail({ type, onBack, backLabel = "All policies" }: { type: string; onBack: () => void; backLabel?: string }) {
   const { data, failure, reload } = useApiResource<PolicyTypeDetail>(`/api/settings/policies/${type}`);
   const [sheet, setSheet] = useState<SheetState | null>(null);
   const [discarding, setDiscarding] = useState<PolicyVersionItem | null>(null);
   const [deactivating, setDeactivating] = useState<PolicyVersionItem | null>(null);
+  const [cancelling, setCancelling] = useState<PolicyVersionItem | null>(null);
 
   const back = (
     <Button variant="ghost" size="sm" onClick={onBack} className="-ml-2 w-fit">
       <ArrowLeft className="size-4" />
-      All policies
+      {backLabel}
     </Button>
   );
 
@@ -387,7 +389,7 @@ function PolicyDetail({ type, onBack }: { type: string; onBack: () => void }) {
         <EmptyState
           icon={FileText}
           title="No versions yet"
-          description="The built-in defaults apply. Publish a version to set your own; it can start on any date."
+          description={type === "leave_rules" ? "No leave policy applies yet. Publish a version to configure leave." : "The built-in defaults apply. Publish a version to set your own; it can start on any date."}
           action={{ label: "New version", onClick: () => setSheet({ kind: "new" }) }}
         />
       ) : (
@@ -404,6 +406,8 @@ function PolicyDetail({ type, onBack }: { type: string; onBack: () => void }) {
                 copyLabel={isAttendancePolicyType(data.type.type) ? "Duplicate" : "Use as new version"}
                 onCopy={() => setSheet({ kind: "copy", version })}
                 onDeactivate={() => setDeactivating(version)}
+                onReplace={() => setSheet({ kind: "replace", version })}
+                onCancel={() => setCancelling(version)}
               />
             ))}
           </ul>
@@ -416,10 +420,11 @@ function PolicyDetail({ type, onBack }: { type: string; onBack: () => void }) {
 
       {sheet && (
         <PolicyVersionSheet
-          key={sheet.kind === "edit" ? sheet.draft.id : sheet.kind === "copy" ? `copy-${sheet.version.id}` : "new"}
+          key={sheet.kind === "edit" ? sheet.draft.id : sheet.kind === "new" ? "new" : `${sheet.kind}-${sheet.version.id}`}
           detail={data}
           draft={sheet.kind === "edit" ? sheet.draft : undefined}
           copyFrom={sheet.kind === "copy" ? sheet.version : undefined}
+          replacing={sheet.kind === "replace" ? sheet.version : undefined}
           reviewFirst={sheet.kind === "edit" && sheet.reviewFirst}
           onClose={() => setSheet(null)}
           onSaved={reload}
@@ -428,6 +433,7 @@ function PolicyDetail({ type, onBack }: { type: string; onBack: () => void }) {
 
       {discarding && <DiscardDialog version={discarding} onClose={() => setDiscarding(null)} onDone={reload} />}
       {deactivating && <DeactivateDialog version={deactivating} today={data.today} onClose={() => setDeactivating(null)} onDone={reload} />}
+      {cancelling && <CancelDialog version={cancelling} onClose={() => setCancelling(null)} onDone={reload} />}
     </div>
   );
 }
@@ -441,6 +447,8 @@ function VersionRow({
   onDiscard,
   onCopy,
   onDeactivate,
+  onReplace,
+  onCancel,
 }: {
   version: PolicyVersionItem;
   today: string;
@@ -450,6 +458,8 @@ function VersionRow({
   onDiscard: () => void;
   onCopy: () => void;
   onDeactivate: () => void;
+  onReplace: () => void;
+  onCancel: () => void;
 }) {
   const state = versionState(version, today);
 
@@ -492,6 +502,7 @@ function VersionRow({
         <div className="flex flex-wrap gap-2 pt-1">
           <Button size="sm" variant="outline" onClick={onCopy}>{copyLabel}</Button>
           {version.status === "active" && <Button size="sm" variant="outline" onClick={onDeactivate}>End this version</Button>}
+          {state === "upcoming" && <><Button size="sm" variant="outline" onClick={onReplace}>Edit upcoming</Button><Button size="sm" variant="ghost" onClick={onCancel}>Cancel upcoming</Button></>}
         </div>
       )}
     </li>

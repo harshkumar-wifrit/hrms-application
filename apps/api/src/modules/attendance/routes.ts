@@ -5,12 +5,12 @@ import { withTenant } from "../../middleware/with-tenant.js";
 import { myAttendance, myAttendanceEligibility, provisionalDaysFor, submitPunch } from "./punch-service.js";
 import { acknowledgeLocationNotice, getLocationSettings, locationEligibility, locationSettingsSchema, noticeSchema, publishLocationNotice, updateLocationSettings } from "./location-service.js";
 import { listPunchReviews, markPunchReviewed, punchReviewDetail, reviewFilterSchema } from "./punch-review.js";
-import { resolveVisibleEmployeeIds } from "../../lib/access/scope.js";
+import { assertDirectoryAccess, resolveVisibleEmployeeIds } from "../../lib/access/scope.js";
 import { tenantPrisma, tenantTransaction } from "../../lib/tenant-scope.js";
 import { enqueue } from "../../jobs/enqueue.js";
 import { ATTENDANCE_PROCESS_JOB, attendanceProcessPayload } from "./processing-job.js";
 import { myRegularizations, regularizationDetail, regularizationEvidence, regularizationRequestSchema, submitRegularization, withdrawRegularization } from "./regularization-service.js";
-import { attendanceDetail, attendanceFilterOptions, attendanceRangeSchema, correctAttendance, correctionSchema, listAttendance, listLockedAdjustments, listLockedAttendance, selfCalendarContext, unpinAttendance } from "./register-service.js";
+import { attendanceDetail, attendanceFilterOptions, attendanceRangeSchema, choiceSearchOf, correctAttendance, correctionSchema, employeeChoiceQuerySchema, listAttendance, listLockedAdjustments, listLockedAttendance, selfCalendarContext, unpinAttendance } from "./register-service.js";
 import { attendanceLockChecklist, lockableEntities, lockAttendancePeriod, lockRequestSchema, overrideLockedDay, overrideSchema, reopenAttendancePeriod } from "./lock-service.js";
 import { exceptionFilterSchema, listAttendanceExceptions } from "./exceptions-service.js";
 import { attendanceErrorSchema, myAttendanceErrors, reportAttendanceError } from "./error-report-service.js";
@@ -145,15 +145,20 @@ attendanceRouter.get("/live", readGuard(async (req, res) => {
   if (!input.success) throw new AppError(400, "VALIDATION_ERROR", "Choose a valid page");
   res.json(await liveAttendance(req.tenant!.access, new Date(), input.data.page));
 }));
+// The register's and punch review's employee picker (spec 55: HR at its scope, managers for their team). It is a directory:
+// a grant of `self` alone (every employee's own attendance) is refused, as on the employees directory; one's own days are
+// on /me/days. Organization choices are part of the same administrative response.
 attendanceRouter.get("/filter-options", readGuard(async (req, res) => {
-  const range = z.object({ from: z.iso.date(), to: z.iso.date() }).safeParse(req.query);
-  if (!range.success) throw new AppError(400, "VALIDATION_ERROR", "Choose attendance dates");
-  res.json(await attendanceFilterOptions(req.tenant!.access, range.data.from, range.data.to));
+  assertDirectoryAccess(req.tenant!.access, "attendance:read");
+  const choice = employeeChoiceQuerySchema.safeParse(req.query);
+  if (!choice.success) throw new AppError(400, "VALIDATION_ERROR", "Choose attendance dates");
+  res.json(await attendanceFilterOptions(req.tenant!.access, choice.data.from, choice.data.to, "attendance:read", choiceSearchOf(choice.data)));
 }));
 attendanceRouter.get("/review/filter-options", reviewGuard(async (req, res) => {
-  const range = z.object({ from: z.iso.date(), to: z.iso.date() }).safeParse(req.query);
-  if (!range.success) throw new AppError(400, "VALIDATION_ERROR", "Choose attendance dates");
-  res.json(await attendanceFilterOptions(req.tenant!.access, range.data.from, range.data.to, "attendance:approve"));
+  assertDirectoryAccess(req.tenant!.access, "attendance:approve");
+  const choice = employeeChoiceQuerySchema.safeParse(req.query);
+  if (!choice.success) throw new AppError(400, "VALIDATION_ERROR", "Choose attendance dates");
+  res.json(await attendanceFilterOptions(req.tenant!.access, choice.data.from, choice.data.to, "attendance:approve", choiceSearchOf(choice.data)));
 }));
 attendanceRouter.get("/review/:id", reviewGuard(async (req, res) => {
   res.json(await punchReviewDetail(req.tenant!.access, String(req.params.id)));

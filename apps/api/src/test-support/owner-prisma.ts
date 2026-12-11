@@ -7,13 +7,14 @@ import { PrismaClient } from "../generated/prisma/client.js";
 
 export const ownerPrisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL_OWNER }) });
 
-type LedgerTable = "AuditLog" | "PunchLog" | "UserPermissionOverride";
+type LedgerTable = "AuditLog" | "PunchLog" | "UserPermissionOverride" | "LeaveLedgerEntry";
 
 // Spec 78: override history is append-only the same way (its row trigger refuses DELETE for every role).
 const LEDGER_TRIGGERS: Record<LedgerTable, string> = {
   AuditLog: "audit_log_immutable",
   PunchLog: "punch_log_immutable",
   UserPermissionOverride: '"UserPermissionOverride_guard_row"',
+  LeaveLedgerEntry: "leave_ledger_immutable",
 };
 
 /**
@@ -26,7 +27,7 @@ const LEDGER_TRIGGERS: Record<LedgerTable, string> = {
  */
 export const deleteLedgerRows = async (
   table: LedgerTable,
-  remove: (tx: Pick<typeof ownerPrisma, "auditLog" | "punchLog" | "userPermissionOverride">) => Promise<unknown>,
+  remove: (tx: Pick<typeof ownerPrisma, "auditLog" | "punchLog" | "userPermissionOverride" | "leaveLedgerEntry">) => Promise<unknown>,
 ): Promise<void> => {
   const trigger = LEDGER_TRIGGERS[table];
   await ownerPrisma.$transaction(

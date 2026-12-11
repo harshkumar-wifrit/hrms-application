@@ -1,26 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback } from "react";
 import type { ManagerOption, ManagerOptionsResponse } from "@hrms/shared";
-import {
-  Combobox,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-} from "@/components/ui/combobox";
+import { AsyncCombobox } from "@/components/search/async-combobox";
 import { apiClient } from "@/lib/api-client";
 
 export type ManagerChoice = Pick<ManagerOption, "id" | "name"> & { code?: string };
 
-const SEARCH_DEBOUNCE_MS = 250;
 const MANAGERS_ENDPOINT = "/api/core-hr/employees/managers";
 
 /**
- * Searchable select over the tenant's active employees. Matching happens on the server (name or
- * code), so a company with thousands of people never ships its whole directory to the browser.
- * `endpoint` swaps the list being searched — Settings uses it to offer only employees without a login.
+ * Searchable select over the tenant's active employees. Matching happens on the server (name or code), so a company
+ * with thousands of people never ships its whole directory to the browser. `endpoint` swaps the list being searched —
+ * Settings uses it to offer only employees without a login. A thin wrapper over the shared AsyncCombobox.
  */
 export function ManagerCombobox({
   id,
@@ -38,56 +30,32 @@ export function ManagerCombobox({
   endpoint?: string;
   onChange: (manager: ManagerChoice | null) => void;
 }) {
-  const [search, setSearch] = useState("");
-  const [fetched, setFetched] = useState<ManagerChoice[]>([]);
-
-  useEffect(() => {
-    let ignore = false;
-    const handle = setTimeout(
-      () => {
-        apiClient<ManagerOptionsResponse>(`${endpoint}?q=${encodeURIComponent(search)}`)
-          .then((response) => {
-            if (!ignore) setFetched(response.items);
-          })
-          .catch(() => {
-            if (!ignore) setFetched([]);
-          });
-      },
-      search ? SEARCH_DEBOUNCE_MS : 0,
-    );
-
-    return () => {
-      ignore = true;
-      clearTimeout(handle);
-    };
-  }, [search, endpoint]);
-
-  const items = fetched.filter((item) => item.id !== excludeId);
-  // The current manager must stay in the list even when a search hides them, or the input loses its label.
-  const options = value && !items.some((item) => item.id === value.id) ? [value, ...items] : items;
+  const fetchManagers = useCallback(
+    async (query: string, signal: AbortSignal): Promise<ManagerChoice[]> => {
+      const response = await apiClient<ManagerOptionsResponse>(`${endpoint}?q=${encodeURIComponent(query)}`, { signal });
+      return response.items;
+    },
+    [endpoint],
+  );
 
   return (
-    <Combobox
-      items={options}
+    <AsyncCombobox<ManagerChoice>
+      id={id}
       value={value}
-      onValueChange={(next) => onChange(next ?? null)}
-      onInputValueChange={setSearch}
-      itemToStringLabel={(item) => item.name}
-      isItemEqualToValue={(a, b) => a.id === b.id}
-      filter={null}
-    >
-      <ComboboxInput id={id} placeholder="Search by name or code" showClear aria-invalid={invalid} />
-      <ComboboxContent>
-        <ComboboxEmpty>No matching employees</ComboboxEmpty>
-        <ComboboxList>
-          {(item: ManagerChoice) => (
-            <ComboboxItem key={item.id} value={item}>
-              <span className="truncate">{item.name}</span>
-              {item.code && <span className="font-mono text-xs text-muted-foreground">{item.code}</span>}
-            </ComboboxItem>
-          )}
-        </ComboboxList>
-      </ComboboxContent>
-    </Combobox>
+      onChange={onChange}
+      fetchOptions={fetchManagers}
+      itemKey={(item) => item.id}
+      itemLabel={(item) => item.name}
+      renderItem={(item) => (
+        <>
+          <span className="truncate">{item.name}</span>
+          {item.code && <span className="font-mono text-xs text-muted-foreground">{item.code}</span>}
+        </>
+      )}
+      isExcluded={(item) => item.id === excludeId}
+      placeholder="Search by name or code"
+      invalid={invalid}
+      emptyText="No matching employees"
+    />
   );
 }

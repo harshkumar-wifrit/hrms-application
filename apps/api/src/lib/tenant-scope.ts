@@ -79,7 +79,8 @@ export const TENANT_SCOPED_MODELS = new Set([
   "ShiftDefault",
   "RosterOverride",
   "LeaveRequest",
-  "LeaveBalance",
+  "LeaveType",
+  "LeaveLedgerEntry",
   "AuditLog",
   // Nullable tenantId: a platform job (null) never matches a tenant's filter, so tenant code cannot see it.
   "Job",

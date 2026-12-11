@@ -77,8 +77,35 @@ export const resolveDevDatabase = (env: Readonly<Record<string, string | undefin
   };
 };
 
-/** `reset` deletes the data directory; never where NODE_ENV says production. */
+/** Secrets and passwords that `.env.example` ships as `CHANGE_ME_…` placeholders and that must be replaced before any start. */
+export const PLACEHOLDER_CHECKED_VARIABLES = [
+  "DATABASE_URL_OWNER",
+  "DATABASE_URL",
+  "DATABASE_URL_PLATFORM",
+  "JWT_ACCESS_SECRET",
+  "JWT_REFRESH_SECRET",
+  "FIELD_ENCRYPTION_KEYS",
+  "FIELD_HASH_KEY",
+  "SEED_PLATFORM_ADMIN_PASSWORD",
+] as const;
+
+/**
+ * Refuses before any file or connection when one of those variables still holds a placeholder. Names the variables, never
+ * their values. `db:local start` and `reset` call this first, and `npm run dev` runs `start`, so the whole dev flow stops here.
+ */
+export const assertNoPlaceholders = (env: Readonly<Record<string, string | undefined>>): void => {
+  const unresolved = PLACEHOLDER_CHECKED_VARIABLES.filter((name) => env[name]?.includes("CHANGE_ME"));
+  if (unresolved.length > 0) {
+    throw new UnsafeDevDatabaseError(
+      `these .env values still contain a CHANGE_ME placeholder: ${unresolved.join(", ")}. ` +
+        "Replace each one with your own value (README, \"Generate your secrets\"), then start again. Nothing was started or changed.",
+    );
+  }
+};
+
+/** `reset` deletes the data directory; never where NODE_ENV says production, and never with placeholders still in .env. */
 export const assertResettable = (env: Readonly<Record<string, string | undefined>>): DevDatabase => {
   if (env.NODE_ENV === "production") throw new UnsafeDevDatabaseError("NODE_ENV is production.");
+  assertNoPlaceholders(env);
   return resolveDevDatabase(env);
 };

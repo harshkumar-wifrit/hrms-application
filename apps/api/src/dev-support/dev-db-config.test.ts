@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { assertResettable, DEV_DB_VARIABLES, resolveDevDatabase, UnsafeDevDatabaseError } from "./dev-db-config.js";
+import { assertNoPlaceholders, assertResettable, DEV_DB_VARIABLES, PLACEHOLDER_CHECKED_VARIABLES, resolveDevDatabase, UnsafeDevDatabaseError } from "./dev-db-config.js";
 
 // The .env.example values.
 const local = {
-  DATABASE_URL: "postgresql://hrms_app:hrms_local_dev_app@127.0.0.1:54328/hrms_dev",
-  DATABASE_URL_PLATFORM: "postgresql://hrms_platform:hrms_local_dev_platform@127.0.0.1:54328/hrms_dev",
-  DATABASE_URL_OWNER: "postgresql://postgres:hrms_local_dev_owner@127.0.0.1:54328/hrms_dev",
+  DATABASE_URL: "postgresql://hrms_app:synthetic-test-app-password@127.0.0.1:54328/hrms_dev",
+  DATABASE_URL_PLATFORM: "postgresql://hrms_platform:synthetic-test-platform-password@127.0.0.1:54328/hrms_dev",
+  DATABASE_URL_OWNER: "postgresql://postgres:synthetic-test-owner-password@127.0.0.1:54328/hrms_dev",
 };
 const NEON = "ep-dev-456-pooler.c-4.ap-southeast-1.aws.neon.tech";
 const neonUrl = (user: string) => `postgresql://${user}:neon-secret@${NEON}/neondb?sslmode=require`;
@@ -26,7 +26,7 @@ describe("fix 06 resolveDevDatabase", () => {
       port: 54328,
       database: "hrms_dev",
       ownerUser: "postgres",
-      ownerPassword: "hrms_local_dev_owner",
+      ownerPassword: "synthetic-test-owner-password",
       ownerUrl: local.DATABASE_URL_OWNER,
       appUrl: local.DATABASE_URL,
       platformUrl: local.DATABASE_URL_PLATFORM,
@@ -82,9 +82,49 @@ describe("fix 06 resolveDevDatabase", () => {
   it("never puts a local password in a message", () => {
     const message = messageOf({ ...local, DATABASE_URL: local.DATABASE_URL.replace("54328", "1") });
     expect(message).not.toBe("");
-    for (const secret of ["hrms_local_dev_app", "hrms_local_dev_platform", "hrms_local_dev_owner"]) {
+    for (const secret of ["synthetic-test-app-password", "synthetic-test-platform-password", "synthetic-test-owner-password"]) {
       expect(message).not.toContain(secret);
     }
+  });
+});
+
+describe("onboarding placeholder guard", () => {
+  const real = {
+    ...local,
+    JWT_ACCESS_SECRET: "real-access-secret",
+    JWT_REFRESH_SECRET: "real-refresh-secret",
+    FIELD_ENCRYPTION_KEYS: "v1:realbase64",
+    FIELD_HASH_KEY: "real-hash-key",
+    SEED_PLATFORM_ADMIN_PASSWORD: "real-admin-password",
+  };
+
+  it("accepts real values", () => {
+    expect(() => assertNoPlaceholders(real)).not.toThrow();
+  });
+
+  it("refuses a placeholder in each checked variable, naming it and never printing a value", () => {
+    for (const name of PLACEHOLDER_CHECKED_VARIABLES) {
+      let message = "";
+      try {
+        assertNoPlaceholders({ ...real, [name]: "CHANGE_ME_something" });
+      } catch (err) {
+        message = (err as Error).message;
+      }
+      expect(message).toContain(name);
+      expect(message).not.toContain("CHANGE_ME_something");
+    }
+  });
+
+  it("names every placeholder at once", () => {
+    expect(() => assertNoPlaceholders({ ...real, JWT_ACCESS_SECRET: "CHANGE_ME_a", FIELD_HASH_KEY: "v1:CHANGE_ME_b" })).toThrow(
+      /JWT_ACCESS_SECRET, FIELD_HASH_KEY/,
+    );
+  });
+
+  it("is applied before reset deletes anything", () => {
+    expect(() => assertResettable({ ...real, DATABASE_URL: local.DATABASE_URL.replace("synthetic-test-app-password", "CHANGE_ME_local_app") })).toThrow(
+      /CHANGE_ME placeholder: DATABASE_URL/,
+    );
   });
 });
 

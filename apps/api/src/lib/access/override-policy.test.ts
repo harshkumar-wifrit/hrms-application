@@ -12,20 +12,29 @@ const keysOfClass = (cls: string) => PERMISSION_KEYS.filter((key) => policy[key]
 describe("RBAC-OVR-1 / D-78-1 the eligibility policy", () => {
   it("classifies every one of the permission keys, and nothing else", () => {
     expect(Object.keys(policy).sort()).toEqual([...PERMISSION_KEYS].sort());
-    expect(PERMISSION_KEYS).toHaveLength(52);
+    expect(PERMISSION_KEYS).toHaveLength(54);
   });
 
   // Spec 49 added `roster:assign` (A, like attendance:correct) and `shift:manage` (B, like holiday:manage); see decisions D-49.
   // Spec 52-56 added five attendance keys, classified in code but not yet approved: approval is protected (D); locked
   // reads, lock and location are deny-only (B); regularization is Allow and Deny (A). See decisions-made.md.
-  it("matches the approved matrix plus the proposed Spec 52-56 keys: A 16 · B 14 · C 2 · D 11 · E 9", () => {
+  // Spec 57-58 added leave:read (A, like attendance:read) and leave:adjust (B, Deny only: it changes an entitlement
+  // balance, so granting it is a role decision); see decisions LV-ADJ-1 in decisions-made.md.
+  it("matches the approved matrix plus the proposed Spec 52-58 keys: A 17 · B 15 · C 2 · D 11 · E 9", () => {
     expect({ A: keysOfClass("A").length, B: keysOfClass("B").length, C: keysOfClass("C").length, D: keysOfClass("D").length, E: keysOfClass("E").length }).toEqual({
-      A: 16,
-      B: 14,
+      A: 17,
+      B: 15,
       C: 2,
       D: 11,
       E: 9,
     });
+  });
+
+  it("lets an individual Deny remove leave:adjust but never lets an individual Allow grant it (LV-ADJ-1)", () => {
+    expect(policy["leave:adjust"].class).toBe("B");
+    expect(overrideEligibility("leave:adjust")).toMatchObject({ allow: false, deny: true, allowScopes: [] });
+    for (const scope of ["all", "entity", "branch", "department", "team", "self"] as const) expect(isAllowEligible("leave:adjust", scope), scope).toBe(false);
+    expect(isDenyEligible("leave:adjust")).toBe(true);
   });
 
   it("gives each class exactly its modes", () => {

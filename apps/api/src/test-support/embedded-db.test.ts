@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   EMBEDDED_DEFAULT_PORT,
   embeddedPort,
+  commandLineNamesDataDir,
   embeddedDataDir,
   embeddedUrls,
   resolveTestDbMode,
@@ -185,5 +186,30 @@ describe("fix 02 neon mode", () => {
   it("still requires the Neon test variables (rule 1)", () => {
     const { env } = resolveTestEnv({ ...devEnv, TEST_DB: "neon" });
     expect(ruleOf(env)).toBe(1);
+  });
+});
+
+// Process cleanup must end only the postgres that belongs to this test data directory (never the development database,
+// never a sibling test directory, never another developer's cluster).
+describe("commandLineNamesDataDir", () => {
+  const testDir = "C:\\Users\\dev\\hrms\\apps\\api\\.test-db";
+  const postmaster = (dir: string) => `"C:/hrms/node_modules/@embedded-postgres/windows-x64/native/bin/postgres.exe"  -D "${dir}" -p 54329`;
+
+  it("matches the postmaster of exactly this data directory, whatever the slash style", () => {
+    expect(commandLineNamesDataDir(postmaster("C:/Users/dev/hrms/apps/api/.test-db"), testDir)).toBe(true);
+    expect(commandLineNamesDataDir(`postgres.exe -D C:\\Users\\dev\\hrms\\apps\\api\\.test-db -p 54329`, testDir)).toBe(true);
+  });
+
+  it("does not match a sibling test directory that begins with the same name", () => {
+    expect(commandLineNamesDataDir(postmaster("C:/Users/dev/hrms/apps/api/.test-db-verify-1211"), testDir)).toBe(false);
+  });
+
+  it("does not match the development database or a process that is not postgres", () => {
+    expect(commandLineNamesDataDir(postmaster("C:/Users/dev/hrms/apps/api/.dev-db"), testDir)).toBe(false);
+    expect(commandLineNamesDataDir("node ../../scripts/vitest.mjs run .test-db", testDir)).toBe(false);
+  });
+
+  it("the io_worker children carry no data directory, so they are reached through their postmaster's tree, not by name", () => {
+    expect(commandLineNamesDataDir('postgres.exe --forkchild="io_worker" 6752', testDir)).toBe(false);
   });
 });

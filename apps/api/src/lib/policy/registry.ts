@@ -20,6 +20,8 @@ export type PolicyTypeDefinition<TConfig extends PolicyConfig = PolicyConfig> = 
   label: string;
   /** Where a version of this type may be narrowed to. Must include `none`: a company-wide answer always exists. */
   scopes: readonly PolicyScopeType[];
+  /** Permission needed to publish or replace a published version. */
+  publishPermission?: "policy:configure" | "leave:policy";
   /**
    * What a stored config must satisfy. Use `z.strictObject` and carry a `schemaVersion` so a later change to the
    * shape can migrate old versions instead of orphaning them.
@@ -49,7 +51,7 @@ export type PolicyTypeDefinition<TConfig extends PolicyConfig = PolicyConfig> = 
 export type PolicyPublishContext = { today: string; replacingId: string | null };
 
 /** What `checkReferences` may read: the tenant-scoped client or a transaction of it. */
-export type PolicyReferenceReader = Pick<TenantTransactionClient, "department" | "designation" | "branch" | "legalEntity" | "employeeGroup" | "shiftVersion" | "policyVersion">;
+export type PolicyReferenceReader = Pick<TenantTransactionClient, "department" | "designation" | "branch" | "legalEntity" | "employeeGroup" | "shiftVersion" | "policyVersion" | "leaveType" | "documentType">;
 
 const TYPE_NAME = /^[a-z][a-z0-9_]*$/;
 

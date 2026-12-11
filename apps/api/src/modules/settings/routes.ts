@@ -35,6 +35,9 @@ import {
   type RolesMatrixResponse,
 } from "@hrms/shared";
 import { AppError } from "../../lib/errors.js";
+import { hasPermission } from "../../lib/access/rbac.js";
+import { getPolicyType } from "../../lib/policy/registry.js";
+import { tenantPrisma } from "../../lib/tenant-scope.js";
 import { withTenant } from "../../middleware/with-tenant.js";
 import * as accessReviewService from "./access-review-service.js";
 import * as auditExport from "./audit-export.js";
@@ -45,6 +48,7 @@ import type { RevalidationReport } from "./override-revalidation.js";
 import * as policyService from "./policy-service.js";
 import { policyEndImpact } from "./end-impact.js";
 import * as employeeGroupService from "../employee-groups/service.js";
+import * as leaveTypes from "./leave-types-service.js";
 import * as roleService from "./role-service.js";
 import * as securityService from "./security-service.js";
 import * as subscriptionService from "./subscription-service.js";
@@ -352,7 +356,42 @@ settingsRouter.post(
 // Versioned, effective-dated configuration (PLT-007). Its own permission: who may change how the company's rules
 // read is neither `settings:manage` nor `role:manage`. Super Admin and HR Admin hold it.
 
-const policyGuard = (handler: RequestHandler): RequestHandler => withTenant(handler, { permission: "policy:configure" });
+const policyGuard = (handler: RequestHandler): RequestHandler => withTenant(async (req, res, next) => {
+  if (!hasPermission(req.tenant!.access, "policy:configure")) {
+    const type = req.params.type ? String(req.params.type) : req.params.id
+      ? (await tenantPrisma.policyVersion.findUnique({ where: { id: String(req.params.id) }, select: { policyType: true } }))?.policyType
+      : null;
+    if (type !== null && type !== "leave_rules") throw new AppError(403, "FORBIDDEN", "You cannot manage this policy");
+  }
+  return handler(req, res, next);
+}, { permission: ["policy:configure", "leave:policy"] });
+const leaveGuard = (handler: RequestHandler): RequestHandler => withTenant(handler, { permission: "leave:policy" });
+
+settingsRouter.get("/leave-types", leaveGuard(async (req, res) => {
+  res.status(200).json({ items: await leaveTypes.list(parseBody(leaveTypes.leaveTypeQuery, req.query)) });
+}));
+settingsRouter.get("/leave-document-types", leaveGuard(async (_req, res) => {
+  res.status(200).json({ items: await tenantPrisma.documentType.findMany({ where: { status: "active", sensitiveGroup: null }, select: { id: true, name: true }, orderBy: { name: "asc" } }) });
+}));
+settingsRouter.post("/leave-types", leaveGuard(async (req, res) => {
+  res.status(201).json({ item: await leaveTypes.create(parseBody(leaveTypes.leaveTypeInput, req.body), context(req)) });
+}));
+settingsRouter.patch("/leave-types/:id", leaveGuard(async (req, res) => {
+  res.status(200).json({ item: await leaveTypes.update(String(req.params.id), parseBody(leaveTypes.leaveTypeEdit, req.body), context(req)) });
+}));
+settingsRouter.post("/leave-types/:id/activate", leaveGuard(async (req, res) => {
+  res.status(200).json({ item: await leaveTypes.setStatus(String(req.params.id), "active", context(req)) });
+}));
+settingsRouter.post("/leave-types/:id/deactivate", leaveGuard(async (req, res) => {
+  res.status(200).json({ item: await leaveTypes.setStatus(String(req.params.id), "inactive", context(req)) });
+}));
+
+const assertPublishPermission = async (req: Request, id: string): Promise<void> => {
+  const version = await tenantPrisma.policyVersion.findUnique({ where: { id }, select: { policyType: true } });
+  if (!version) throw new AppError(404, "NOT_FOUND", "Policy not found");
+  const permission = getPolicyType(version.policyType)?.publishPermission ?? "policy:configure";
+  if (!hasPermission(req.tenant!.access, permission)) throw new AppError(403, "FORBIDDEN", "You cannot publish this policy");
+};
 
 // Employee groups (spec 50) -------------------------------------------------------------------
 settingsRouter.get("/employee-groups", employeeGroupGuard(async (req, res) => {
@@ -401,7 +440,8 @@ settingsRouter.post("/employee-groups/:id/members/:membershipId/end", employeeGr
 settingsRouter.get(
   "/policies",
   policyGuard(async (req, res) => {
-    res.status(200).json(await policyService.listPolicies(context(req)));
+    const list = await policyService.listPolicies(context(req));
+    res.status(200).json(hasPermission(req.tenant!.access, "policy:configure") ? list : { ...list, items: list.items.filter((item) => item.type === "leave_rules") });
   }),
 );
 
@@ -425,6 +465,7 @@ settingsRouter.delete(
 settingsRouter.post(
   "/policies/versions/:id/publish",
   policyGuard(async (req, res) => {
+    await assertPublishPermission(req, String(req.params.id));
     const item = await policyService.publishDraft(String(req.params.id), context(req));
     res.status(200).json({ item });
   }),
@@ -458,7 +499,9 @@ settingsRouter.post(
 settingsRouter.post(
   "/policies/versions/:id/replace",
   policyGuard(async (req, res) => {
-    const item = await policyService.replaceVersion(String(req.params.id), parseBody(policyReplaceSchema, req.body), context(req));
+    const input = parseBody(policyReplaceSchema, req.body);
+    await assertPublishPermission(req, String(req.params.id));
+    const item = await policyService.replaceVersion(String(req.params.id), input, context(req));
     res.status(200).json({ item });
   }),
 );

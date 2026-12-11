@@ -9,10 +9,10 @@ import { apiClient, apiDownload, apiUploadCsv, ApiError } from "@/lib/api-client
 type BatchResponse = { batchId: string; status: string; totalRows: number; warnings: string[] };
 type Issue = { rowNumber: number; column: string; message: string };
 type Preview = { batchId: string; status: string; totalRows: number; validRows: number; invalidRows: number; warnings: string[]; issues: Issue[] };
-type Results = { batchId: string; kind: "employees" | "employment_history"; status: string; mode: string; totalRows: number; importedRows: number; skippedRows: number; created: Array<{ id: string; code: string; name: string }>; affectedEmployees: Array<{ id: string; code: string; name: string }>; skipped: Array<{ rowNumber: number; errors: Issue[] }> };
+type Results = { batchId: string; kind: "employees" | "employment_history" | "leave_opening_balance"; status: string; mode: string; totalRows: number; importedRows: number; skippedRows: number; created: Array<{ id: string; code: string; name: string }>; affectedEmployees: Array<{ id: string; code: string; name: string }>; openingBalances: Array<{ rowNumber: number; employeeCode: string; leaveTypeCode: string; balance: string; unit: string; asOfDate: string }>; skipped: Array<{ rowNumber: number; errors: Issue[] }> };
 
 type BatchStatus = "uploaded" | "validating" | "validated" | "committing" | "committed" | "failed" | "cancelled";
-type BatchItem = { id: string; fileName: string; kind: "employees" | "employment_history"; status: BatchStatus; totalRows: number; failureMessage: string | null };
+type BatchItem = { id: string; fileName: string; kind: "employees" | "employment_history" | "leave_opening_balance"; status: BatchStatus; totalRows: number; failureMessage: string | null };
 type CommitAccepted = { batchId: string; status: "committing" };
 /** A batch whose validation or commit job is queued or running; the page polls it. */
 type PendingStatus = "validating" | "committing";
@@ -20,9 +20,10 @@ type PendingStatus = "validating" | "committing";
 // Validation and commit run as background jobs (spec 41 on spec 29): the page asks for the batch's status until it settles.
 const POLL_INTERVAL_MS = 2000;
 
-export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) {
+export function EmployeeImport({ initialBatchId, leaveOpening = false }: { initialBatchId?: string; leaveOpening?: boolean }) {
+  const base = leaveOpening ? "/api/leave/imports" : "/api/core-hr/imports";
   const [file, setFile] = useState<File | null>(null);
-  const [kind, setKind] = useState<"employees" | "employment_history">("employees");
+  const [kind, setKind] = useState<"employees" | "employment_history" | "leave_opening_balance">(leaveOpening ? "leave_opening_balance" : "employees");
   const [batch, setBatch] = useState<BatchResponse | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [mode, setMode] = useState<"all_or_nothing" | "partial">("all_or_nothing");
@@ -45,7 +46,7 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
     setPendingId(null);
     setPendingStatus(null);
     if (item.status === "committed") {
-      setResults(await apiClient<Results>(`/api/core-hr/imports/${encodeURIComponent(item.id)}/results`));
+      setResults(await apiClient<Results>(`${base}/${encodeURIComponent(item.id)}/results`));
     } else if (item.status === "failed") {
       setFailure(item.failureMessage ?? "The import failed. Nothing was imported.");
     } else if (item.status === "cancelled") {
@@ -53,15 +54,15 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
     } else {
       setKind(item.kind);
       setBatch({ batchId: item.id, status: item.status, totalRows: item.totalRows, warnings: [] });
-      setPreview(await apiClient<Preview>(`/api/core-hr/imports/${encodeURIComponent(item.id)}/preview`));
+      setPreview(await apiClient<Preview>(`${base}/${encodeURIComponent(item.id)}/preview`));
     }
-  }, []);
+  }, [base]);
 
   // Opened from a notification or a bookmarked link (`?batch=`): show that batch where it stands.
   useEffect(() => {
     if (!initialBatchId) return;
     let cancelled = false;
-    apiClient<{ item: BatchItem }>(`/api/core-hr/imports/${encodeURIComponent(initialBatchId)}`)
+    apiClient<{ item: BatchItem }>(`${base}/${encodeURIComponent(initialBatchId)}`)
       .then((body) => (cancelled ? undefined : settle(body.item)))
       .catch((cause: unknown) => {
         if (!cancelled) setError(cause instanceof ApiError ? cause.message : "The import batch could not be loaded. Try again.");
@@ -69,7 +70,7 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
     return () => {
       cancelled = true;
     };
-  }, [initialBatchId, settle]);
+  }, [initialBatchId, settle, base]);
 
   // While a validation or commit job runs, ask for the batch's status every few seconds until it settles.
   useEffect(() => {
@@ -77,7 +78,7 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
     let stopped = false;
     const poll = async () => {
       try {
-        const body = await apiClient<{ item: BatchItem }>(`/api/core-hr/imports/${encodeURIComponent(pendingId)}`);
+        const body = await apiClient<{ item: BatchItem }>(`${base}/${encodeURIComponent(pendingId)}`);
         if (stopped) return;
         if (body.item.status !== pendingStatus) {
           await settle(body.item);
@@ -94,7 +95,7 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
       stopped = true;
       if (pollTimer.current) clearTimeout(pollTimer.current);
     };
-  }, [pendingId, pendingStatus, settle]);
+  }, [pendingId, pendingStatus, settle, base]);
 
   async function uploadAndValidate() {
     if (!file) return;
@@ -109,7 +110,7 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
     setPendingStatus(null);
     try {
       // The upload only stages the file; validation runs in a job. The poll above shows the preview when it finishes.
-      const created = await apiUploadCsv<BatchResponse>(`/api/core-hr/imports?kind=${kind}`, file);
+      const created = await apiUploadCsv<BatchResponse>(leaveOpening ? base : `${base}?kind=${kind}`, file);
       setBatch(created);
       setPendingId(created.batchId);
       setPendingStatus("validating");
@@ -140,7 +141,7 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
     setBusy(true);
     setError(null);
     try {
-      await apiClient(`/api/core-hr/imports/${encodeURIComponent(batch.batchId)}`, { method: "DELETE" });
+      await apiClient(`${base}/${encodeURIComponent(batch.batchId)}`, { method: "DELETE" });
       setPreview(null);
       setBatch(null);
       setFile(null);
@@ -157,7 +158,7 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
     setError(null);
     setFailure(null);
     try {
-      const accepted = await apiClient<CommitAccepted>(`/api/core-hr/imports/${encodeURIComponent(batch.batchId)}/commit`, {
+      const accepted = await apiClient<CommitAccepted>(`${base}/${encodeURIComponent(batch.batchId)}/commit`, {
         method: "POST",
         body: { mode },
       });
@@ -170,26 +171,29 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
     }
   }
 
+  // Embedded in the leave balances page (which has the <main> and <h1>), the opening-balance import is a section.
+  const Root = leaveOpening ? "section" : "main";
+  const Heading = leaveOpening ? "h2" : "h1";
   return (
-    <main className="space-y-6 p-6">
+    <Root className={leaveOpening ? "space-y-6 pt-4" : "space-y-6 p-6"}>
       <header>
-        <h1 className="text-2xl font-semibold">Bulk employee import</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Upload a CSV to validate employee rows. Upload and preview do not create employees.</p>
+        <Heading className={leaveOpening ? "text-xl font-semibold" : "text-2xl font-semibold"}>{leaveOpening ? "Opening leave balances" : "Bulk employee import"}</Heading>
+        <p className="mt-1 text-sm text-muted-foreground">Upload a CSV to validate {leaveOpening ? "opening balances" : "employee rows"}. Upload and preview do not change balances or employee records.</p>
       </header>
 
       <Card>
         <CardHeader><CardTitle>Choose an import CSV</CardTitle></CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap items-end gap-3">
-            <div className="space-y-1">
+            {!leaveOpening && <div className="space-y-1">
               <label className="block text-sm font-medium" htmlFor="employee-import-kind">Import type</label>
               <select id="employee-import-kind" value={kind} onChange={(event) => { setKind(event.currentTarget.value === "employment_history" ? "employment_history" : "employees"); setFile(null); setPreview(null); setBatch(null); setResults(null); }} className="rounded-md border bg-background px-3 py-2 text-sm">
                 <option value="employees">Employees</option>
                 <option value="employment_history">Employment history</option>
               </select>
-            </div>
-            <Button type="button" variant="outline" onClick={() => void download(`/api/core-hr/imports/templates/${kind}`)}>
-              <Download /> Download {kind === "employees" ? "employee" : "history"} template
+            </div>}
+            <Button type="button" variant="outline" onClick={() => void download(leaveOpening ? `${base}/template.csv` : `${base}/templates/${kind}`)}>
+              <Download /> Download {leaveOpening ? "opening balance" : kind === "employees" ? "employee" : "history"} template
             </Button>
           </div>
           <p className="text-sm text-muted-foreground">Maximum 5 MB and 5,000 rows. Use UTF-8 or Windows-1252. Download the template for required columns, field formats, and tenant-local allowed values.</p>
@@ -256,7 +260,7 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
             <Button onClick={commitImport} disabled={busy || (mode === "all_or_nothing" && preview.invalidRows > 0)}>
               {busy ? "Importing…" : `Confirm import (${mode === "partial" ? preview.validRows : preview.totalRows} rows)`}
             </Button>
-            {preview.invalidRows > 0 && <Button variant="outline" onClick={() => void download(`/api/core-hr/imports/${encodeURIComponent(batch!.batchId)}/errors.csv`)}><Download /> Download error CSV</Button>}
+            {preview.invalidRows > 0 && <Button variant="outline" onClick={() => void download(`${base}/${encodeURIComponent(batch!.batchId)}/errors.csv`)}><Download /> Download error CSV</Button>}
             <Button variant="outline" onClick={cancelImport} disabled={busy}><X /> Cancel before import</Button>
           </div>}
         </CardContent>
@@ -277,8 +281,11 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
       {results && <Card aria-live="polite">
         <CardHeader><CardTitle>Import results</CardTitle></CardHeader>
         <CardContent className="space-y-4">
-          <p role="status" className="text-sm">{results.importedRows} {results.kind === "employees" ? "employees created" : "history events imported"}; {results.skippedRows} rows skipped from {results.totalRows} uploaded.</p>
-          <Button variant="outline" onClick={() => void download(`/api/core-hr/imports/${encodeURIComponent(results.batchId)}/reconciliation.csv`)}><Download /> Download reconciliation CSV</Button>
+          <p role="status" className="text-sm">{results.importedRows} {results.kind === "employees" ? "employees created" : results.kind === "employment_history" ? "history events imported" : "opening balances posted"}; {results.skippedRows} rows skipped from {results.totalRows} uploaded.</p>
+          <Button variant="outline" onClick={() => void download(`${base}/${encodeURIComponent(results.batchId)}/reconciliation.csv`)}><Download /> Download reconciliation CSV</Button>
+          {results.openingBalances?.length > 0 && <ul className="max-h-72 space-y-1 overflow-y-auto rounded-md border p-3 text-sm" aria-label="Posted opening balances">
+            {results.openingBalances.map((item) => <li key={item.rowNumber}>Row {item.rowNumber}: {item.employeeCode} · {item.leaveTypeCode} · {item.balance} {item.unit} as of {item.asOfDate}</li>)}
+          </ul>}
           {results.created.length > 0 && <div className="space-y-2">
             <h2 className="font-medium">Created employees</h2>
             <ul className="max-h-72 space-y-1 overflow-y-auto rounded-md border p-3 text-sm">
@@ -304,6 +311,6 @@ export function EmployeeImport({ initialBatchId }: { initialBatchId?: string }) 
           </div>}
         </CardContent>
       </Card>}
-    </main>
+    </Root>
   );
 }

@@ -3,7 +3,7 @@
 import { useId, type ReactNode } from "react";
 import { ChevronDown, Filter, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { EmployeeChoiceCombobox, type EmployeeChoice } from "@/components/attendance/employee-choice-combobox";
 import { fieldLabelClass, selectClass } from "@/components/attendance/attendance-ui";
 import { DAY_STATUSES, dayFlagLabel, statusLabel } from "@/lib/attendance-ui";
 import { cn } from "cn";
@@ -15,16 +15,20 @@ export const EMPTY_FILTERS: RegisterFilters = { employeeId: "", status: "", lega
 export const DAY_FLAGS = ["late", "late_cutoff", "early_exit", "missing_check_in", "missing_check_out", "hr_corrected", "regularization_approved",
   "worked_on_holiday", "worked_on_weekly_off", "partial_leave", "duplicate_punch_merged", "incomplete_break", "flex_arrival_compensated"] as const;
 
-export type FilterOptions = { employees: { id: string; name: string; code: string }[]; legalEntities: { id: string; name: string }[];
+export type FilterOptions = { employees: EmployeeChoice[]; employeesTruncated?: boolean; legalEntities: { id: string; name: string }[];
   branches: { id: string; name: string }[]; departments: { id: string; name: string }[] };
 
 /** Which secondary filters a tab actually sends to the API. Only those are offered, so no control is misleading. */
 export type FilterScope = { status: boolean; flag: boolean };
 
-export function activeFilterLabels(filters: RegisterFilters, options: FilterOptions | null, scope: FilterScope): { key: keyof RegisterFilters; label: string; value: string }[] {
+/**
+ * The chips for the active filters. `employee` is the picked employee (kept in the page so a name survives a reload of
+ * the choices); the options list is only a fallback for an employee arriving from a link.
+ */
+export function activeFilterLabels(filters: RegisterFilters, options: FilterOptions | null, scope: FilterScope, employee: EmployeeChoice | null = null): { key: keyof RegisterFilters; label: string; value: string }[] {
   const chips: { key: keyof RegisterFilters; label: string; value: string }[] = [];
   const named = (list: { id: string; name: string }[] | undefined, id: string) => list?.find((item) => item.id === id)?.name ?? "Selected";
-  if (filters.employeeId) chips.push({ key: "employeeId", label: "Employee", value: options?.employees.find((item) => item.id === filters.employeeId)?.name ?? "Selected" });
+  if (filters.employeeId) chips.push({ key: "employeeId", label: "Employee", value: employee?.name ?? options?.employees.find((item) => item.id === filters.employeeId)?.name ?? "Selected" });
   if (filters.legalEntityId) chips.push({ key: "legalEntityId", label: "Legal entity", value: named(options?.legalEntities, filters.legalEntityId) });
   if (filters.branchId) chips.push({ key: "branchId", label: "Branch", value: named(options?.branches, filters.branchId) });
   if (filters.departmentId) chips.push({ key: "departmentId", label: "Department", value: named(options?.departments, filters.departmentId) });
@@ -33,25 +37,29 @@ export function activeFilterLabels(filters: RegisterFilters, options: FilterOpti
   return chips;
 }
 
-export function RegisterToolbar({ search, onSearch, dateFields, filters, onFilters, options, optionsError, scope, open, onOpenChange, employeeChoices }: {
-  search: string; onSearch: (value: string) => void;
+export function RegisterToolbar({ dateFields, filters, onFilters, options, optionsError, scope, open, onOpenChange, range, employee, onEmployee }: {
   dateFields: ReactNode;
   filters: RegisterFilters; onFilters: (next: RegisterFilters) => void;
   options: FilterOptions | null; optionsError: string | null; scope: FilterScope;
   open: boolean; onOpenChange: (open: boolean) => void;
-  employeeChoices: { id: string; name: string; code: string }[];
+  /** The date range the employee choices are limited to (the employees the caller may see on those dates). */
+  range: { from: string; to: string };
+  employee: EmployeeChoice | null; onEmployee: (choice: EmployeeChoice | null) => void;
 }) {
   const panelId = useId();
-  const chips = activeFilterLabels(filters, options, scope);
+  const employeeInputId = useId();
+  const chips = activeFilterLabels(filters, options, scope, employee);
   const setOne = (key: keyof RegisterFilters, value: string) => onFilters({ ...filters, [key]: value });
-  const clear = () => { onFilters(EMPTY_FILTERS); onSearch(""); };
-  const hasActive = chips.length > 0 || search.trim() !== "";
+  const clear = () => onFilters(EMPTY_FILTERS);
+  const hasActive = chips.length > 0;
   return <section aria-label="Attendance filters" className="space-y-2 rounded-xl border bg-card p-3 shadow-xs">
     <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_auto] md:items-end">
       <div className="flex flex-wrap items-end gap-2">{dateFields}</div>
-      <label className="block space-y-1 text-xs font-medium text-muted-foreground md:w-64">Search employees
-        <Input type="search" value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Name or employee code" className="h-9" />
-      </label>
+      <div className="block space-y-1 text-xs font-medium text-muted-foreground md:w-64">
+        <label htmlFor={employeeInputId}>Employee</label>
+        <EmployeeChoiceCombobox id={employeeInputId} endpoint="/api/attendance/filter-options" from={range.from} to={range.to}
+          value={employee} onChange={onEmployee} className="w-full" />
+      </div>
       <div className="flex items-center gap-2">
         <Button variant="outline" size="default" aria-expanded={open} aria-controls={panelId} onClick={() => onOpenChange(!open)} className="transition-colors">
           <Filter aria-hidden="true" />Filters{chips.length > 0 && <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{chips.length}</span>}
@@ -63,13 +71,10 @@ export function RegisterToolbar({ search, onSearch, dateFields, filters, onFilte
     {chips.length > 0 && <ul aria-label="Active filters" className="flex flex-wrap gap-1.5">{chips.map((chip) => <li key={chip.key}>
       <span className="inline-flex items-center gap-1 rounded-full border bg-muted/50 py-0.5 pl-2.5 pr-1 text-xs">
         <span className="text-muted-foreground">{chip.label}:</span><span className="font-medium">{chip.value}</span>
-        <button type="button" aria-label={`Remove ${chip.label} filter`} onClick={() => setOne(chip.key, "")} className="rounded-full p-0.5 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">
+        <button type="button" aria-label={`Remove ${chip.label} filter`} onClick={() => (chip.key === "employeeId" ? onEmployee(null) : setOne(chip.key, ""))} className="rounded-full p-0.5 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">
           <X className="size-3" aria-hidden="true" /></button>
       </span></li>)}</ul>}
     {open && <div id={panelId} className="grid gap-3 border-t pt-3 sm:grid-cols-2 lg:grid-cols-3">
-      <label className={fieldLabelClass}>Employee<select className={selectClass} value={filters.employeeId} onChange={(event) => setOne("employeeId", event.target.value)}>
-        <option value="">{search.trim() ? `All employees (${employeeChoices.length} match)` : "All employees"}</option>
-        {employeeChoices.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.code})</option>)}</select></label>
       <label className={fieldLabelClass}>Legal entity<select className={selectClass} value={filters.legalEntityId} onChange={(event) => setOne("legalEntityId", event.target.value)}>
         <option value="">All entities</option>{options?.legalEntities.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       <label className={fieldLabelClass}>Branch<select className={selectClass} value={filters.branchId} onChange={(event) => setOne("branchId", event.target.value)}>

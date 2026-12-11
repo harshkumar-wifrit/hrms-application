@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { LucideIcon } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import {
   LayoutDashboard,
   CircleUserRound,
@@ -152,6 +153,7 @@ export function NavList({ groups, onNavigate }: { groups: NavGroup[]; onNavigate
                   >
                     <Icon className="size-4" />
                     <span>{item.label}</span>
+                    {item.comingSoonBadge && <Badge variant="outline" className="ml-auto text-[10px]">Coming Soon</Badge>}
                   </TooltipTrigger>
                   <TooltipContent>Coming soon</TooltipContent>
                 </Tooltip>

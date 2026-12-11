@@ -16,7 +16,7 @@ import { enqueue } from "../../jobs/enqueue.js";
 import { notify } from "../../lib/notify/notify.js";
 import { decryptField, encryptField, type EncryptedField } from "../../lib/field-protection/field-encryption.js";
 import { fieldKeyProvider } from "../../lib/field-protection/field-encryption-provider.js";
-import { tenantPrisma, tenantTransaction } from "../../lib/tenant-scope.js";
+import { tenantPrisma, tenantTransaction, type TenantTransactionClient } from "../../lib/tenant-scope.js";
 import { csvLine, parseImportCsv, type CsvDocument } from "./import-csv.js";
 import { createEmployeeInTransaction, type MutationContext } from "./employee-service.js";
 import { recordEmploymentEventInTransaction, type HistoryContext } from "./employment-history-service.js";
@@ -26,17 +26,26 @@ import { projectionAsOf } from "./employment-timeline.js";
 import { PROJECTION_SELECT, projectionOf } from "./employment-join.js";
 import { hashField } from "../../lib/field-protection/field-encryption-provider.js";
 import { requireStatutoryImportWrite, saveStatutoryIdInTransaction } from "./employee-record-service.js";
+import { canReachEmployee } from "../../lib/access/scope.js";
+import { resolveAccess } from "../../lib/access/access.js";
+import { leaveRulesFor } from "../leave/rules-service.js";
+import { OWN_LEAVE_MESSAGE } from "../leave/adjustment-service.js";
+import { breaksOverdraftLimit, existingOpeningBalances, lockLeaveBalance, postLeaveLedger } from "../leave/ledger-service.js";
+import type { LeaveRulesConfig } from "../../lib/policy/types/leave-rules.js";
+import { dateOfIso, isoDateOf } from "../../lib/dates.js";
 
 const EXPECTED_HEADERS = ["code", "name", "email", "phone", "joinedAt", "department", "designation", "legalEntity", "branch", "costCentre", "managerCode", "status"] as const;
 const OPTIONAL_EMPLOYEE_HEADERS = ["pan"] as const;
 const HISTORY_HEADERS = ["employeeCode", "eventType", "effectiveDate", "fromLegalEntity", "toLegalEntity", "fromBranch", "toBranch", "fromDepartment", "toDepartment", "fromDesignation", "toDesignation", "fromManagerCode", "toManagerCode", "reason"] as const;
 const HISTORY_IMPORT_EVENT_TYPES = ["join", "transfer", "promotion", "confirmation", "designation_change", "manager_change", "exit"] as const;
-type ImportKind = "employees" | "employment_history";
+const LEAVE_HEADERS = ["employeeCode", "leaveTypeCode", "balance", "asOfDate"] as const;
+type ImportKind = "employees" | "employment_history" | "leave_opening_balance";
 
 /** The row error for a change to one's own employment record (the same rule as the Job tab; `employment-history-service`). */
 const OWN_RECORD_ROW_MESSAGE = "You cannot change your own employment record through an import. Another HR user must import this row.";
 type ImportValues = Record<(typeof EXPECTED_HEADERS)[number], string> & Partial<Record<(typeof OPTIONAL_EMPLOYEE_HEADERS)[number], string>>;
 type HistoryValues = Record<(typeof HISTORY_HEADERS)[number], string>;
+type LeaveValues = Record<(typeof LEAVE_HEADERS)[number], string>;
 /** The background job that commits a batch (spec 29); registered in `jobs/handlers.ts`. */
 export const IMPORT_COMMIT_JOB_TYPE = "core-hr.import.commit";
 /**
@@ -80,10 +89,10 @@ const decryptRow = (tenantId: string, value: Prisma.JsonValue): ImportValues => 
   }
 };
 
-const headersFor = (kind: ImportKind): readonly string[] => kind === "employees" ? [...EXPECTED_HEADERS, ...OPTIONAL_EMPLOYEE_HEADERS] : HISTORY_HEADERS;
+const headersFor = (kind: ImportKind): readonly string[] => kind === "employees" ? [...EXPECTED_HEADERS, ...OPTIONAL_EMPLOYEE_HEADERS] : kind === "employment_history" ? HISTORY_HEADERS : LEAVE_HEADERS;
 
 const assertHeaders = (csv: CsvDocument, kind: ImportKind): void => {
-  const required = kind === "employees" ? EXPECTED_HEADERS : HISTORY_HEADERS;
+  const required = kind === "employees" ? EXPECTED_HEADERS : kind === "employment_history" ? HISTORY_HEADERS : LEAVE_HEADERS;
   const expected = new Set<string>(headersFor(kind));
   const missing = required.filter((header) => !csv.headers.includes(header));
   const unexpected = csv.headers.filter((header) => !expected.has(header));
@@ -168,7 +177,9 @@ export const getImportTemplate = async (kind: ImportKind): Promise<string> => {
     `# Branches: ${branches.map(({ name }) => name).join(" | ")}`,
     `# Cost centres (code or name): ${centres.map(({ code, name }) => `${code} (${name})`).join(" | ")}`,
   ];
-  const notes = kind === "employees"
+  const notes = kind === "leave_opening_balance"
+    ? ["# Employee and leave type codes must exist in this company.", "# Balance uses the leave type's day or hour unit, with at most two decimals. Dates use YYYY-MM-DD."]
+    : kind === "employees"
     ? [
         "# Required fields: name, joinedAt, legalEntity.",
         "# Dates use YYYY-MM-DD. status values: active, exited (blank defaults to active).",
@@ -442,11 +453,111 @@ export const previewHistoryImport = async (batchId: string, tenantId: string): P
     return { batchId, status: "validated", totalRows: batch.totalRows, validRows, invalidRows: errorsByRow.size, warnings: [], issues };
   }, IMPORT_VALIDATE_TRANSACTION);
 
+const LEAVE_INACTIVE_MESSAGE = "This leave type is inactive. Activate it before importing its balances.";
+const LEAVE_OVERDRAFT_MESSAGE = "This balance is below the overdraft allowed for this leave type.";
+/**
+ * Opening balances obey the overdraft rule that manual adjustments obey (§6.7: no balance below zero unless the policy
+ * allows it), on the as-of date and every later entry date (`breaksOverdraftLimit`). A positive row never breaks it.
+ */
+const breaksOverdraft = (db: TenantTransactionClient, employeeId: string, leaveTypeId: string, asOfDate: string, balance: string, rule: LeaveRulesConfig["rules"][number]) =>
+  breaksOverdraftLimit(db, employeeId, leaveTypeId, asOfDate, balance, rule);
+/**
+ * One opening balance per employee and leave type, across batches (Spec 58; decision OB-1). A second one — the same CSV
+ * uploaded again as a new batch, or another file — would add to the first and inflate the balance. The same as-of date
+ * is the case the rule names; another date is refused too until the owner decides that case (OB-2), because allowing it
+ * would add both openings. A correction is an audited balance adjustment. The check reads the ledger, never file names or
+ * hashes, and the commit repeats it under `lockLeaveBalance`, so two batches committing at once cannot both post.
+ */
+const openingConflictMessage = (existing: { effectiveDate: Date }[], asOfDate: string): string | null => {
+  if (!existing.length) return null;
+  const sameDate = existing.find((entry) => isoDateOf(entry.effectiveDate) === asOfDate);
+  return sameDate
+    ? `An opening balance for this employee and leave type as of ${asOfDate} was already imported. Use a balance adjustment to correct it.`
+    : `An opening balance for this employee and leave type was already imported as of ${isoDateOf(existing[0]!.effectiveDate)}. A second opening balance would add to it; use a balance adjustment instead.`;
+};
+
+export const previewLeaveOpeningImport = async (batchId: string, tenantId: string): Promise<ImportPreview> => {
+  const batch = await tenantPrisma.importBatch.findUnique({ where: { id: batchId }, include: { rows: { orderBy: { rowNumber: "asc" } } } });
+  if (!batch) throw new AppError(404, "NOT_FOUND", "Import batch not found");
+  if (batch.kind !== "leave_opening_balance") throw new AppError(409, "CONFLICT", "This is not a leave opening balance import");
+  if (batch.status === "validated") return { batchId, status: "validated", totalRows: batch.totalRows, validRows: batch.validRows,
+    invalidRows: batch.invalidRows, warnings: [], issues: batch.rows.flatMap((row) => row.errors as unknown as ImportIssue[]) };
+  if (!VALIDATABLE.includes(batch.status)) throw new AppError(409, "CONFLICT", "This batch cannot be previewed in its current state");
+  const access = await resolveAccess(batch.uploadedBy);
+  const writable = await resolveVisibleEmployeeIds(access, "leave:adjust");
+  const writableSet = writable === null ? null : new Set(writable);
+  const [employees, leaveTypes] = await Promise.all([
+    tenantPrisma.employee.findMany({ select: { id: true, code: true } }),
+    tenantPrisma.leaveType.findMany({ select: { id: true, code: true, status: true } }),
+  ]);
+  const employeeByCode = new Map(employees.map((employee) => [normalize(employee.code), employee]));
+  const typeByCode = new Map(leaveTypes.map((type) => [normalize(type.code), type]));
+  const errorsByRow = new Map<number, ImportIssue[]>();
+  const issues: ImportIssue[] = [];
+  const seen = new Set<string>();
+  const issue = (rowNumber: number, column: string, message: string) => {
+    const item = { rowNumber, column, message };
+    issues.push(item);
+    errorsByRow.set(rowNumber, [...(errorsByRow.get(rowNumber) ?? []), item]);
+  };
+  for (const row of batch.rows) {
+    const value = decryptRow(tenantId, row.encryptedData) as unknown as LeaveValues;
+    const employee = employeeByCode.get(normalize(value.employeeCode));
+    const leaveType = typeByCode.get(normalize(value.leaveTypeCode));
+    if (!employee) issue(row.rowNumber, "employeeCode", "Employee code was not found in this company.");
+    else if (access.employeeId !== null && employee.id === access.employeeId) issue(row.rowNumber, "employeeCode", OWN_LEAVE_MESSAGE);
+    else if (writableSet !== null && !writableSet.has(employee.id))
+      issue(row.rowNumber, "employeeCode", "You cannot adjust this employee's leave balance.");
+    if (!leaveType) issue(row.rowNumber, "leaveTypeCode", "Leave type code was not found in this company.");
+    else if (leaveType.status !== "active") issue(row.rowNumber, "leaveTypeCode", LEAVE_INACTIVE_MESSAGE);
+    if (!/^-?(?:0|[1-9]\d{0,4})(?:\.\d{1,2})?$/.test(value.balance) || /^-?0(?:\.0{1,2})?$/.test(value.balance))
+      issue(row.rowNumber, "balance", "Enter a nonzero balance with at most two decimals and five whole digits.");
+    const date = dateOfIso(value.asOfDate);
+    if (Number.isNaN(date.getTime()) || isoDateOf(date) !== value.asOfDate)
+      issue(row.rowNumber, "asOfDate", "Use a valid YYYY-MM-DD date.");
+    if (employee && leaveType) {
+      const key = `${employee.id}:${leaveType.id}`;
+      if (seen.has(key)) issue(row.rowNumber, "leaveTypeCode", "This employee and leave type appear more than once in the file.");
+      seen.add(key);
+      if (!Number.isNaN(date.getTime()) && isoDateOf(date) === value.asOfDate) {
+        const conflict = openingConflictMessage(await existingOpeningBalances(tenantPrisma, employee.id, leaveType.id, batchId), value.asOfDate);
+        if (conflict) issue(row.rowNumber, "asOfDate", conflict);
+        if (leaveType.status === "active" && /^-?(?:0|[1-9]\d{0,4})(?:\.\d{1,2})?$/.test(value.balance) && !/^-?0(?:\.0{1,2})?$/.test(value.balance)) {
+          try {
+            const policy = await leaveRulesFor(employee.id, leaveType.id, value.asOfDate);
+            if (await breaksOverdraft(tenantPrisma, employee.id, leaveType.id, value.asOfDate, value.balance, policy.rule))
+              issue(row.rowNumber, "balance", LEAVE_OVERDRAFT_MESSAGE);
+          } catch (error) {
+            if (error instanceof AppError) issue(row.rowNumber, "asOfDate", "No applicable leave policy exists for this employee, type and date.");
+            else throw error;
+          }
+        }
+      }
+    }
+  }
+  return tenantTransaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "ImportBatch" WHERE "id" = ${batchId} FOR UPDATE`;
+    const current = await tx.importBatch.findUnique({ where: { id: batchId } });
+    if (!current || !VALIDATABLE.includes(current.status)) throw new AppError(409, "CONFLICT", "This batch cannot be validated now");
+    await tx.importRow.updateMany({ where: { batchId }, data: { status: "valid", errors: [] } });
+    for (const [rowNumber, errors] of errorsByRow) await tx.importRow.update({
+      where: { tenantId_batchId_rowNumber: { tenantId, batchId, rowNumber } },
+      data: { status: "invalid", errors: errors as unknown as Prisma.InputJsonValue },
+    });
+    const validRows = batch.rows.length - errorsByRow.size;
+    await tx.importBatch.update({ where: { id: batchId }, data: { status: "validated", validRows, invalidRows: errorsByRow.size,
+      validatedAt: new Date(), stateChangedAt: new Date() } });
+    await writeValidationAudit(tx, batch, { validRows, invalidRows: errorsByRow.size });
+    return { batchId, status: "validated" as const, totalRows: batch.totalRows, validRows, invalidRows: errorsByRow.size, warnings: [], issues };
+  }, IMPORT_VALIDATE_TRANSACTION);
+};
+
 /** Runs validation for a batch. Called by the `core-hr.import.validate` job (and by tests), never by a request. */
 export const previewImport = async (batchId: string, tenantId: string): Promise<ImportPreview> => {
   const batch = await tenantPrisma.importBatch.findUnique({ where: { id: batchId }, select: { kind: true } });
   if (!batch) throw new AppError(404, "NOT_FOUND", "Import batch not found");
-  return batch.kind === "employees" ? previewEmployeeImport(batchId, tenantId) : previewHistoryImport(batchId, tenantId);
+  return batch.kind === "employees" ? previewEmployeeImport(batchId, tenantId)
+    : batch.kind === "employment_history" ? previewHistoryImport(batchId, tenantId) : previewLeaveOpeningImport(batchId, tenantId);
 };
 
 /**
@@ -468,13 +579,22 @@ export const getImportPreview = async (
 export const getImportBatch = async (batchId: string) => {
   const batch = await tenantPrisma.importBatch.findUnique({
     where: { id: batchId },
-    select: { id: true, fileName: true, kind: true, status: true, mode: true, totalRows: true, validRows: true, invalidRows: true, importedRows: true, skippedRows: true, nullCounts: true, failureMessage: true, createdAt: true, validatedAt: true, committedAt: true },
+    select: { id: true, uploadedBy: true, fileName: true, kind: true, status: true, mode: true, totalRows: true, validRows: true, invalidRows: true, importedRows: true, skippedRows: true, nullCounts: true, failureMessage: true, createdAt: true, validatedAt: true, committedAt: true },
   });
   if (!batch) throw new AppError(404, "NOT_FOUND", "Import batch not found");
   return batch;
 };
 
-export const getImportBatchResults = async (batchId: string) => {
+/**
+ * A leave batch's imported balances are shown only for employees the viewer may adjust now: the uploader's scope can
+ * narrow after the upload. `visible` is the viewer's scope (`null` = all). Omitted (`undefined`) means no scope was
+ * given, so nothing is shown (fails closed). Employee batches are not filtered here.
+ */
+const inLeaveScope = (visible: readonly string[] | null | undefined) =>
+  (employeeId: string | null | undefined): boolean =>
+    visible === null || (visible !== undefined && employeeId != null && visible.includes(employeeId));
+
+export const getImportBatchResults = async (batchId: string, visibleEmployeeIds?: readonly string[] | null) => {
   const batch = await tenantPrisma.importBatch.findUnique({
     where: { id: batchId },
     include: { rows: { where: { status: { in: ["imported", "skipped"] } }, orderBy: { rowNumber: "asc" } } },
@@ -482,6 +602,11 @@ export const getImportBatchResults = async (batchId: string) => {
   if (!batch) throw new AppError(404, "NOT_FOUND", "Import batch not found");
   const ids = batch.rows.flatMap((row) => row.employeeId ? [row.employeeId] : []);
   const employees = ids.length ? await tenantPrisma.employee.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true } }) : [];
+  const openingEntries = batch.kind === "leave_opening_balance" ? (await tenantPrisma.leaveLedgerEntry.findMany({
+    where: { kind: "opening", sourceType: "import_batch", sourceId: batchId },
+    select: { idempotencyKey: true, employeeId: true, leaveType: { select: { code: true, unit: true } }, amount: true, effectiveDate: true },
+  })).filter((entry) => inLeaveScope(visibleEmployeeIds)(entry.employeeId)) : [];
+  const employeeById = new Map(employees.map((employee) => [employee.id, employee]));
   return {
     batchId,
     kind: batch.kind,
@@ -493,6 +618,9 @@ export const getImportBatchResults = async (batchId: string) => {
     nullCounts: batch.nullCounts,
     created: batch.kind === "employees" ? employees : [],
     affectedEmployees: batch.kind === "employment_history" ? employees : [],
+    openingBalances: openingEntries.map((entry) => ({ rowNumber: Number(entry.idempotencyKey.split(":").at(-1)),
+      employeeCode: employeeById.get(entry.employeeId)?.code ?? "", leaveTypeCode: entry.leaveType.code,
+      unit: entry.leaveType.unit, balance: entry.amount.toFixed(2), asOfDate: isoDateOf(entry.effectiveDate) })),
     skipped: batch.rows.filter((row) => row.status === "skipped").map((row) => ({ rowNumber: row.rowNumber, errors: row.errors })),
   };
 };
@@ -513,19 +641,32 @@ export const exportImportErrorsCsv = async (batchId: string): Promise<{ csv: str
   return { csv: `${lines.join("\r\n")}\r\n`, fileName: `import-errors-${batch.id}.csv` };
 };
 
-export const exportImportReconciliationCsv = async (batchId: string): Promise<{ csv: string; fileName: string }> => {
+export const exportImportReconciliationCsv = async (batchId: string, visibleEmployeeIds?: readonly string[] | null): Promise<{ csv: string; fileName: string }> => {
   const batch = await tenantPrisma.importBatch.findUnique({ where: { id: batchId }, include: { rows: { where: { status: { in: ["imported", "skipped"] } }, orderBy: { rowNumber: "asc" } } } });
   if (!batch) throw new AppError(404, "NOT_FOUND", "Import batch not found");
+  const visible = inLeaveScope(visibleEmployeeIds);
   const ids = batch.rows.flatMap((row) => row.employeeId ? [row.employeeId] : []);
   const employees = ids.length ? await tenantPrisma.employee.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true } }) : [];
   const byId = new Map(employees.map((employee) => [employee.id, employee]));
   const lines = [csvLine(["recordType", "rowNumber", "employeeCode", "employeeName", "detail"])];
+  const openingEntries = batch.kind === "leave_opening_balance" ? (await tenantPrisma.leaveLedgerEntry.findMany({
+    where: { kind: "opening", sourceType: "import_batch", sourceId: batchId },
+    select: { idempotencyKey: true, employeeId: true, leaveType: { select: { code: true, unit: true } }, amount: true, effectiveDate: true },
+  })).filter((entry) => visible(entry.employeeId)) : [];
+  const openingByRow = new Map(openingEntries.map((entry) => [Number(entry.idempotencyKey.split(":").at(-1)), entry]));
   lines.push(csvLine(["summary", "", "", "", `status=${batch.status}; mode=${batch.mode}; rows=${batch.totalRows}; imported=${batch.importedRows}; skipped=${batch.skippedRows}`]));
   const nullCounts = batch.nullCounts as Record<string, number>;
   for (const [column, count] of Object.entries(nullCounts)) lines.push(csvLine(["null_count", "", "", column, String(count)]));
   for (const row of batch.rows) {
     const employee = row.employeeId ? byId.get(row.employeeId) : undefined;
-    if (row.status === "imported") lines.push(csvLine([batch.kind === "employees" ? "created" : "history_event", row.rowNumber, employee?.code ?? "", employee?.name ?? "", "committed"]));
+    // A leave row outside the viewer's current scope is left out entirely (no code, name or balance).
+    if (batch.kind === "leave_opening_balance" && row.status === "imported" && !visible(row.employeeId)) continue;
+    if (row.status === "imported") {
+      const opening = openingByRow.get(row.rowNumber);
+      lines.push(csvLine([batch.kind === "employees" ? "created" : batch.kind === "employment_history" ? "history_event" : "opening_balance",
+        row.rowNumber, employee?.code ?? "", employee?.name ?? "", opening
+          ? `${opening.leaveType.code}: ${opening.amount.toFixed(2)} ${opening.leaveType.unit} as of ${isoDateOf(opening.effectiveDate)}` : "committed"]));
+    }
     else {
       const issues = (row.errors as unknown as ImportIssue[]) ?? [];
       for (const item of issues) lines.push(csvLine(["skipped", row.rowNumber, employee?.code ?? "", employee?.name ?? "", `${item.column}: ${item.message}`]));
@@ -805,6 +946,92 @@ export const commitHistoryImport = async (
   }, IMPORT_COMMIT_TRANSACTION);
 };
 
+export const commitLeaveOpeningImport = async (batchId: string, mode: ImportCommitMode, ctx: MutationContext) =>
+  tenantTransaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "ImportBatch" WHERE "id" = ${batchId} FOR UPDATE`;
+    const batch = await tx.importBatch.findUnique({ where: { id: batchId }, include: { rows: { orderBy: { rowNumber: "asc" } } } });
+    if (!batch) throw new AppError(404, "NOT_FOUND", "Import batch not found");
+    if (batch.status !== "committing") return null;
+    if (batch.kind !== "leave_opening_balance") throw new AppError(409, "CONFLICT", "This is not a leave opening balance import");
+    if (mode === "all_or_nothing" && batch.rows.some((row) => row.status === "invalid"))
+      throw new AppError(409, "CONFLICT", "All rows must pass validation before an all-or-nothing import can commit.");
+    // Sequential: one transaction connection (pg refuses overlapping queries on a client).
+    const employees = await tx.employee.findMany({ select: { id: true, code: true } });
+    const leaveTypes = await tx.leaveType.findMany({ select: { id: true, code: true, status: true } });
+    const employeeByCode = new Map(employees.map((employee) => [normalize(employee.code), employee]));
+    const typeByCode = new Map(leaveTypes.map((type) => [normalize(type.code), type]));
+    let importedRows = 0;
+    let skippedRows = 0;
+    // Preview reports duplicate pairs, but the commit must enforce the same accounting invariant
+    // even if staged row statuses are stale. This set belongs to the batch, not to other batches.
+    const postedPairs = new Set<string>();
+    for (const row of batch.rows) {
+      if (row.status === "invalid") {
+        skippedRows += 1;
+        await tx.importRow.update({ where: { id: row.id }, data: { status: "skipped" } });
+        continue;
+      }
+      const value = decryptRow(ctx.tenantId, row.encryptedData) as unknown as LeaveValues;
+      const employee = employeeByCode.get(normalize(value.employeeCode));
+      const leaveType = typeByCode.get(normalize(value.leaveTypeCode));
+      const problems: ImportIssue[] = [];
+      if (!employee || !await canReachEmployee(tx, ctx.access, "leave:adjust", employee.id))
+        problems.push({ rowNumber: row.rowNumber, column: "employeeCode", message: "You cannot adjust this employee's leave balance." });
+      else if (ctx.access.employeeId === employee.id)
+        problems.push({ rowNumber: row.rowNumber, column: "employeeCode", message: OWN_LEAVE_MESSAGE });
+      if (!leaveType) problems.push({ rowNumber: row.rowNumber, column: "leaveTypeCode", message: "Leave type code was not found in this company." });
+      else if (leaveType.status !== "active") problems.push({ rowNumber: row.rowNumber, column: "leaveTypeCode", message: LEAVE_INACTIVE_MESSAGE });
+      const pair = employee && leaveType ? `${employee.id}:${leaveType.id}` : null;
+      if (pair && postedPairs.has(pair))
+        problems.push({ rowNumber: row.rowNumber, column: "leaveTypeCode", message: "This employee and leave type appear more than once in the file." });
+      if (!/^-?(?:0|[1-9]\d{0,4})(?:\.\d{1,2})?$/.test(value.balance) || /^-?0(?:\.0{1,2})?$/.test(value.balance))
+        problems.push({ rowNumber: row.rowNumber, column: "balance", message: "Enter a nonzero balance with at most two decimals and five whole digits." });
+      const day = dateOfIso(value.asOfDate);
+      if (Number.isNaN(day.getTime()) || isoDateOf(day) !== value.asOfDate)
+        problems.push({ rowNumber: row.rowNumber, column: "asOfDate", message: "Use a valid YYYY-MM-DD date." });
+      let policy: Awaited<ReturnType<typeof leaveRulesFor>> | null = null;
+      if (employee && leaveType && problems.length === 0) {
+        try { policy = await leaveRulesFor(employee.id, leaveType.id, value.asOfDate, tx); }
+        catch (error) {
+          if (error instanceof AppError) problems.push({ rowNumber: row.rowNumber, column: "asOfDate", message: "No applicable leave policy exists for this employee, type and date." });
+          else throw error;
+        }
+      }
+      if (policy && employee && leaveType) {
+        // The ledger is read under the same lock that postLeaveLedger takes, so a concurrent adjustment, or another batch
+        // posting an opening balance for this pair, cannot slip in between (READ COMMITTED: reads after the lock see it).
+        await lockLeaveBalance(tx, employee.id, leaveType.id);
+        const conflict = openingConflictMessage(await existingOpeningBalances(tx, employee.id, leaveType.id, batchId), value.asOfDate);
+        if (conflict) problems.push({ rowNumber: row.rowNumber, column: "asOfDate", message: conflict });
+        else if (await breaksOverdraft(tx, employee.id, leaveType.id, value.asOfDate, value.balance, policy.rule))
+          problems.push({ rowNumber: row.rowNumber, column: "balance", message: LEAVE_OVERDRAFT_MESSAGE });
+      }
+      if (problems.length) {
+        // Fixed text only (the failure summary never quotes row data); the row's reasons are in the preview.
+        if (mode === "all_or_nothing") throw new AppError(409, "CONFLICT", `Row ${row.rowNumber} no longer passes leave validation.`);
+        skippedRows += 1;
+        await tx.importRow.update({ where: { id: row.id }, data: { status: "skipped", errors: problems as unknown as Prisma.InputJsonValue } });
+        continue;
+      }
+      const key = `import:${batchId}:${row.rowNumber}`;
+      await postLeaveLedger(tx, { employeeId: employee!.id, leaveTypeId: leaveType!.id, effectiveDate: value.asOfDate,
+        amount: value.balance, kind: "opening", reason: `Opening balance import ${batchId}, row ${row.rowNumber}`,
+        sourceType: "import_batch", sourceId: batchId, idempotencyKey: key,
+        policyVersionId: policy!.policy.versionId, createdBy: ctx.actorUserId });
+      postedPairs.add(pair!);
+      importedRows += 1;
+      await tx.importRow.update({ where: { id: row.id }, data: { status: "imported", employeeId: employee!.id, encryptedData: Prisma.JsonNull } });
+    }
+    await tx.importBatch.update({ where: { id: batchId }, data: { status: "committed", stateChangedAt: new Date(), mode,
+      importedRows, skippedRows, committedAt: new Date() } });
+    await writeAudit(tx, { tenantId: ctx.tenantId, actorUserId: ctx.actorUserId, action: "leave.opening_import.commit",
+      recordType: "ImportBatch", recordId: batchId,
+      diff: { importedRows: { from: 0, to: importedRows }, skippedRows: { from: 0, to: skippedRows },
+        mode: { from: batch.mode, to: mode }, fileHash: { from: "", to: batch.fileHash } } });
+    return { batchId, kind: "leave_opening_balance" as const, status: "committed" as const, mode,
+      totalRows: batch.totalRows, importedRows, skippedRows };
+  }, IMPORT_COMMIT_TRANSACTION);
+
 /**
  * `POST /imports/:id/commit`: checks the batch can be committed, marks it `committing` and enqueues the commit job
  * in the same transaction, so the job exists exactly when the batch says it is committing. Nothing is imported
@@ -835,7 +1062,7 @@ export const requestImportCommit = async (batchId: string, mode: ImportCommitMod
   });
 };
 
-const KIND_LABEL: Record<ImportKind, string> = { employees: "Employee import", employment_history: "Employment history import" };
+const KIND_LABEL: Record<ImportKind, string> = { employees: "Employee import", employment_history: "Employment history import", leave_opening_balance: "Leave opening balance import" };
 
 /**
  * Ends a batch as `failed` (spec 41 "Failures") when its `from` state is still current: a `committing` batch (the commit

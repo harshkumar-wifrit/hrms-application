@@ -155,8 +155,8 @@ const latest = (list: readonly WorkdayCandidate[]): WorkdayCandidate | null => [
 /**
  * Which candidate workday an instant belongs to, for what is being done. Pure; the candidates carry their own punches.
  *  - Clock Out and breaks go to the open session (the latest one when windows overlap).
- *  - Clock In goes to the not-yet-started workday whose shift start is nearest; with none, to an open or completed one (and
- *    is then refused by the caller as a repeat).
+ *  - Clock In goes to a not-yet-started workday whose shift has already begun (the one in progress), else to the not-yet-started
+ *    workday whose shift start is nearest; with none, to an open or completed one (and is then refused by the caller as a repeat).
  *  - The live view shows the open session, else the next workday that can still be clocked into, else the nearest one;
  *    between windows, the last workday that was worked.
  *  - Outside every window: the workday whose local date is the instant's local date.
@@ -166,14 +166,25 @@ export const chooseWorkday = (candidates: readonly WorkdayCandidate[], at: numbe
   const open = containing.filter((candidate) => candidate.state.open);
   const notStarted = containing.filter((candidate) => !candidate.state.clockIn);
   let chosen: WorkdayCandidate | null;
-  if (intent === "in") chosen = nearest(notStarted, at) ?? latest(open) ?? nearest(containing, at);
+  // A Clock In belongs first to a workday whose shift has already begun and has no Clock In yet (the one the employee is
+  // actually working, e.g. a full-day shift entered at 18:00); only then to the nearest upcoming workday.
+  if (intent === "in") chosen = nearest(notStarted.filter((candidate) => anchorOf(candidate) <= at), at) ?? nearest(notStarted, at) ?? latest(open) ?? nearest(containing, at);
   else if (intent === "place") chosen = nearest(containing, at);
   else if (intent === "view") chosen = latest(open) ?? nearest(notStarted, at) ?? nearest(containing, at);
   else chosen = latest(open) ?? nearest(containing, at);
   // Between workdays the live view keeps showing the last one that was worked (completed, or closed automatically and
   // pending review) until the next workday's window opens.
   // A Clock Out (or break) attempted then is judged against that day too, so it is refused with the right reason.
-  if (!chosen && intent !== "in" && intent !== "place") chosen = latest(candidates.filter((candidate) => candidate.window.end < at && candidate.state.clockIn));
+  if (!chosen && intent !== "in" && intent !== "place") {
+    const lastWorked = latest(candidates.filter((candidate) => candidate.window.end < at && candidate.state.clockIn));
+    // The live view shows today's workday once its own window is still to open (a night shift starting this evening, a
+    // morning shift before its Clock In window): a completed earlier day is not today's attendance. An earlier day closed
+    // automatically and pending review stays on screen until it is reviewed.
+    const todaysUpcoming = intent === "view" && lastWorked?.state.autoClosed !== true
+      ? nearest(candidates.filter((candidate) => candidate.date === fallbackDate && !candidate.state.clockIn && candidate.window.start > at), at)
+      : null;
+    chosen = todaysUpcoming ?? lastWorked;
+  }
   return chosen ?? candidates.find((candidate) => candidate.date === fallbackDate) ?? null;
 };
 

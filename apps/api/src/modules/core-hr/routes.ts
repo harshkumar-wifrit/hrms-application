@@ -299,6 +299,12 @@ coreHrRouter.get(
   }, "employee:export"),
 );
 
+// The shared ImportBatch table also stores leave batches; employee:import alone must not read them.
+const assertCoreHrImport = async (id: string): Promise<void> => {
+  const batch = await employeeImport.getImportBatch(id);
+  if (batch.kind === "leave_opening_balance") throw new AppError(404, "NOT_FOUND", "Import batch not found");
+};
+
 coreHrRouter.post(
   "/imports",
   express.raw({ type: ["text/csv", "application/csv"], limit: "5mb" }),
@@ -325,6 +331,7 @@ coreHrRouter.get(
 coreHrRouter.get(
   "/imports/:id/preview",
   employeeGuard(async (req, res) => {
+    await assertCoreHrImport(String(req.params.id));
     // 202 while the validation job is still running: poll GET /imports/:id, then ask for the preview again.
     const preview = await employeeImport.getImportPreview(String(req.params.id), req.tenant!.tenantId);
     res.status(preview.status === "validating" ? 202 : 200).json(preview);
@@ -334,6 +341,7 @@ coreHrRouter.get(
 coreHrRouter.get(
   "/imports/:id",
   employeeGuard(async (req, res) => {
+    await assertCoreHrImport(String(req.params.id));
     res.status(200).json({ item: await employeeImport.getImportBatch(String(req.params.id)) });
   }, "employee:import"),
 );
@@ -341,6 +349,7 @@ coreHrRouter.get(
 coreHrRouter.post(
   "/imports/:id/commit",
   employeeGuard(async (req, res) => {
+    await assertCoreHrImport(String(req.params.id));
     const input = parseBody(z.object({ mode: z.enum(["all_or_nothing", "partial"]).default("all_or_nothing") }), req.body);
     // 202: the commit runs as a background job; poll GET /imports/:id until the batch is committed or failed.
     res.status(202).json(await employeeImport.requestImportCommit(String(req.params.id), input.mode, mutationContext(req)));
@@ -350,6 +359,7 @@ coreHrRouter.post(
 coreHrRouter.get(
   "/imports/:id/results",
   employeeGuard(async (req, res) => {
+    await assertCoreHrImport(String(req.params.id));
     res.status(200).json(await employeeImport.getImportBatchResults(String(req.params.id)));
   }, "employee:import"),
 );
@@ -357,6 +367,7 @@ coreHrRouter.get(
 coreHrRouter.get(
   "/imports/:id/errors.csv",
   employeeGuard(async (req, res) => {
+    await assertCoreHrImport(String(req.params.id));
     const report = await employeeImport.exportImportErrorsCsv(String(req.params.id));
     res.status(200).type("text/csv; charset=utf-8").setHeader("Content-Disposition", `attachment; filename="${report.fileName}"`).send(report.csv);
   }, "employee:import"),
@@ -365,6 +376,7 @@ coreHrRouter.get(
 coreHrRouter.get(
   "/imports/:id/reconciliation.csv",
   employeeGuard(async (req, res) => {
+    await assertCoreHrImport(String(req.params.id));
     const report = await employeeImport.exportImportReconciliationCsv(String(req.params.id));
     res.status(200).type("text/csv; charset=utf-8").setHeader("Content-Disposition", `attachment; filename="${report.fileName}"`).send(report.csv);
   }, "employee:import"),
@@ -373,6 +385,7 @@ coreHrRouter.get(
 coreHrRouter.delete(
   "/imports/:id",
   employeeGuard(async (req, res) => {
+    await assertCoreHrImport(String(req.params.id));
     res.status(200).json(await employeeImport.cancelEmployeeImport(String(req.params.id), mutationContext(req)));
   }, "employee:import"),
 );

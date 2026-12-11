@@ -110,6 +110,8 @@ export const PERMISSION_DESCRIPTIONS: Record<PermissionKey, string> = {
   "attendance:correct": "Correct attendance days (with a reason)",
   "attendance:check-in": "Check in and out",
   "leave:apply": "Apply for leave",
+  "leave:read": "View leave balances and ledger",
+  "leave:adjust": "Adjust leave balances",
   "leave:approve": "Approve leave",
   "leave:policy": "Configure leave policies",
   "device:map-users": "Map biometric device users to employees",

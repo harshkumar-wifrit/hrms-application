@@ -219,6 +219,21 @@ enum PeriodLockKind {
 enum ImportKind {
   employees
   employment_history
+  leave_opening_balance
+}
+
+enum LeaveLedgerKind {
+  opening
+  accrual
+  grant
+  debit
+  reversal
+  adjustment
+  carry_forward
+  expiry
+  lapse
+  encashment_due
+  policy_adjustment
 }
 
 enum ImportBatchStatus {
@@ -352,6 +367,8 @@ model Tenant {
   holidays                      Holiday[]
   holidayCalendarAssignments    HolidayCalendarAssignment[]
   employeeOptionalHolidays      EmployeeOptionalHoliday[]
+  leaveTypes                    LeaveType[]
+  leaveLedgerEntries           LeaveLedgerEntry[]
   shifts                        Shift[]
   shiftVersions                 ShiftVersion[]
   rotationPatterns              RotationPattern[]
@@ -763,7 +780,7 @@ model Employee {
   punches           PunchLog[]
   deviceMaps        DeviceUserMap[]
   leaveRequests     LeaveRequest[]
-  leaveBalances     LeaveBalance[]
+  leaveLedgerEntries LeaveLedgerEntry[]
   education         EmployeeEducation[]
   bankAccounts      BankAccount[]
   statutoryIds      StatutoryIdentifier[]
@@ -1612,6 +1629,53 @@ model RosterOverride {
   @@index([tenantId, date])
 }
 
+/// Tenant-owned leave identity. Policy rules are stored in effective-dated PolicyVersion rows.
+model LeaveType {
+  id        String   @id @default(cuid())
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  code      String
+  name      String
+  category  String
+  paid      Boolean
+  unit      String
+  status    OrgUnitStatus @default(active)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ledgerEntries LeaveLedgerEntry[]
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+}
+
+/// The only persisted source of leave balance. Corrections are new reversal rows.
+model LeaveLedgerEntry {
+  id              String          @id @default(cuid())
+  tenantId        String
+  // Constraint names, NO ACTION on update and the (63-character) index name are those migration 20261210110000_leave_ledger
+  // created; mapped here so the schema and the database agree (an id never changes, and ledger rows are never updated).
+  tenant          Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "LeaveLedgerEntry_tenantId_fkey")
+  employeeId      String
+  employee        Employee        @relation(fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction, map: "LeaveLedgerEntry_employee_fkey")
+  leaveTypeId     String
+  leaveType       LeaveType       @relation(fields: [tenantId, leaveTypeId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction, map: "LeaveLedgerEntry_leaveType_fkey")
+  leaveYear       Int
+  effectiveDate   DateTime        @db.Date
+  amount          Decimal         @db.Decimal(7, 2)
+  kind            LeaveLedgerKind
+  reason          String
+  sourceType      String
+  sourceId        String
+  idempotencyKey  String
+  policyVersionId String?
+  policyVersion   PolicyVersion?  @relation(fields: [tenantId, policyVersionId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction, map: "LeaveLedgerEntry_policyVersion_fkey")
+  createdBy       String
+  createdAt       DateTime        @default(now())
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, employeeId, leaveTypeId, effectiveDate], map: "LeaveLedgerEntry_tenantId_employeeId_leaveTypeId_effectiveDate_")
+}
+
 /// Deferred. Approve/reject writes request + balance + audit in ONE transaction.
 model LeaveRequest {
   id              String      @id @default(cuid())
@@ -1629,19 +1693,6 @@ model LeaveRequest {
 
   @@index([tenantId, status])
   @@index([tenantId, employeeId])
-}
-
-model LeaveBalance {
-  id         String   @id @default(cuid())
-  tenantId   String
-  employeeId String
-  employee   Employee @relation(fields: [employeeId], references: [id])
-  leaveType  String
-  year       Int
-  entitled   Decimal  @db.Decimal(4, 1)
-  used       Decimal  @default(0) @db.Decimal(4, 1)
-
-  @@unique([tenantId, employeeId, leaveType, year])
 }
 
 /// Written in the SAME transaction as the change it records.
@@ -2139,8 +2190,10 @@ model PolicyVersion {
   createdBy     String
   approvedBy    String?
   createdAt     DateTime            @default(now())
+  leaveLedgerEntries LeaveLedgerEntry[]
 
   @@unique([tenantId, policyType, scopeType, scopeId, version])
+  @@unique([tenantId, id])
   @@index([tenantId, policyType])
 }
 

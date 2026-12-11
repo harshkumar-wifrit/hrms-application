@@ -486,6 +486,25 @@ registerRecordType({
   ),
 });
 
+// Spec 57/58: leave identity and ledger postings. A ledger row names its type and amount only, never the employee.
+registerRecordType({
+  type: "LeaveType",
+  label: "Leave type",
+  names: lookup(
+    (ids) => tenantPrisma.leaveType.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true } }),
+    (row) => [row.id, `${row.code} · ${row.name}`],
+  ),
+});
+
+registerRecordType({
+  type: "LeaveLedgerEntry",
+  label: "Leave ledger entry",
+  names: lookup(
+    (ids) => tenantPrisma.leaveLedgerEntry.findMany({ where: { id: { in: ids } }, select: { id: true, kind: true, amount: true, leaveType: { select: { code: true, unit: true } } } }),
+    (row) => [row.id, `${row.leaveType.code} · ${row.kind} · ${row.amount.toFixed(2)} ${row.leaveType.unit}`],
+  ),
+});
+
 // `audit.export` rows record the export's correlation id; there is no row behind it to look up.
 registerRecordType({
   type: "AuditLog",

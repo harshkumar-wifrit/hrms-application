@@ -696,6 +696,21 @@ describe("PLT-007 / HRO-002 / AC-03 policy configuration", () => {
       expect(preview.body.scopeLabel).toBe(`Legal entity · ${s.tenant.name}`);
     });
 
+    it("labels a group-scoped preview with the group's code and name instead of 'removed'", async () => {
+      const s = await scenario();
+      const group = await ownerPrisma.employeeGroup.create({
+        data: { tenantId: s.tenant.id, code: "PREVIEW-GRP", name: "Preview group", createdBy: "test" },
+      });
+      const preview = await s.admin.post<PolicyPreviewResponse>(`${POLICIES}/leave_rules/preview`, {
+        scopeType: "group",
+        scopeId: group.id,
+        effectiveFrom: "2026-06-01",
+        config: { schemaVersion: 1, policyName: "Leave rules", rules: [] },
+      });
+      expect(preview.status).toBe(200);
+      expect(preview.body.scopeLabel).toBe(`Group · ${group.code} · ${group.name}`);
+    });
+
     it("says when a version would start on the day the latest one already takes effect, and allows an earlier insertion", async () => {
       const s = await scenario();
       await publishVersion(s.admin, draftBody("2026-11-01", "ONE"));

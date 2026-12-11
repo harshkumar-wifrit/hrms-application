@@ -13,14 +13,16 @@ export function describeFailure(err: unknown): Failure {
 /**
  * GET `path` through the API client and keep the result. Changing `path` refetches (the previous data
  * stays on screen until the new response lands); `reload()` refetches the same path. Every setState
- * runs inside .then/.catch, never synchronously in the effect body.
+ * runs inside .then/.catch, never synchronously in the effect body. A `null` path requests nothing, for a
+ * resource that does not apply yet (no employee chosen) or to this user.
  */
-export function useApiResource<T>(path: string) {
+export function useApiResource<T>(path: string | null) {
   const [data, setData] = useState<T | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [version, setVersion] = useState(0);
 
   useEffect(() => {
+    if (path === null) return;
     let ignore = false;
 
     apiClient<T>(path)

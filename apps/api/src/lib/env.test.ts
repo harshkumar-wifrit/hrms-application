@@ -114,6 +114,19 @@ describe("MFA settings (spec 32)", () => {
     if (!production.success) expect(production.error.issues[0]?.path).toEqual(["MFA_ENFORCEMENT"]);
     expect(envSchema.safeParse({ ...base, NODE_ENV: "development", MFA_ENFORCEMENT: "off" }).success).toBe(true);
   });
+
+  it("refuses MFA_ENFORCEMENT=off against a hosted database even when NODE_ENV is not production (staging)", () => {
+    const hosted = {
+      ...base,
+      NODE_ENV: "development",
+      MFA_ENFORCEMENT: "off",
+      DATABASE_URL: "postgresql://app:app@ep-staging.example-region.aws.neon.tech/neondb?sslmode=require",
+    };
+    const result = envSchema.safeParse(hosted);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.issues.map((issue) => issue.path[0])).toContain("MFA_ENFORCEMENT");
+    expect(envSchema.safeParse({ ...hosted, MFA_ENFORCEMENT: "on" }).success).toBe(true);
+  });
 });
 
 describe("document storage (spec 36)", () => {

@@ -26,6 +26,7 @@ import { SETTINGS_SAMPLES } from "./samples/settings.js";
 import { RESIGNATION_SAMPLES } from "./samples/resignations.js";
 import { HOLIDAY_SAMPLES } from "./samples/holidays.js";
 import { SHIFT_SAMPLES } from "./samples/shifts.js";
+import { LEAVE_SAMPLES } from "./samples/leave.js";
 
 export type ResponseSample = { example?: unknown; examples?: Record<string, NamedExample> };
 
@@ -57,4 +58,5 @@ export const RESPONSE_SAMPLES: Readonly<Record<string, Readonly<Record<string, R
   HOLIDAY_SAMPLES,
   SHIFT_SAMPLES,
   ATTENDANCE_SAMPLES,
+  LEAVE_SAMPLES,
 );

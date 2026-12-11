@@ -252,6 +252,10 @@ const labelForScope = async (db: Client, scope: ScopeRef): Promise<string> => {
     const branch = await db.branch.findUnique({ where: { id: scope.scopeId }, select: { name: true } });
     if (branch) scopes.set(scopeKey("branch", scope.scopeId), branch.name);
   }
+  if (scope.scopeType === "group") {
+    const group = await db.employeeGroup.findUnique({ where: { id: scope.scopeId }, select: { code: true, name: true } });
+    if (group) scopes.set(scopeKey("group", scope.scopeId), `${group.code} · ${group.name}`);
+  }
   return scopeLabelOf(scope.scopeType, scope.scopeId, { people: new Map(), scopes });
 };
 

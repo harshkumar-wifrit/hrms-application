@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { useApiResource } from "@/app/(dashboard)/settings/use-api-resource";
 import { FileDown } from "lucide-react";
@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Field } from "@/app/(dashboard)/settings/field";
 import { apiClient, apiUploadCsv } from "@/lib/api-client";
+import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { dayLabel, type BulkPreview, type RosterDay, type RosterRow } from "../shift-types";
 import { FormError, useSubmit } from "../settings/calendar-dialogs";
 import { downloadHolidayCsv } from "../settings/holiday-files";
@@ -63,11 +64,7 @@ type PickerRow = { employee: { id: string; code: string; name: string }; canAssi
 /** Search the people the caller may assign (`GET /api/roster/assignment-table`, scoped). */
 function EmployeePicker({ value, onChange, error }: { value: AssignSubject | null; onChange: (subject: AssignSubject) => void; error?: string }) {
   const [search, setSearch] = useState("");
-  const [term, setTerm] = useState("");
-  useEffect(() => {
-    const timer = window.setTimeout(() => setTerm(search.trim()), 250);
-    return () => window.clearTimeout(timer);
-  }, [search]);
+  const term = useDebouncedValue(search.trim(), 250);
   const people = useApiResource<{ rows: PickerRow[] }>(`/api/roster/assignment-table?pageSize=25${term ? `&q=${encodeURIComponent(term)}` : ""}`);
   const choices = (people.data?.rows ?? []).filter((item) => item.canAssign);
   return (

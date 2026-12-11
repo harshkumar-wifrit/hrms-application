@@ -17,7 +17,8 @@ export default async function AttendanceSettingsRoute() {
   }
   const canHolidays = hasPermission(result.session, "holiday:manage");
   const canManage = hasPermission(result.session, "settings:manage");
-  if (!canHolidays && !canManage) {
+  const canManageLeave = hasPermission(result.session, "leave:policy");
+  if (!canHolidays && !canManage && !canManageLeave) {
     return (
       <div className="py-12">
         <ForbiddenState variant="role" />
@@ -31,5 +32,5 @@ export default async function AttendanceSettingsRoute() {
       </div>
     );
   }
-  return <AttendanceSettingsPage canConfigurePolicies={hasPermission(result.session, "policy:configure")} canManageLocation={canManage} canViewHolidays={canHolidays} />;
+  return <AttendanceSettingsPage canConfigurePolicies={hasPermission(result.session, "policy:configure")} canManageLocation={canManage} canViewHolidays={canHolidays} canManageLeave={canManageLeave} />;
 }

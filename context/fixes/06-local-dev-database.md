@@ -51,11 +51,11 @@ One script, `npm run db:local -- <action>` (root `package.json`, implemented und
 
 - `.env` stays the single source of truth. The script reads `DATABASE_URL_OWNER`, `DATABASE_URL` and `DATABASE_URL_PLATFORM` and takes the port, database name and passwords from them. Nothing about the dev server is hard-coded except the defaults shown in `.env.example`.
 - **Guard:** `start`/`reset` refuse to run, with a message that names the variable, unless all three URLs have host `127.0.0.1` or `localhost`, the same port and the same database. That way the script can never initialise, migrate or seed against Neon by mistake. `reset` also refuses if `NODE_ENV=production`.
-- `.env.example` gets the local values as the default, with throwaway local-only passwords (the server only listens on `127.0.0.1`). The Neon form stays in a comment for anyone who still needs it:
+- `.env.example` carries the local URLs with `CHANGE_ME_*` password placeholders; `npm run setup:local` replaces them with generated local-only passwords (the server only listens on `127.0.0.1`). The snippet below uses synthetic test values, not real credentials. The Neon form stays in a comment for anyone who still needs it:
   ```
-  DATABASE_URL=postgresql://hrms_app:hrms_local_dev_app@127.0.0.1:54328/hrms_dev
-  DATABASE_URL_PLATFORM=postgresql://hrms_platform:hrms_local_dev_platform@127.0.0.1:54328/hrms_dev
-  DATABASE_URL_OWNER=postgresql://postgres:hrms_local_dev_owner@127.0.0.1:54328/hrms_dev
+  DATABASE_URL=postgresql://hrms_app:synthetic-test-app-password@127.0.0.1:54328/hrms_dev
+  DATABASE_URL_PLATFORM=postgresql://hrms_platform:synthetic-test-platform-password@127.0.0.1:54328/hrms_dev
+  DATABASE_URL_OWNER=postgresql://postgres:synthetic-test-owner-password@127.0.0.1:54328/hrms_dev
   ```
 - The owner password from `DATABASE_URL_OWNER` is the superuser password given to `initdb`. Changing it after `.dev-db/` exists has no effect; `status` says so if it cannot log in, and the fix is `reset`.
 

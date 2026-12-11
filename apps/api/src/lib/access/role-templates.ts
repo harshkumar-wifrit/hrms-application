@@ -62,7 +62,7 @@ const grants = (map: GrantMap): TemplateGrant[] =>
   (Object.entries(map) as [Permission, Scope][]).map(([permission, scope]) => ({ permission, scope }));
 
 // Every employee clocks in and applies for leave for themselves, whatever else their role gives them.
-const SELF_SERVICE: GrantMap = { "attendance:check-in": "self", "attendance:regularize": "self", "leave:apply": "self", "resignation:submit": "self" };
+const SELF_SERVICE: GrantMap = { "attendance:check-in": "self", "attendance:regularize": "self", "leave:apply": "self", "leave:read": "self", "resignation:submit": "self" };
 
 export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
   {
@@ -80,6 +80,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "attendance:correct": "all",
       ...SELF_SERVICE,
       "leave:approve": "all",
+      "leave:read": "all",
       "leave:policy": "all",
       "device:map-users": "all",
       "report:view": "all",
@@ -119,6 +120,8 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "attendance:read": "all",
       "attendance:correct": "all",
       ...SELF_SERVICE,
+      "leave:read": "all",
+      "leave:adjust": "all",
       "report:view": "all",
       "report:export": "all",
       "audit:read": "all",
@@ -153,6 +156,8 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "attendance:correct": "all",
       ...SELF_SERVICE,
       "leave:approve": "all",
+      "leave:read": "all",
+      "leave:adjust": "all",
       "leave:policy": "all",
       "device:map-users": "all",
       "report:view": "all",
@@ -192,6 +197,8 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "attendance:read-location": "department",
       "attendance:correct": "department",
       ...SELF_SERVICE,
+      "leave:read": "department",
+      "leave:adjust": "department",
       "report:view": "department",
       "document:view": "department",
       "document:upload": "department",
@@ -243,6 +250,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "attendance:approve": "department",
       ...SELF_SERVICE,
       "leave:approve": "department",
+      "leave:read": "department",
       "report:view": "department",
       "approval:act": "department",
     }),
@@ -257,6 +265,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "attendance:approve": "team",
       ...SELF_SERVICE,
       "leave:approve": "team",
+      "leave:read": "team",
       "report:view": "team",
       "report:export": "team",
       "approval:act": "team",
@@ -270,6 +279,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "employee:read": "team",
       "attendance:read": "team",
       ...SELF_SERVICE,
+      "leave:read": "team",
       "report:view": "team",
     }),
   },
@@ -313,6 +323,7 @@ export const ROLE_TEMPLATES: readonly RoleTemplate[] = [
       "employee:read": "all",
       "employee:read-personal": "masked",
       "attendance:read": "all",
+      "leave:read": "all",
       "report:view": "all",
       "report:export": "all",
       "audit:read": "all",

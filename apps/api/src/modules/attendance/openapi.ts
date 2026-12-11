@@ -5,7 +5,7 @@ import { locationSettingsSchema, noticeSchema } from "./location-service.js";
 import { reviewFilterSchema } from "./punch-review.js";
 import { attendanceProcessPayload } from "./processing-job.js";
 import { regularizationRequestSchema } from "./regularization-service.js";
-import { attendanceRangeSchema, correctionSchema } from "./register-service.js";
+import { attendanceRangeSchema, correctionSchema, employeeChoiceQuerySchema } from "./register-service.js";
 import { lockRequestSchema, overrideSchema } from "./lock-service.js";
 import { exceptionFilterSchema } from "./exceptions-service.js";
 import { attendanceErrorSchema } from "./error-report-service.js";
@@ -97,12 +97,18 @@ describeRoute({ method: "get", path: "/api/attendance/live", operationId: "atten
   description: "Today's provisional reading for every employee the caller may read: the same workday, shift, attendance policy, evaluation and live state the employee sees on My Attendance. Read-only and never the processed register. An employee whose attendance configuration is missing is listed with `configured: false` and the reason. Rows are paged (50); the summary counts everyone in reach from today's raw punches.",
   request: { query: z.object({ page: z.coerce.number().int().min(1).optional() }) }, errors: [400],
   responses: { 200: { description: "Provisional live view.", schema: z.looseObject({ provisional: z.literal(true), date: z.string(), timezone: z.string(), items: z.array(z.looseObject({ employeeId: z.string(), configured: z.boolean(), activity: z.string(), stateLabel: z.string(), workMinutes: z.number(), punchCount: z.number(), provisional: z.literal(true) })), total: z.number(), page: z.number(), pageSize: z.number(), summary: z.looseObject({}) }) } } });
+// Employees are a bounded, searchable page (q, limit ≤ 100, default 50), filtered to the caller's reach on the range;
+// `employeesTruncated` says more matches exist. Example: `?from=2026-12-01&to=2026-12-11&q=ven&limit=20`.
+const employeeChoiceResponse = z.looseObject({ employees: z.array(z.looseObject({ id: z.string(), name: z.string(), code: z.string() })),
+  employeesTruncated: z.boolean(), legalEntities: z.array(item), branches: z.array(item), departments: z.array(item) });
 describeRoute({ method: "get", path: "/api/attendance/filter-options", operationId: "attendance.filterOptions", summary: "Authorized attendance filter choices", tag: "attendance", guard: readGuard,
-  request: { query: z.object({ from: z.iso.date(), to: z.iso.date() }) },
-  responses: { 200: { description: "Employee and organization choices for register filters.", schema: z.looseObject({ employees: z.array(item), legalEntities: z.array(item), branches: z.array(item), departments: z.array(item) }) } } });
+  description: "Employee search is server-side: `q` matches name or code (case-insensitive), `limit` caps the rows (max 100), and `employeeId` keeps one chosen employee in the list. Requires attendance:read reaching beyond the caller's own record (a `self` grant alone is 403: this is the register's directory picker; one's own days are /api/attendance/me/days); the employees returned are only those the caller's attendance reach covers.",
+  request: { query: employeeChoiceQuerySchema.meta({ description: "Date range plus an optional bounded employee search." }) }, errors: [400],
+  responses: { 200: { description: "Employee and organization choices for register filters.", schema: employeeChoiceResponse } } });
 describeRoute({ method: "get", path: "/api/attendance/review/filter-options", operationId: "attendance.reviewFilterOptions", summary: "Review scoped employee and organization choices", tag: "attendance", guard: reviewGuard,
-  request: { query: z.object({ from: z.iso.date(), to: z.iso.date() }) },
-  responses: { 200: { description: "Choices within the caller's historical approval scope.", schema: z.looseObject({ employees: z.array(item), legalEntities: z.array(item), branches: z.array(item), departments: z.array(item) }) } }, errors: [400] });
+  description: "The same bounded employee search as /api/attendance/filter-options, scoped to the caller's historical approval reach (attendance:approve, beyond their own record).",
+  request: { query: employeeChoiceQuerySchema.meta({ description: "Date range plus an optional bounded employee search." }) },
+  responses: { 200: { description: "Choices within the caller's historical approval scope.", schema: employeeChoiceResponse } }, errors: [400] });
 describeRoute({ method: "get", path: "/api/attendance/exceptions", operationId: "attendance.exceptions", summary: "Open attendance and punch exceptions", tag: "attendance", guard: readGuard,
   description: "Derived from current attendance outcomes and unreviewed punch flags; no independent exception state is stored.", request: { query: exceptionFilterSchema },
   responses: { 200: { description: "Scoped open exceptions and responsible owners.", schema: z.looseObject({ items: z.array(item), total: z.number(), page: z.number() }) } }, errors: [400, 404] });

@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock3, Filter, ListChecks, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { DetailRow, DialogSection, EmployeeCell, EmptyState, LoadError, StatusBadge, SummaryCard, TableSkeleton, fieldLabelClass, selectClass } from "@/components/attendance/attendance-ui";
+import { EmployeeChoiceCombobox, type EmployeeChoice } from "@/components/attendance/employee-choice-combobox";
 import { apiClient } from "@/lib/api-client";
 import { REVIEW_FLAGS, flagLabel } from "@/lib/attendance-flag-labels";
 import { firstOfMonthIn, instantDateLabel, timeLabel, todayIn } from "@/lib/attendance-ui";
@@ -19,9 +19,8 @@ type Review = { id: string; employeeId: string | null; employeeName: string; dep
   location?: { latitude: number; longitude: number; accuracyMeters: number } };
 // `total` and `unreviewed` count every punch matching the filters (not only this page), so they are safe to show as totals.
 type Result = { items: Review[]; total: number; unreviewed: number; page: number };
-type FilterOptions = { employees: { id: string; name: string; code: string }[]; legalEntities: { id: string; name: string }[];
+type FilterOptions = { employees: EmployeeChoice[]; legalEntities: { id: string; name: string }[];
   branches: { id: string; name: string }[]; departments: { id: string; name: string }[] };
-type EmployeeChoice = { id: string; name: string; code: string };
 const PAGE_SIZE = 50;
 
 const directionLabel = (direction: string) => direction === "in" ? "Clock in" : direction === "out" ? "Clock out" : direction.replaceAll("_", " ");
@@ -31,6 +30,8 @@ export function PunchReviewPage({ timezone = "UTC", initialFlag = "", initialEmp
   const [flag, setFlag] = useState((REVIEW_FLAGS as readonly string[]).includes(initialFlag) ? initialFlag : ""); const [status, setStatus] = useState(""); const [page, setPage] = useState(1);
   const [legalEntityId, setLegalEntityId] = useState(""); const [branchId, setBranchId] = useState("");
   const [departmentId, setDepartmentId] = useState(""); const [filtersOpen, setFiltersOpen] = useState(false);
+  // The picked employee, kept so the chip names them after the choices reload. `employeeId` is the filter itself.
+  const [pickedEmployee, setPickedEmployee] = useState<EmployeeChoice | null>(null);
   const [options, setOptions] = useState<FilterOptions | null>(null); const [optionsError, setOptionsError] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null); const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -50,14 +51,17 @@ export function PunchReviewPage({ timezone = "UTC", initialFlag = "", initialEmp
   }, [from, to, employeeId, flag, status, legalEntityId, branchId, departmentId, page]);
   useEffect(() => { queueMicrotask(() => void load()); }, [load]);
 
-  // Employee and organisation choices: the same master data the register uses, for the chosen (or current-month) range.
+  // Organisation choices for the chosen (or current-month) range. The employee picker searches on its own; the linked
+  // employee (if the page opened on one) rides along so its chip can be named.
+  const rangeFrom = from || firstOfMonthIn(timezone);
+  const rangeTo = to || todayIn(timezone);
   useEffect(() => {
-    const today = todayIn(timezone);
-    const query = new URLSearchParams({ from: from || firstOfMonthIn(timezone), to: to || today });
+    const query = new URLSearchParams({ from: rangeFrom, to: rangeTo });
+    if (initialEmployeeId) query.set("employeeId", initialEmployeeId);
     apiClient<FilterOptions>(`/api/attendance/review/filter-options?${query}`)
       .then((value) => { setOptions(value); setOptionsError(null); })
       .catch((cause: unknown) => { setOptions(null); setOptionsError(cause instanceof Error ? cause.message : "Choices could not be loaded."); });
-  }, [from, to, timezone]);
+  }, [rangeFrom, rangeTo, initialEmployeeId]);
 
   useEffect(() => {
     let active = true;
@@ -74,8 +78,7 @@ export function PunchReviewPage({ timezone = "UTC", initialFlag = "", initialEmp
     return () => { active = false; window.removeEventListener("popstate", openLinkedPunch); };
   }, []);
 
-  const employeeChoices = useMemo<EmployeeChoice[]>(() => options?.employees ?? [], [options]);
-  const selectedEmployee = useMemo(() => employeeChoices.find((item) => item.id === employeeId) ?? null, [employeeChoices, employeeId]);
+  const selectedEmployee = pickedEmployee?.id === employeeId ? pickedEmployee : (options?.employees.find((item) => item.id === employeeId) ?? null);
   const secondaryCount = [legalEntityId, branchId, departmentId].filter(Boolean).length;
   const activeChips: { label: string; clear: () => void }[] = [];
   if (from) activeChips.push({ label: `From ${instantDateLabel(`${from}T00:00:00Z`, "UTC")}`, clear: () => { setFrom(""); setPage(1); } });
@@ -113,15 +116,10 @@ export function PunchReviewPage({ timezone = "UTC", initialFlag = "", initialEmp
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[repeat(5,minmax(0,1fr))_auto] lg:items-end">
         <label className="space-y-1 text-xs font-medium text-muted-foreground">From<Input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(1); }} className="h-9" /></label>
         <label className="space-y-1 text-xs font-medium text-muted-foreground">To<Input type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(1); }} className="h-9" /></label>
-        <div className="space-y-1 text-xs font-medium text-muted-foreground">Employee
-          <Combobox items={employeeChoices} value={selectedEmployee} onValueChange={(next) => { setEmployeeId((next as EmployeeChoice | null)?.id ?? ""); setPage(1); }}
-            itemToStringLabel={(item) => `${item.name} (${item.code})`} isItemEqualToValue={(a, b) => a.id === b.id}>
-            <ComboboxInput id="punch-review-employee" placeholder="Search name or code" showClear aria-label="Employee" className="w-full" />
-            <ComboboxContent>
-              <ComboboxEmpty>No employees match.</ComboboxEmpty>
-              <ComboboxList>{(item: EmployeeChoice) => <ComboboxItem key={item.id} value={item}>{item.name} <span className="text-muted-foreground">({item.code})</span></ComboboxItem>}</ComboboxList>
-            </ComboboxContent>
-          </Combobox>
+        <div className="space-y-1 text-xs font-medium text-muted-foreground">
+          <label htmlFor="punch-review-employee">Employee</label>
+          <EmployeeChoiceCombobox id="punch-review-employee" endpoint="/api/attendance/review/filter-options" from={rangeFrom} to={rangeTo}
+            value={selectedEmployee} onChange={(choice) => { setPickedEmployee(choice); setEmployeeId(choice?.id ?? ""); setPage(1); }} className="w-full" />
         </div>
         <label className="space-y-1 text-xs font-medium text-muted-foreground">Review status<select className={cn(selectClass, "h-9")} value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}>
           <option value="">All punches</option><option value="unreviewed">Pending review</option><option value="reviewed">Reviewed</option></select></label>

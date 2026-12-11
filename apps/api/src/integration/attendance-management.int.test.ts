@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Role } from "@hrms/shared";
 import { ATTENDANCE_PERIOD_DEFAULTS, ATTENDANCE_RULES_DEFAULTS, type AttendanceRules } from "../lib/policy/types/attendance-rules.js";
 import { REGULARIZATION_DEFAULTS } from "../lib/policy/types/regularization.js";
@@ -20,6 +20,9 @@ type Client = ReturnType<typeof createClient>;
 type ErrorBody = { error: { code: string; message: string } };
 
 const addDay = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+// Pinned to noon IST on 11 Dec 2026. An open session from the day before keeps its legacy attribution margin until the
+// next morning, so on the real clock these assertions depended on the hour they ran. Midday keeps every workday unambiguous.
+vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-11T12:00:00+05:30") });
 const TODAY_IST = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 const YESTERDAY_IST = addDay(TODAY_IST, -1);
 const NOTICE = "We record your location only at the moment you punch, only when your company has switched location capture on, and only to compare it with your branch radius.";
@@ -66,7 +69,7 @@ const employeeIn = async (tenant: TestTenant, branchId?: string): Promise<{ clie
 
 describe("Specs 52-56 attendance management", { timeout: 300_000 }, () => {
   beforeAll(async () => { server = await startTestServer(); });
-  afterAll(async () => { await server?.close(); await cleanupCreated(); });
+  afterAll(async () => { vi.useRealTimers(); await server?.close(); await cleanupCreated(); });
 
   describe("Spec 52 — location consent and the geofence flag", () => {
     it("captures location only after consent, flags an out-of-fence punch, and HR reviews it once", async () => {

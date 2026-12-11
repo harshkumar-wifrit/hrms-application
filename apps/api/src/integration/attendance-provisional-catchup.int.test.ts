@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Role } from "@hrms/shared";
 import { ATTENDANCE_PERIOD_DEFAULTS, ATTENDANCE_RULES_DEFAULTS, type AttendanceRules } from "../lib/policy/types/attendance-rules.js";
 import { runAttendanceProcess } from "../modules/attendance/processing-job.js";
@@ -19,6 +19,9 @@ type MeDays = {
 };
 
 const addDay = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+// Pinned to noon IST on 11 Dec 2026. An open session from the day before keeps its legacy attribution margin until the
+// next morning, so on the real clock these assertions depended on the hour they ran. Midday keeps every workday unambiguous.
+vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-11T12:00:00+05:30") });
 const TODAY_IST = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 // Three days back: outside the nightly two-day window, inside the catch-up lookback.
 const OLDER_IST = addDay(TODAY_IST, -3);
@@ -55,7 +58,7 @@ const mineFor = (client: Client, from: string, to: string) => client.get<MeDays>
 
 describe("Attendance provisional history and catch-up", { timeout: 300_000 }, () => {
   beforeAll(async () => { server = await startTestServer(); });
-  afterAll(async () => { await server?.close(); await cleanupCreated(); });
+  afterAll(async () => { vi.useRealTimers(); await server?.close(); await cleanupCreated(); });
 
   it("shows saved punches as provisional, recovers the older day through catch-up, and is idempotent", async () => {
     const org = await setupOrganisation();

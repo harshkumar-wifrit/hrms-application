@@ -294,7 +294,8 @@ export type SeededRows = {
   attendanceErrorReport: Prisma.AttendanceErrorReportModel;
   attendanceNoticeClaim: Prisma.AttendanceNoticeClaimModel;
   leaveRequest: Prisma.LeaveRequestModel;
-  leaveBalance: Prisma.LeaveBalanceModel;
+  leaveLedgerEntry: Prisma.LeaveLedgerEntryModel;
+  leaveType: Prisma.LeaveTypeModel;
   auditLog: Prisma.AuditLogModel;
   invoice: Prisma.InvoiceModel;
   job: Prisma.JobModel;
@@ -561,8 +562,14 @@ export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => 
       days: 2,
     },
   });
-  const leaveBalance = await ownerPrisma.leaveBalance.create({
-    data: { tenantId: tenant.id, employeeId: employee.id, leaveType: `Casual ${tag}`, year: 2025, entitled: 12 },
+  const leaveType = await ownerPrisma.leaveType.create({
+    data: { tenantId: tenant.id, code: `LV_${tag.slice(0, 12).toUpperCase()}`, name: `Leave ${tag}`, category: "other", paid: true, unit: "day" },
+  });
+  const leaveLedgerEntry = await ownerPrisma.leaveLedgerEntry.create({
+    data: { tenantId: tenant.id, employeeId: employee.id, leaveTypeId: leaveType.id, leaveYear: 2025,
+      effectiveDate: new Date("2025-04-01T00:00:00.000Z"), amount: "12.00", kind: "opening",
+      reason: "Tenant isolation fixture", sourceType: "test_fixture", sourceId: tag,
+      idempotencyKey: `fixture:${tag}:leave`, createdBy: user.id },
   });
   const auditLog = await ownerPrisma.auditLog.create({
     data: {
@@ -793,7 +800,8 @@ export const seedAllModels = async (tenant: TestTenant): Promise<SeededRows> => 
     attendanceErrorReport,
     attendanceNoticeClaim,
     leaveRequest,
-    leaveBalance,
+    leaveLedgerEntry,
+    leaveType,
     auditLog,
     invoice,
     job,
@@ -828,7 +836,8 @@ export const snapshotTenant = async (tenantId: string): Promise<string> => {
     punchLogs,
     attendanceDays,
     leaveRequests,
-    leaveBalances,
+    leaveLedgerEntries,
+    leaveTypes,
     auditLogs,
     invoices,
     tenantModules,
@@ -877,7 +886,8 @@ export const snapshotTenant = async (tenantId: string): Promise<string> => {
     ownerPrisma.punchLog.findMany({ where, orderBy }),
     ownerPrisma.attendanceDay.findMany({ where, orderBy }),
     ownerPrisma.leaveRequest.findMany({ where, orderBy }),
-    ownerPrisma.leaveBalance.findMany({ where, orderBy }),
+    ownerPrisma.leaveLedgerEntry.findMany({ where, orderBy }),
+    ownerPrisma.leaveType.findMany({ where, orderBy }),
     ownerPrisma.auditLog.findMany({ where, orderBy }),
     ownerPrisma.invoice.findMany({ where, orderBy }),
     ownerPrisma.tenantModule.findMany({ where, orderBy }),
@@ -928,7 +938,8 @@ export const snapshotTenant = async (tenantId: string): Promise<string> => {
     punchLogs,
     attendanceDays,
     leaveRequests,
-    leaveBalances,
+    leaveLedgerEntries,
+    leaveTypes,
     auditLogs,
     invoices,
     tenantModules,
@@ -1054,13 +1065,14 @@ export const deleteTenants = async (tenantIds: readonly string[]): Promise<void>
 
   await tryDeleteAttendanceRows(where);
   await tryDeleteLedgerRows("PunchLog", (tx) => tx.punchLog.deleteMany({ where }));
+  await tryDeleteLedgerRows("LeaveLedgerEntry", (tx) => tx.leaveLedgerEntry.deleteMany({ where }));
   await ownerPrisma.job.deleteMany({ where });
   await ownerPrisma.jobSchedule.deleteMany({ where });
   await ownerPrisma.importBatch.deleteMany({ where });
   await ownerPrisma.deviceUserMap.deleteMany({ where });
   await ownerPrisma.attendanceDay.deleteMany({ where });
   await ownerPrisma.leaveRequest.deleteMany({ where });
-  await ownerPrisma.leaveBalance.deleteMany({ where });
+  await ownerPrisma.leaveType.deleteMany({ where });
   await tryDeleteRosterRows(where);
   await ownerPrisma.refreshToken.deleteMany({ where: { userId: { in: userIds } } });
   await ownerPrisma.passwordResetToken.deleteMany({ where: { userId: { in: userIds } } });

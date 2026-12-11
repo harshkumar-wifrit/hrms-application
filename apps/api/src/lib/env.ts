@@ -118,6 +118,23 @@ export const envSchema = envObject
           "AUTH_RELAXED_PASSWORD_POLICY=true needs a database on this machine (localhost / 127.0.0.1): it is refused against a hosted database such as staging. Remove it.",
       });
     }
+    // MFA_ENFORCEMENT=off is for one developer's machine only. Production refuses it above; this also stops a staging
+    // deployment that forgot NODE_ENV=production (which defaults to development) from inheriting it from a copied .env.
+    if (
+      value.MFA_ENFORCEMENT === "off" &&
+      !(
+        (value.NODE_ENV === "development" || value.NODE_ENV === "test") &&
+        isLocalDatabaseUrl(value.DATABASE_URL) &&
+        isLocalDatabaseUrl(value.DATABASE_URL_PLATFORM)
+      )
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["MFA_ENFORCEMENT"],
+        message:
+          "MFA_ENFORCEMENT=off is for local development only: it needs NODE_ENV=development and databases on this machine (localhost / 127.0.0.1). Set MFA_ENFORCEMENT=on for any other environment.",
+      });
+    }
     const provider = value.EMAIL_PROVIDER ?? (value.NODE_ENV === "production" ? "smtp" : "log");
     if (provider === "smtp" && !value.SMTP_URL) {
       ctx.addIssue({

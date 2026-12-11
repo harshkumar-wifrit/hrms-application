@@ -22,6 +22,7 @@ import { useApiResource } from "@/app/(dashboard)/settings/use-api-resource";
 import { apiClient, ApiError } from "@/lib/api-client";
 import { formatHolidayDate, formatHolidayRange, holidayWeekday, holidayYearOptions } from "@/lib/holiday-format";
 import { cn } from "@/lib/utils";
+import { LeaveBalances } from "./leave-balances";
 import {
   HolidayMonthCalendar,
   HolidayMarker,
@@ -40,12 +41,14 @@ import {
 export function MyLeavePage() {
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 pb-10">
-      <Tabs defaultValue="holidays">
+      <Tabs defaultValue="balances">
         <div className="overflow-x-auto">
           <TabsList variant="line">
+            <TabsTrigger value="balances">Balances</TabsTrigger>
             <TabsTrigger value="holidays">Holidays</TabsTrigger>
           </TabsList>
         </div>
+        <TabsContent value="balances" className="pt-2"><LeaveBalances /></TabsContent>
         <TabsContent value="holidays" className="pt-2">
           <MyHolidays />
         </TabsContent>

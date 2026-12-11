@@ -43,6 +43,8 @@ export const PERMISSION_KEYS = [
   "attendance:correct",
   "attendance:check-in",
   "leave:apply",
+  "leave:read",
+  "leave:adjust",
   "leave:approve",
   "leave:policy",
   "device:map-users",

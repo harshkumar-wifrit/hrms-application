@@ -66,6 +66,8 @@ export const PRD_PHASE1_PINNED: Partial<Record<Permission, ExpectedScopes>> = {
   "attendance:correct": { super_admin: "all", organization_admin: "all", hr_admin: "all", hr_executive: "department" },
   "attendance:check-in": { super_admin: "self", organization_admin: "self", hr_admin: "self", hr_executive: "self", payroll_admin: "self", finance_executive: "self", department_head: "self", manager: "self", team_lead: "self", recruiter: "self", it_asset_manager: "self", employee: "self" },
   "leave:apply": { super_admin: "self", organization_admin: "self", hr_admin: "self", hr_executive: "self", payroll_admin: "self", finance_executive: "self", department_head: "self", manager: "self", team_lead: "self", recruiter: "self", it_asset_manager: "self", employee: "self" },
+  "leave:read": { super_admin: "all", organization_admin: "all", hr_admin: "all", hr_executive: "department", payroll_admin: "self", finance_executive: "self", department_head: "department", manager: "team", team_lead: "team", recruiter: "self", it_asset_manager: "self", employee: "self", auditor: "all" },
+  "leave:adjust": { organization_admin: "all", hr_admin: "all", hr_executive: "department" },
   "leave:policy": { super_admin: "all", hr_admin: "all" },
   "device:map-users": { super_admin: "all", hr_admin: "all" },
   "settings:manage": { super_admin: "all" },
